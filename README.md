@@ -10,7 +10,15 @@ Leaflet never uploads your files. Everything happens on your own computer, phone
 
 1. Open Leaflet in your browser.
 2. Select **Open PDF** and choose a file.
-3. When you're done, select **Save** to download your copy.
+3. When you're done, select **Save**.
+
+What happens when you save depends on your device:
+
+- In Chrome or Edge on a computer, Leaflet saves back to the file you opened. The first time, your browser asks whether Leaflet may change the file.
+- On iPhone and iPad, the share sheet opens, so you can choose Save to Files or send the PDF somewhere else.
+- Everywhere else, your browser downloads the PDF.
+
+Some files are never changed in place. If the PDF had a password, restricted editing, was digitally signed, or was damaged and had to be repaired, Leaflet always saves a new copy and leaves your original as it was.
 
 Leaflet works in recent versions of Chrome, Edge, Firefox, and Safari, and on iPhone and iPad with iOS 17 or later.
 

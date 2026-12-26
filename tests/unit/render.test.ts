@@ -53,3 +53,15 @@ test('renderPage applies clampScale', () => {
   expect(r.width * r.height).toBeLessThanOrEqual(MAX_PIXELS);
   expect(r.scale).toBeLessThan(3);
 });
+
+test('renderPage honours a lower pixel limit', () => {
+  const r = renderPage(docOf('plain.pdf'), 0, 4, 1_000_000);
+  expect(r.width * r.height).toBeLessThanOrEqual(1_000_000);
+  expect(r.width * r.height).toBeGreaterThan(900_000);
+  expect(r.scale).toBeLessThan(4);
+});
+
+test('renderPage never goes above MAX_PIXELS even when asked to', () => {
+  const r = renderPage(docOf('huge-page.pdf'), 0, 3, MAX_PIXELS * 4);
+  expect(r.width * r.height).toBeLessThanOrEqual(MAX_PIXELS);
+});

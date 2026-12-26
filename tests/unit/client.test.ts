@@ -86,3 +86,61 @@ test('rejects all pending requests if the worker crashes', async () => {
   // Later requests fail too instead of hanging forever.
   await expect(client.close()).rejects.toBeInstanceOf(EngineError);
 });
+
+test('onCrash fires once when the worker dies, and alive turns false', () => {
+  const worker = new FakeWorker();
+  const client = new EngineClient(worker);
+  const crashes: string[] = [];
+  client.onCrash((message) => crashes.push(message));
+  expect(client.alive).toBe(true);
+  worker.emit('error', new Event('error'));
+  worker.emit('messageerror', new Event('messageerror'));
+  expect(crashes).toHaveLength(1);
+  expect(client.alive).toBe(false);
+  expect(worker.terminated).toBe(true);
+});
+
+test('onCrash registered after a crash fires straight away', () => {
+  const worker = new FakeWorker();
+  const client = new EngineClient(worker);
+  worker.emit('error', new Event('error'));
+  let fired = 0;
+  client.onCrash(() => fired++);
+  expect(fired).toBe(1);
+});
+
+test('a fatal response is a crash: it rejects everything and fires onCrash', async () => {
+  const worker = new FakeWorker();
+  const client = new EngineClient(worker);
+  let fired = 0;
+  client.onCrash(() => fired++);
+  const a = client.open(new Uint8Array([1]));
+  const b = client.render(0, 1);
+  worker.reply({ id: worker.posted[0].message.id, ok: false, error: 'wasm failed', fatal: true });
+  await expect(a).rejects.toThrow('wasm failed');
+  await expect(b).rejects.toBeInstanceOf(EngineError);
+  expect(fired).toBe(1);
+  expect(client.alive).toBe(false);
+  await expect(client.save()).rejects.toBeInstanceOf(EngineError);
+});
+
+test('an ordinary error response is not a crash', async () => {
+  const worker = new FakeWorker();
+  const client = new EngineClient(worker);
+  let fired = 0;
+  client.onCrash(() => fired++);
+  const result = client.save();
+  worker.reply({ id: worker.posted[0].message.id, ok: false, error: 'No document is open' });
+  await expect(result).rejects.toBeInstanceOf(EngineError);
+  expect(fired).toBe(0);
+  expect(client.alive).toBe(true);
+});
+
+test('render sends an optional pixel limit', () => {
+  const worker = new FakeWorker();
+  const client = new EngineClient(worker);
+  void client.render(0, 2, 6_000_000);
+  void client.render(1, 2);
+  expect(worker.posted[0].message).toEqual({ id: 1, op: 'render', index: 0, scale: 2, maxPixels: 6_000_000 });
+  expect(worker.posted[1].message).toEqual({ id: 2, op: 'render', index: 1, scale: 2 });
+});

@@ -59,3 +59,10 @@ test('close and unsupported open leave no document', () => {
   expect(value<OpenOutcome>(bad).status).toBe('unsupported');
   expect(handle({ id: 6, op: 'render', index: 0, scale: 1 }).response.ok).toBe(false);
 });
+
+test('passes a render request pixel limit to the renderer', () => {
+  const handle = createDispatcher();
+  handle({ id: 1, op: 'open', bytes: fixture('plain.pdf') });
+  const page = value<RenderedPage>(handle({ id: 2, op: 'render', index: 0, scale: 4, maxPixels: 500_000 }));
+  expect(page.width * page.height).toBeLessThanOrEqual(500_000);
+});

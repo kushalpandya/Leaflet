@@ -3,7 +3,15 @@
 import copy from './copy';
 import { createEngine, type EngineClient } from '../engine/client';
 import type { DocInfo, OpenOutcome } from '../engine/types';
-import { canShareFiles, canWriteHandle, chooseSaveStrategy, isTouchApple, saveFile, unlockedName } from '../files/save';
+import {
+  canShareFiles,
+  canWriteHandle,
+  chooseSaveStrategy,
+  copyName,
+  isTouchApple,
+  saveFile,
+  unlockedName,
+} from '../files/save';
 
 export type SessionState =
   | { kind: 'empty' }
@@ -69,7 +77,7 @@ class Session {
     if (docId !== this.#docCounter) return;
 
     // A crashed worker rejects everything forever, so start a fresh one.
-    if (!this.#engine?.alive) this.#engine = createEngine();
+    if (!this.#engine?.alive) this.#engine = this.#startEngine();
     const engine = this.#engine;
     let outcome: OpenOutcome;
     try {
@@ -118,8 +126,10 @@ class Session {
   }
 
   /**
-   * Saves a full rewrite of the open document. A file that had a password or restrictions is
-   * never overwritten: it becomes a new copy named like `report (unlocked).pdf`.
+   * Saves a full rewrite of the open document. Some originals are never overwritten and get a new
+   * copy instead: one that had a password or restrictions (`report (unlocked).pdf`), and one that
+   * was signed (the rewrite breaks the signature) or repaired (it may have lost content), named
+   * `report (copy).pdf`.
    */
   async save(): Promise<void> {
     const state = this.#state;
@@ -130,9 +140,11 @@ class Session {
     this.#saving = true;
     this.#saveFailed = false;
     try {
-      const unlocked = state.info.wasEncrypted || state.info.restricted;
-      const name = unlocked ? unlockedName(state.name) : state.name;
-      const handle = unlocked ? null : this.#fileHandle;
+      const { info } = state;
+      const unlocked = info.wasEncrypted || info.restricted;
+      const keepOriginal = unlocked || info.signed || info.repaired;
+      const name = unlocked ? unlockedName(state.name) : keepOriginal ? copyName(state.name) : state.name;
+      const handle = keepOriginal ? null : this.#fileHandle;
       // Ask for write access first, while the click still counts as a user gesture.
       const writable = handle ? await canWriteHandle(handle) : false;
       const strategy = chooseSaveStrategy({
@@ -191,11 +203,34 @@ class Session {
     this.#state = { kind: 'ready', name, info, docId };
   }
 
-  /** The engine rejected a request. If its worker died, drop it so the next open starts a new one. */
+  /** A new engine that, if it dies while it is the current one, takes the open document with it. */
+  #startEngine(): EngineClient {
+    const engine = createEngine();
+    engine.onCrash(() => {
+      if (this.#engine !== engine) return;
+      this.#engine = null;
+      // Whatever it held (a document, or one waiting for a password or still opening) is gone.
+      const kind = this.#state.kind;
+      if (kind === 'loading' || kind === 'password' || kind === 'ready') this.#crashed();
+    });
+    return engine;
+  }
+
+  #crashed(): void {
+    this.#pending = null;
+    this.#fileHandle = null;
+    this.#state = { kind: 'error', message: copy.errorEngine };
+  }
+
+  /** The engine rejected a request: the engine died, or (if it is still alive) the file is unusable. */
   #engineFailed(): void {
+    if (this.#engine && !this.#engine.alive) this.#engine = null;
+    if (this.#engine === null) {
+      this.#crashed();
+      return;
+    }
     this.#pending = null;
     this.#state = { kind: 'error', message: copy.errorNotPdf };
-    if (this.#engine && !this.#engine.alive) this.#engine = null;
   }
 }
 

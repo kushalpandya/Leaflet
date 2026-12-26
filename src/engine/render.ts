@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Page rendering to RGBA pixels. Pure functions over MuPDF objects, tested in Node.
 import { ColorSpace, Matrix, type PDFDocument } from 'mupdf';
-import type { PageSize, RenderedPage } from './types';
+import { MAX_PIXELS, type PageSize, type RenderedPage } from './types';
 
-/** Largest canvas iOS will draw (4096 x 4096). Bigger canvases render blank there. */
-export const MAX_PIXELS = 16_777_216;
+export { MAX_PIXELS };
 
 /** Page box in points. `x` and `y` are the top-left of the page bounds, 0 when omitted. */
 export type PageBox = PageSize & { x?: number; y?: number };
@@ -30,12 +29,14 @@ export function clampScale(page: PageBox, scale: number, maxPixels = MAX_PIXELS)
   return s;
 }
 
-export function renderPage(doc: PDFDocument, index: number, scale: number): RenderedPage {
+/** Renders a page at `scale`, reduced so it stays within `maxPixels` (itself never above MAX_PIXELS). */
+export function renderPage(doc: PDFDocument, index: number, scale: number, maxPixels = MAX_PIXELS): RenderedPage {
   const page = doc.loadPage(index);
   try {
     // Bounds already account for /Rotate.
     const [x0, y0, x1, y1] = page.getBounds();
-    const used = clampScale({ x: x0, y: y0, width: x1 - x0, height: y1 - y0 }, scale);
+    const limit = Math.min(maxPixels, MAX_PIXELS);
+    const used = clampScale({ x: x0, y: y0, width: x1 - x0, height: y1 - y0 }, scale, limit);
     // No alpha, so the page background is opaque white.
     const pixmap = page.toPixmap(Matrix.scale(used, used), ColorSpace.DeviceRGB, false, true);
     try {

@@ -4,12 +4,13 @@
 export type Request =
   | { id: number; op: 'open'; bytes: Uint8Array }
   | { id: number; op: 'unlock'; password: string }
-  | { id: number; op: 'render'; index: number; scale: number }
+  | { id: number; op: 'render'; index: number; scale: number; maxPixels?: number }
   | { id: number; op: 'save' }
   | { id: number; op: 'close' };
+/** `fatal` means the engine itself failed (it couldn't load), so every later request would fail too. */
 export type Response =
   | { id: number; ok: true; value: unknown }
-  | { id: number; ok: false; error: string };
+  | { id: number; ok: false; error: string; fatal?: boolean };
 
 /** Readable text for anything thrown, including MuPDF's errors. */
 export function errorMessage(err: unknown): string {

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Shared types between the engine worker and the UI.
 
+/** Largest canvas iOS will draw (4096 x 4096). Bigger canvases render blank there. The engine never renders more. */
+export const MAX_PIXELS = 16_777_216;
+
 export type PageSize = { width: number; height: number }; // points, after /Rotate
 export type XfaKind = 'none' | 'hybrid' | 'dynamic';
 export type DocInfo = {

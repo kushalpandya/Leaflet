@@ -15,6 +15,7 @@ export type SaveEnv = {
 export type SaveStrategy = 'overwrite' | 'share' | 'download';
 
 const UNLOCKED_SUFFIX = ' (unlocked)';
+const COPY_SUFFIX = ' (copy)';
 
 /** How long a download's object URL is kept; some browsers start reading it after the click returns. */
 const REVOKE_DELAY_MS = 10_000;
@@ -28,8 +29,17 @@ export function chooseSaveStrategy(env: SaveEnv): SaveStrategy {
 
 /** The name for a copy without the original's password or restrictions: `report.pdf` becomes `report (unlocked).pdf`. */
 export function unlockedName(name: string): string {
+  return withSuffix(name, UNLOCKED_SUFFIX);
+}
+
+/** The name for a copy saved beside a signed or repaired original: `report.pdf` becomes `report (copy).pdf`. */
+export function copyName(name: string): string {
+  return withSuffix(name, COPY_SUFFIX);
+}
+
+function withSuffix(name: string, suffix: string): string {
   const stem = name.replace(/\.pdf$/i, '');
-  return stem.endsWith(UNLOCKED_SUFFIX) ? `${stem}.pdf` : `${stem}${UNLOCKED_SUFFIX}.pdf`;
+  return stem.endsWith(suffix) ? `${stem}.pdf` : `${stem}${suffix}.pdf`;
 }
 
 /** Writes `bytes` using `strategy`. Resolves 'cancelled' when the user dismisses the share sheet. */

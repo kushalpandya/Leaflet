@@ -4,13 +4,18 @@
   import copy from '../app/copy';
   import type { EngineClient } from '../engine/client';
   import type { PageSize } from '../engine/types';
+  import { isTouchApple } from '../files/save';
   import {
+    CACHE_BYTES,
     anchorAt,
     anchorPoint,
     clampZoom,
+    estimateBytes,
+    fitBudget,
     fitWidthZoom,
     layoutPages,
     nextRequests,
+    renderLimits,
     visiblePages,
     type Anchor,
   } from './layout';
@@ -28,7 +33,7 @@
 
   let { engine, pages, docId, zoom = $bindable(1) }: Props = $props();
 
-  /** Rendered pages kept at once; also the most pages ever painted. */
+  /** Rendered pages kept at once; also the most pages ever painted. CACHE_BYTES bounds them too. */
   const CACHE_SIZE = 8;
   /** Render requests outstanding at once, so fast scrolling can't build a backlog in the engine. */
   const MAX_IN_FLIGHT = 2;
@@ -47,10 +52,19 @@
   let cacheVersion = $state(0);
   /** Latest cached key per page index, so a page can show an older-scale image while re-rendering. */
   const latestKey = new Map<number, string>();
-  const cache = new Lru<string, ImageBitmap>(CACHE_SIZE, (bitmap) => {
-    bitmap.close();
-    cacheVersion++;
-  });
+  const cache = new Lru<string, ImageBitmap>(
+    CACHE_SIZE,
+    (bitmap) => {
+      bitmap.close();
+      cacheVersion++;
+    },
+    { measure: (b) => b.width * b.height * 4, max: CACHE_BYTES },
+  );
+  /** Pixel ratio and per-page pixel cap for this device (lower on iPhone and iPad). */
+  const limits = renderLimits(
+    typeof navigator !== 'undefined' && isTouchApple(),
+    typeof window === 'undefined' ? 1 : window.devicePixelRatio,
+  );
   /** Requests sent to the current engine and not yet settled, including ones for an older document. */
   let inFlight = new Set<string>();
   /** Bumped when a request settles, so the render effect can send the next one. */
@@ -63,14 +77,18 @@
   const boxes = $derived(layoutPages(pages, effectiveZoom, containerWidth, GAP));
   const contentHeight = $derived(boxes.length ? boxes[boxes.length - 1].top + boxes[boxes.length - 1].height + GAP : 0);
   const contentWidth = $derived(Math.max(containerWidth, ...boxes.map((b) => b.left + b.width + GAP)));
-  const renderScale = $derived(effectiveZoom * (typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1));
+  const renderScale = $derived(effectiveZoom * limits.pixelRatio);
 
-  /** Pages to render, on-screen ones first, never more than the cache holds (so pages can't evict each other in a loop). */
+  /**
+   * Pages to render, on-screen ones first, never more than the cache holds by count or bytes
+   * (so pages can't evict each other in a loop).
+   */
   const wanted = $derived.by(() => {
     const onScreen = visiblePages(boxes, scrollTop, viewportHeight, 0);
     const withOverscan = visiblePages(boxes, scrollTop, viewportHeight, 1);
     const ordered = [...onScreen, ...withOverscan.filter((i) => !onScreen.includes(i))];
-    return ordered.slice(0, CACHE_SIZE);
+    const bytes = (i: number) => estimateBytes(pages[i], renderScale, limits.maxPixels);
+    return fitBudget(ordered, bytes, CACHE_SIZE, CACHE_BYTES);
   });
   const wantedSet = $derived(new Set(wanted));
 
@@ -135,7 +153,7 @@
       const index = wanted[keys.indexOf(key)];
       pending.add(key);
       eng
-        .render(index, scale)
+        .render(index, scale, limits.maxPixels)
         .then(async (page) => {
           if (!isCurrent(id, eng)) return;
           const pixels = new ImageData(page.data as Uint8ClampedArray<ArrayBuffer>, page.width, page.height);

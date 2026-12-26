@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { expect, test } from 'vitest';
-import { chooseSaveStrategy, unlockedName } from '../../src/files/save';
+import { chooseSaveStrategy, copyName, unlockedName } from '../../src/files/save';
 
 test('overwrites when a writable handle exists', () => {
   expect(chooseSaveStrategy({ hasFileHandle: true, canWriteHandle: true, canShareFiles: false, isTouchApple: false })).toBe('overwrite');
@@ -30,4 +30,11 @@ test('unlockedName adds a suffix once', () => {
 
 test('unlockedName keeps a differently cased extension off the stem', () => {
   expect(unlockedName('REPORT.PDF')).toBe('REPORT (unlocked).pdf');
+});
+
+test('copyName adds a copy suffix once', () => {
+  expect(copyName('report.pdf')).toBe('report (copy).pdf');
+  expect(copyName('report (copy).pdf')).toBe('report (copy).pdf');
+  expect(copyName('scan')).toBe('scan (copy).pdf');
+  expect(copyName('REPORT.PDF')).toBe('REPORT (copy).pdf');
 });

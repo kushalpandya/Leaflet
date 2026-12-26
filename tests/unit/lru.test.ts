@@ -46,3 +46,28 @@ test('Lru clear evicts everything', () => {
   expect(evicted.sort()).toEqual(['A', 'B']);
   expect(lru.get('a')).toBeUndefined();
 });
+
+test('Lru with a size limit evicts oldest entries until the total fits', () => {
+  const evicted: string[] = [];
+  const lru = new Lru<string, number>(10, (_, k) => evicted.push(k), { measure: (v) => v, max: 100 });
+  lru.set('a', 40);
+  lru.set('b', 40);
+  expect(lru.totalSize).toBe(80);
+  lru.get('a');
+  lru.set('c', 40);
+  expect(evicted).toEqual(['b']);
+  expect(lru.totalSize).toBe(80);
+  lru.set('a', 10);
+  expect(lru.totalSize).toBe(50);
+  lru.clear();
+  expect(lru.totalSize).toBe(0);
+});
+
+test('Lru with a size limit keeps a single entry that is larger than the limit', () => {
+  const evicted: string[] = [];
+  const lru = new Lru<string, number>(10, (_, k) => evicted.push(k), { measure: (v) => v, max: 100 });
+  lru.set('a', 30);
+  lru.set('big', 150);
+  expect(evicted).toEqual(['a']);
+  expect(lru.peek('big')).toBe(150);
+});

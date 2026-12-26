@@ -2,7 +2,8 @@
 // Module worker entry. Listens straight away and loads MuPDF (which uses top-level await) in the
 // background, so no message is lost while the engine starts. Requests are answered strictly in the
 // order received: MuPDF is single-threaded and the UI relies on the ordering.
-import { errorMessage, type Request } from './protocol';
+import type { Dispatcher } from './dispatch';
+import { errorMessage, type Request, type Response } from './protocol';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 const ready = import('./dispatch').then((m) => m.createDispatcher());
@@ -11,13 +12,17 @@ let queue: Promise<void> = Promise.resolve();
 scope.addEventListener('message', (event: MessageEvent<Request>) => {
   const request = event.data;
   queue = queue.then(async () => {
+    let handle: Dispatcher;
     try {
-      const handle = await ready;
-      const { response, transfer } = handle(request);
-      scope.postMessage(response, transfer);
+      handle = await ready;
     } catch (err) {
-      // Only reached if the engine failed to load.
-      scope.postMessage({ id: request.id, ok: false, error: errorMessage(err) });
+      // The engine failed to load, so it never will: tell the client to give up on this worker.
+      const response: Response = { id: request.id, ok: false, error: errorMessage(err), fatal: true };
+      scope.postMessage(response);
+      return;
     }
+    // The dispatcher never throws; failures come back as ordinary error responses.
+    const { response, transfer } = handle(request);
+    scope.postMessage(response, transfer);
   });
 });

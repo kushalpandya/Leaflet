@@ -23,6 +23,7 @@ public/_headers                 Security headers for Cloudflare Pages and Netlif
 public/favicon.svg              Adaptive favicon (light and dark via prefers-color-scheme)
 public/icons/                   PNG app icons rendered from design/logo/
 scripts/check-spdx.mjs          Licence header check (npm run lint:spdx)
+scripts/preview-headers.mjs     Vite plugin: vite preview sends the public/_headers policy
 scripts/render-icons.sh         Renders public/icons/ from design/logo/
 src/main.ts                     Mounts App
 src/App.svelte                  Layout: toolbar, viewer or empty state, dialogs, notices
@@ -98,7 +99,8 @@ npm run e2e          # Playwright; builds and serves on port 4173
 - `index.html` repeats the CSP as a meta tag (minus `frame-ancestors`, which meta tags can't carry), so hosts that ignore `_headers` still get it. Keep the two in sync; the unit test checks this.
 - `'wasm-unsafe-eval'` is required to compile MuPDF's WebAssembly. `'unsafe-inline'` in `style-src` covers Svelte's inline style attributes.
 - No `Cross-Origin-Embedder-Policy`. The `mupdf` 1.28.6 npm build is single-threaded, so cross-origin isolation (needed only for `SharedArrayBuffer`) buys nothing, and COEP can break blob and image loading. Revisit only if a threaded MuPDF build is adopted.
-- `tests/e2e/network.spec.ts` opens, unlocks and saves a PDF on every project and fails on any request to another origin or any CSP violation.
+- `scripts/preview-headers.mjs` is a Vite plugin that parses `public/_headers` and sends its headers with every `vite preview` response, so the whole Playwright suite (page, engine worker and service worker) runs under the production policy. The dev server doesn't send them.
+- `tests/e2e/network.spec.ts` opens, unlocks and saves a PDF on every project and fails on any request to another origin (listening on the browser context, so service worker fetches count) or any CSP violation. It also checks the preview server sent the CSP header.
 
 ## App icons
 

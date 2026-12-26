@@ -24,7 +24,7 @@
   const percent = $derived(`${Math.round(zoom * 100)}%`);
 </script>
 
-<nav class="toolbar" aria-label="Toolbar">
+<nav class="toolbar" aria-label={copy.toolbarLabel}>
   <div class="actions">
     <button type="button" class="primary" onclick={() => onopen?.()}>{copy.openButton}</button>
     <button type="button" disabled={!canSave || saving} aria-busy={saving} onclick={() => onsave?.()}>

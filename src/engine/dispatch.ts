@@ -34,7 +34,7 @@ export function createDispatcher(): Dispatcher {
       case 'unlock':
         return { value: unlock(current(), request.password), transfer: [] };
       case 'render': {
-        const page = renderPage(current(), request.index, request.scale);
+        const page = renderPage(current(), request.index, request.scale, request.maxPixels);
         return { value: page, transfer: [page.data.buffer] };
       }
       case 'save': {

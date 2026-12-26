@@ -4,7 +4,12 @@ import {
   ZOOM_MAX,
   ZOOM_MIN,
   ZOOM_STEPS,
+  CACHE_BYTES,
+  RENDER_BUDGET_BYTES,
   anchorAt,
+  estimateBytes,
+  fitBudget,
+  renderLimits,
   anchorPoint,
   clampZoom,
   fitWidthZoom,
@@ -96,4 +101,31 @@ test('clampZoom keeps zoom between the limits', () => {
   expect(clampZoom(0.1)).toBe(ZOOM_MIN);
   expect(clampZoom(9)).toBe(ZOOM_MAX);
   expect(clampZoom(1.3)).toBe(1.3);
+});
+
+test('the bitmap cache gets half the render budget, since each on-screen canvas copies a cached bitmap', () => {
+  expect(RENDER_BUDGET_BYTES).toBe(150 * 1024 * 1024);
+  expect(CACHE_BYTES * 2).toBeLessThanOrEqual(RENDER_BUDGET_BYTES);
+});
+
+test('renderLimits caps pixel ratio and page pixels on touch Apple devices only', () => {
+  expect(renderLimits(true, 3)).toEqual({ pixelRatio: 2, maxPixels: 6_000_000 });
+  expect(renderLimits(true, 1)).toEqual({ pixelRatio: 1, maxPixels: 6_000_000 });
+  expect(renderLimits(false, 3)).toEqual({ pixelRatio: 3, maxPixels: 16_777_216 });
+  expect(renderLimits(false, 0)).toEqual({ pixelRatio: 1, maxPixels: 16_777_216 });
+});
+
+test('estimateBytes is an upper bound on the RGBA bytes the engine returns', () => {
+  // A4 at scale 2: MuPDF rounds out to at most one extra row and column.
+  expect(estimateBytes({ width: 595, height: 842 }, 2, 16_777_216)).toBe(1191 * 1685 * 4);
+  // Clamped by the pixel limit.
+  expect(estimateBytes({ width: 595, height: 842 }, 10, 6_000_000)).toBe(6_000_000 * 4);
+});
+
+test('fitBudget keeps the longest prefix within the count and byte limits, and always the first', () => {
+  const sizes = [40, 40, 40, 40];
+  expect(fitBudget([0, 1, 2, 3], (i) => sizes[i], 8, 100)).toEqual([0, 1]);
+  expect(fitBudget([0, 1, 2, 3], (i) => sizes[i], 3, 1000)).toEqual([0, 1, 2]);
+  expect(fitBudget([2, 0], () => 500, 8, 100)).toEqual([2]);
+  expect(fitBudget([], () => 1, 8, 100)).toEqual([]);
 });

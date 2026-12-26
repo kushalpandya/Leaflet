@@ -2,10 +2,11 @@
 import { test, expect } from '@playwright/test';
 import { openFixture } from './helpers';
 
-test('makes no third-party requests and no CSP violations', async ({ page, baseURL }) => {
+test('makes no third-party requests and no CSP violations', async ({ page, context, baseURL }) => {
   const origin = new URL(baseURL!).origin;
   const foreign: string[] = [];
-  page.on('request', (r) => {
+  // On the context, so requests from the service worker are seen too, not only the page's.
+  context.on('request', (r) => {
     const url = r.url();
     if (url.startsWith('blob:') || url.startsWith('data:')) return;
     if (new URL(url).origin !== origin) foreign.push(url);
@@ -17,7 +18,9 @@ test('makes no third-party requests and no CSP violations', async ({ page, baseU
     });
   });
 
-  await page.goto('/');
+  const response = await page.goto('/');
+  // The preview server sends the production headers from public/_headers.
+  expect(response?.headers()['content-security-policy']).toContain("frame-ancestors 'none'");
   await openFixture(page, 'user-password.pdf');
   const dialog = page.getByRole('dialog', { name: 'This PDF is password protected' });
   await dialog.getByLabel('Password').fill('open1');

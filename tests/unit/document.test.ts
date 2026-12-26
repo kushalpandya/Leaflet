@@ -24,6 +24,11 @@ test('owner-restricted PDF opens and is marked restricted', () => {
   expect(ok(openPdf(fixture('owner-restricted.pdf')))).toMatchObject({ restricted: true, wasEncrypted: false });
 });
 test('signed PDF is detected', () => { expect(ok(openPdf(fixture('signed.pdf'))).signed).toBe(true); });
+test('a cyclic field tree opens quickly and is not signed', () => {
+  const start = performance.now();
+  expect(ok(openPdf(fixture('cyclic-fields.pdf'))).signed).toBe(false);
+  expect(performance.now() - start).toBeLessThan(2000);
+}, 10_000);
 test('dynamic XFA is unsupported', () => {
   expect(openPdf(fixture('xfa-dynamic.pdf')).outcome).toEqual({ status: 'unsupported', reason: 'xfa' });
 });
@@ -52,7 +57,12 @@ test('saved copy of a restricted PDF has no restrictions', () => {
   expect(ok(openPdf(savePdf(doc!))).restricted).toBe(false);
 });
 test('save drops content from earlier revisions', () => {
-  const { doc } = openPdf(fixture('revised.pdf'));
+  const original = fixture('revised.pdf');
+  // The fixture really holds two revisions, the first with the old text in the clear.
+  const before = Buffer.from(original).toString('latin1');
+  expect(before).toContain('OLD SECRET');
+  expect(before.split('%%EOF').length - 1).toBe(2);
+  const { doc } = openPdf(original);
   const raw = decompressed(savePdf(doc!)); // reopen + saveToBuffer('decompress'), as latin1 string
   expect(raw).not.toContain('OLD SECRET');
   expect(raw).toContain('NEW TEXT');

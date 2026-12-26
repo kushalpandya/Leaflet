@@ -6,7 +6,7 @@ import type { DocInfo, OpenOutcome, PageSize, XfaKind } from './types';
 /** Full rewrite: drops earlier revisions, unused objects and any encryption. Never incremental. */
 const SAVE_OPTIONS = 'garbage=compact,compress,encrypt=none';
 
-/** Deepest field tree Leaflet walks; guards against reference cycles in damaged files. */
+/** Deepest field tree Leaflet walks; guards against absurdly nested fields in damaged files. */
 const MAX_FIELD_DEPTH = 32;
 
 export function openPdf(bytes: Uint8Array): { doc: PDFDocument | null; outcome: OpenOutcome } {
@@ -112,19 +112,29 @@ function isSigned(doc: PDFDocument): boolean {
   if (form.isNull()) return false;
   const sigFlags = form.get('SigFlags');
   if (sigFlags.isNumber() && (sigFlags.asNumber() & 1) !== 0) return true;
-  return hasSignedField(form.get('Fields'), null, 0);
+  return hasSignedField(form.get('Fields'), null, 0, new Set());
 }
 
-/** Walks a Fields or Kids array looking for a signature field with a value. FT is inheritable. */
-function hasSignedField(fields: PDFObject, parentType: string | null, depth: number): boolean {
+/**
+ * Walks a Fields or Kids array looking for a signature field with a value. FT is inheritable.
+ * `visited` holds the object numbers of fields already walked, so a field reached twice (a cycle,
+ * or the same kid listed repeatedly) is skipped instead of walked again.
+ */
+function hasSignedField(fields: PDFObject, parentType: string | null, depth: number, visited: Set<number>): boolean {
   if (!fields.isArray() || depth > MAX_FIELD_DEPTH) return false;
   for (let i = 0; i < fields.length; i++) {
-    const field = fields.get(i);
+    const ref = fields.get(i);
+    if (ref.isIndirect()) {
+      const num = ref.asIndirect();
+      if (visited.has(num)) continue;
+      visited.add(num);
+    }
+    const field = ref.resolve();
     if (!field.isDictionary()) continue;
     const ft = field.get('FT');
     const type = ft.isName() ? ft.asName() : parentType;
     if (type === 'Sig' && !field.get('V').isNull()) return true;
-    if (hasSignedField(field.get('Kids'), type, depth + 1)) return true;
+    if (hasSignedField(field.get('Kids'), type, depth + 1, visited)) return true;
   }
   return false;
 }

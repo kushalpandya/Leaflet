@@ -19,6 +19,7 @@ export class EngineClient {
   private nextId = 1;
   private pending = new Map<number, Pending>();
   private crashed: string | null = null;
+  private crashListeners: ((message: string) => void)[] = [];
 
   constructor(private readonly worker: WorkerLike) {
     worker.addEventListener('message', (event: MessageEvent<Response>) => this.receive(event.data));
@@ -34,6 +35,15 @@ export class EngineClient {
     return this.crashed === null;
   }
 
+  /**
+   * Calls `listener` once if the engine dies: the worker failed, or the engine couldn't load.
+   * Called straight away if it already has. Ordinary request errors don't count.
+   */
+  onCrash(listener: (message: string) => void): void {
+    if (this.crashed !== null) listener(this.crashed);
+    else this.crashListeners.push(listener);
+  }
+
   /** Opens a PDF. `bytes` is transferred to the worker and unusable afterwards. */
   open(bytes: Uint8Array): Promise<OpenOutcome> {
     return this.call<OpenOutcome>({ op: 'open', bytes }, [bytes.buffer as ArrayBuffer]);
@@ -44,8 +54,10 @@ export class EngineClient {
     return this.call<DocInfo | null>({ op: 'unlock', password });
   }
 
-  render(index: number, scale: number): Promise<RenderedPage> {
-    return this.call<RenderedPage>({ op: 'render', index, scale });
+  /** Renders a page. `maxPixels` lowers the engine's own pixel cap for this page. */
+  render(index: number, scale: number, maxPixels?: number): Promise<RenderedPage> {
+    const call: Call = maxPixels === undefined ? { op: 'render', index, scale } : { op: 'render', index, scale, maxPixels };
+    return this.call<RenderedPage>(call);
   }
 
   save(): Promise<Uint8Array> {
@@ -76,6 +88,7 @@ export class EngineClient {
     this.pending.delete(response.id);
     if (response.ok) pending.resolve(response.value);
     else pending.reject(new EngineError(response.error));
+    if (!response.ok && response.fatal) this.fail(response.error);
   }
 
   /** The worker is gone: every waiting and future request fails instead of hanging. */
@@ -86,6 +99,9 @@ export class EngineClient {
     const waiting = [...this.pending.values()];
     this.pending.clear();
     for (const p of waiting) p.reject(new EngineError(message));
+    const listeners = this.crashListeners;
+    this.crashListeners = [];
+    for (const listener of listeners) listener(message);
   }
 }
 

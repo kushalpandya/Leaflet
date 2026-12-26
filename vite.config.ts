@@ -2,6 +2,7 @@
 import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { VitePWA } from 'vite-plugin-pwa';
+import { previewHeaders } from './scripts/preview-headers.mjs';
 
 /** The dark app icon's background, used for the browser and splash colours. */
 const BRAND = '#13261D';
@@ -11,6 +12,8 @@ export default defineConfig({
   base: './',
   plugins: [
     svelte(),
+    // `vite preview` sends the production security headers, so end-to-end tests run under them.
+    previewHeaders(),
     VitePWA({
       // A new version waits until the user chooses Reload, so an open document is never lost.
       registerType: 'prompt',

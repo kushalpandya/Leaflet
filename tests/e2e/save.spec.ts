@@ -40,6 +40,17 @@ test.describe('downloads', () => {
     }
   });
 
+  test('saves a signed PDF as a new copy', async ({ page }) => {
+    await openFixture(page, 'signed.pdf');
+    await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
+
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByRole('button', { name: 'Save' }).click(),
+    ]);
+    expect(download.suggestedFilename()).toBe('signed (copy).pdf');
+  });
+
   test('saves a plain PDF under its own name', async ({ page }) => {
     await openFixture(page, 'plain.pdf');
     await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();

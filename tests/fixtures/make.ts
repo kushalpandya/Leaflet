@@ -88,6 +88,15 @@ function brokenPageTree(): PDFDocument {
   return doc;
 }
 
+/** A form field whose Kids are itself twice. Walking it naively visits 2^depth nodes. */
+function cyclicFields(): PDFDocument {
+  const doc = plain();
+  const field = doc.addObject({ T: '(Loop)' });
+  field.put('Kids', [field, field]);
+  doc.getTrailer().get('Root').put('AcroForm', { Fields: [field] });
+  return doc;
+}
+
 export function makeFixtures(): void {
   mkdirSync(OUT, { recursive: true });
   const plainBytes = save(plain(), 'compress');
@@ -103,6 +112,7 @@ export function makeFixtures(): void {
   write('huge-page.pdf', save(build(['Huge page'], [0, 0, 14400, 14400]), 'compress'));
   write('truncated.pdf', plainBytes.slice(0, plainBytes.length - 200));
   write('broken-page-tree.pdf', save(brokenPageTree(), ''));
+  write('cyclic-fields.pdf', save(cyclicFields(), ''));
   write('no-pages.pdf', save(new PDFDocument(), ''));
   write('not-a-pdf.pdf', 'hello');
   write('empty.pdf', new Uint8Array(0));

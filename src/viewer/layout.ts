@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Page layout for the viewer: where each page sits, which pages are on screen, and zoom steps.
-import type { PageSize } from '../engine/types';
+import { MAX_PIXELS, type PageSize } from '../engine/types';
 
 /** A page's box in the scroll container, in CSS pixels. */
 export type PageBox = { index: number; top: number; left: number; width: number; height: number };
@@ -117,4 +117,53 @@ export function anchorPoint(boxes: PageBox[], anchor: Anchor): { x: number; y: n
   const box = boxes[anchor.index];
   if (!box) return { x: 0, y: 0 };
   return { x: box.left + anchor.fx * box.width, y: box.top + anchor.fy * box.height };
+}
+
+/**
+ * Memory the viewer may spend on page pixels: cached bitmaps plus the canvases showing them.
+ * Safari on iPhone kills or blanks the page well before desktop browsers do.
+ */
+export const RENDER_BUDGET_BYTES = 150 * 1024 * 1024;
+
+/**
+ * The bitmap cache's share. Every on-screen canvas holds a copy of a cached bitmap's pixels, so
+ * canvases never use more than the cache does, and half the budget covers both.
+ */
+export const CACHE_BYTES = RENDER_BUDGET_BYTES / 2;
+
+/** Largest page iPhone and iPad render: about 24 MB of pixels, so a few pages fit the budget. */
+const TOUCH_APPLE_MAX_PIXELS = 6_000_000;
+/** Highest device pixel ratio iPhone and iPad render at; 3x pages cost more than they show. */
+const TOUCH_APPLE_MAX_RATIO = 2;
+
+/** The pixel ratio to render at and the most pixels one page may use, for this device. */
+export function renderLimits(touchApple: boolean, devicePixelRatio: number): { pixelRatio: number; maxPixels: number } {
+  const ratio = devicePixelRatio > 0 ? devicePixelRatio : 1;
+  if (touchApple) return { pixelRatio: Math.min(ratio, TOUCH_APPLE_MAX_RATIO), maxPixels: TOUCH_APPLE_MAX_PIXELS };
+  return { pixelRatio: ratio, maxPixels: MAX_PIXELS };
+}
+
+/**
+ * An upper bound on the RGBA bytes of `page` rendered at `scale`: the engine rounds the page out
+ * to whole pixels (at most one extra row and column) and never exceeds `maxPixels`.
+ */
+export function estimateBytes(page: PageSize, scale: number, maxPixels: number): number {
+  const pixels = (Math.ceil(page.width * scale) + 1) * (Math.ceil(page.height * scale) + 1);
+  return Math.min(pixels, maxPixels) * 4;
+}
+
+/**
+ * The longest prefix of `wanted` (in priority order) with at most `maxCount` keys whose `bytes`
+ * add up to at most `maxBytes`. The first key is always kept so something can render.
+ */
+export function fitBudget<K>(wanted: readonly K[], bytes: (k: K) => number, maxCount: number, maxBytes: number): K[] {
+  const result: K[] = [];
+  let total = 0;
+  for (const k of wanted) {
+    if (result.length >= maxCount) break;
+    total += bytes(k);
+    if (result.length > 0 && total > maxBytes) break;
+    result.push(k);
+  }
+  return result;
 }

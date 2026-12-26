@@ -7,6 +7,7 @@ const copy = {
   openButton: 'Open PDF',
   saveButton: 'Save',
   sourceLink: 'Source code',
+  toolbarLabel: 'Toolbar',
   passwordTitle: 'This PDF is password protected',
   passwordBody: 'Enter the password to open it. The password never leaves this device.',
   passwordWrong: "That password didn't work. Try again.",
@@ -14,6 +15,7 @@ const copy = {
   passwordLabel: 'Password',
   passwordCancel: 'Cancel',
   errorNotPdf: "This file isn't a PDF Leaflet can open.",
+  errorEngine: "Leaflet's PDF engine stopped. Open the file again.",
   errorXfa:
     "This PDF uses an Adobe-only form format (XFA) that Leaflet can't edit. Open it in Adobe Acrobat Reader instead.",
   noticeRepaired: 'This PDF was damaged. Leaflet repaired it, but check that everything looks right.',
