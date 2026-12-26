@@ -248,6 +248,15 @@ export async function getRecent(
   }
 }
 
+/** Whether a document is remembered. False when storage fails too. */
+export async function hasRecent(id: string): Promise<boolean> {
+  try {
+    return (await getRow(id)) !== undefined;
+  } catch {
+    return false;
+  }
+}
+
 export async function findBySha(sha256: string): Promise<RecentMeta | null> {
   if (!sha256) return null;
   try {
@@ -340,12 +349,14 @@ export async function replaceBytes(
 /** Stored as raw bytes and a type, since some browsers' IndexedDB can't hold a Blob. */
 type StoredImage = { type: string; data: ArrayBuffer };
 
-export async function putThumbnail(id: string, image: Blob): Promise<void> {
+/** Stores a document's thumbnail. False when the browser refused. */
+export async function putThumbnail(id: string, image: Blob): Promise<boolean> {
   try {
     const stored: StoredImage = { type: image.type, data: await image.arrayBuffer() };
     await transact(THUMBNAILS, 'readwrite', (tx) => void tx.objectStore(THUMBNAILS).put(stored, id));
+    return true;
   } catch {
-    // Best effort.
+    return false;
   }
 }
 
@@ -391,8 +402,8 @@ export async function clearRecents(): Promise<void> {
 }
 
 /**
- * Deletes stored bytes that have no entry: left behind by a tab closed mid-write, or by a browser
- * that cleared IndexedDB but not the private file system.
+ * Deletes stored bytes and thumbnails that have no entry: left behind by a tab closed mid-write,
+ * or by a browser that cleared IndexedDB but not the private file system.
  */
 export async function sweepOrphans(): Promise<void> {
   try {
@@ -413,13 +424,15 @@ async function sweepOrphansNow(): Promise<void> {
   // A document stored while the sweep runs isn't in `known`: check again right before deleting,
   // checking `writing` last, after the await, so a write starting now is seen too.
   const stillOrphan = async (id: string) => !(await getRow(id)) && !writing.has(id);
-  try {
-    const keys = await transact<IDBValidKey[]>(FILES, 'readonly', (tx) => tx.objectStore(FILES).getAllKeys());
-    for (const id of keys.map(String).filter(orphan)) {
-      if (await stillOrphan(id)) await transact(FILES, 'readwrite', (tx) => void tx.objectStore(FILES).delete(id));
+  for (const store of [FILES, THUMBNAILS]) {
+    try {
+      const keys = await transact<IDBValidKey[]>(store, 'readonly', (tx) => tx.objectStore(store).getAllKeys());
+      for (const id of keys.map(String).filter(orphan)) {
+        if (await stillOrphan(id)) await transact(store, 'readwrite', (tx) => void tx.objectStore(store).delete(id));
+      }
+    } catch {
+      // Best effort.
     }
-  } catch {
-    // Best effort.
   }
   try {
     // Async iteration of directories is missing from TypeScript's DOM types.

@@ -20,6 +20,10 @@ What happens when you save depends on your device:
 - On iPhone and iPad, the share sheet opens, so you can choose Save to Files or send the PDF somewhere else.
 - Everywhere else, your browser downloads the PDF.
 
+Leaflet remembers the last five PDFs you opened, in this browser on this device only. If you reload the page or come back to a tab, your document is still there at the page you were reading, and the start page lists your recent documents under **Continue where you left off**. When you save, the remembered copy is updated to what you saved. A very large PDF may be too big to remember; it still opens, and Leaflet tells you. A PDF with a password asks for it again after you reload or open a new tab, and the password itself is never kept.
+
+Select the cross on a document to remove it, or **Clear all** to remove them all. On a shared computer, anyone using the same browser sees the names and first pages of your recent documents on the start page, so select **Clear all** when you're finished.
+
 Some files are never changed in place. If the PDF had a password, restricted editing, was digitally signed, or was damaged and had to be repaired, Leaflet always saves a new copy and leaves your original as it was.
 
 Leaflet works in recent versions of Chrome, Edge, Firefox, and Safari, and on iPhone and iPad with iOS 17 or later.

@@ -17,14 +17,18 @@ import {
 import { formatAddress, newDocId, parseAddress, type Address } from '../recents/address';
 import { matchesStored, sha256 } from '../recents/hash';
 import {
+  clearRecents,
   findBySha,
   getRecent,
+  hasRecent,
   putRecent,
+  putThumbnail,
   removeRecent,
   replaceBytes,
   updateRecent,
   type RecentMeta,
 } from '../recents/store';
+import { makeThumbnail } from '../recents/thumbnail';
 
 export type SessionState =
   | { kind: 'empty' }
@@ -54,6 +58,8 @@ type Pending = {
   created: boolean;
   initialPage: number;
   initialZoom: number | null;
+  /** The stored entry has no thumbnail yet: make one once the document shows, unless it is locked. */
+  needsThumbnail: boolean;
 };
 
 /** Where the reader is in a document; written to the address and the stored entry. */
@@ -189,6 +195,7 @@ class Session {
       created: !existing,
       initialPage: page - 1,
       initialZoom: existing?.zoom ?? null,
+      needsThumbnail: !locked && !existing?.hasThumbnail,
     };
     if (outcome.status === 'ok') this.#ready(pending, outcome.info);
     else await this.#askPassword(pending);
@@ -224,9 +231,37 @@ class Session {
       created: false,
       initialPage: page ?? meta.page - 1,
       initialZoom: meta.zoom,
+      needsThumbnail: !meta.locked && !meta.hasThumbnail,
     };
     if (outcome.status === 'ok') this.#ready(pending, outcome.info);
     else await this.#askPassword(pending);
+  }
+
+  /**
+   * Opens a remembered document from the landing page's list at its 1-based `page`, giving it a
+   * history entry as opening a file does, so Back returns to the landing page.
+   */
+  openFromList(id: string, page: number): Promise<void> {
+    this.#showAddress({ id, page });
+    return this.openRecent(id, page - 1);
+  }
+
+  /** Forgets a remembered document and its stored bytes, after any write still queued for it. */
+  removeRecent(id: string): Promise<void> {
+    this.#passwords.delete(id);
+    return this.#queue(id, () => removeRecent(id));
+  }
+
+  /** Forgets every remembered document, after every write still queued. */
+  async clearRecents(): Promise<void> {
+    this.#passwords.clear();
+    await this.settled();
+    await clearRecents();
+  }
+
+  /** Resolves once every queued storage write (documents, thumbnails, positions) has finished. */
+  async settled(): Promise<void> {
+    while (this.#writes.size > 0) await Promise.all(this.#writes.values());
   }
 
   async submitPassword(password: string): Promise<void> {
@@ -500,6 +535,24 @@ class Session {
     this.#fileHandle = handle;
     this.#position = recentId ? { id: recentId, page: initialPage + 1, zoom: initialZoom, dirty: false } : null;
     this.#state = { kind: 'ready', name, info, docId, recentId, initialPage, initialZoom };
+    // Not for a document that needed a password: its first page is content of a protected file.
+    if (recentId && pending.needsThumbnail && !info.wasEncrypted) this.#storeThumbnail(recentId, docId, info);
+  }
+
+  /** Renders and stores the list's thumbnail for the document now open, and its page count. Best effort. */
+  #storeThumbnail(id: string, docId: number, info: DocInfo): void {
+    const engine = this.#engine;
+    if (!engine || docId !== this.#docCounter || info.pages.length === 0) return;
+    // The render is requested now, while this document is the one open in the engine.
+    const making = makeThumbnail(engine, info.pages[0]);
+    making.catch(() => {});
+    void this.#queue(id, async () => {
+      const image = await making;
+      // Removed, or never stored: a thumbnail without its entry would only take up space.
+      if (!(await hasRecent(id))) return;
+      if (!(await putThumbnail(id, image))) return;
+      await updateRecent(id, { hasThumbnail: true, pageCount: info.pages.length });
+    });
   }
 
   /** Points the address at a document: a new history entry, unless the address already names it. */

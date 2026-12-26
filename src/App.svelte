@@ -125,6 +125,7 @@
       {dragging}
       busy={current.kind === 'loading'}
       onopen={open}
+      onopenrecent={(id, page) => void session.openFromList(id, page)}
     />
   {/if}
   <div class={['pwa-slot', { floating: !viewing }]} bind:clientHeight={floatHeight}><PwaStatus /></div>

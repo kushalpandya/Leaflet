@@ -2,6 +2,7 @@
 <script lang="ts">
   import copy from '../app/copy';
   import DropZone from './DropZone.svelte';
+  import RecentList from './RecentList.svelte';
 
   type Props = {
     /** Why the last file didn't open, shown above the drop zone. */
@@ -11,9 +12,13 @@
     /** A file is opening. */
     busy?: boolean;
     onopen: () => void;
+    /** Opens a remembered document from the list at its 1-based `page`. */
+    onopenrecent: (id: string, page: number) => void;
   };
 
-  let { error, dragging, busy = false, onopen }: Props = $props();
+  let { error, dragging, busy = false, onopen, onopenrecent }: Props = $props();
+
+  let drop = $state<HTMLDivElement | null>(null);
 
   // Set at build time from LEAFLET_SOURCE_URL, so a changed copy links to its own code.
   const SOURCE_URL = __LEAFLET_SOURCE_URL__;
@@ -71,9 +76,11 @@
       <p class="error" role="alert">{error}</p>
     {/if}
 
-    <div class="drop">
+    <div class="drop" bind:this={drop}>
       <DropZone active={dragging} {busy} {onopen} />
     </div>
+
+    <RecentList disabled={busy} onopen={onopenrecent} onempty={() => drop?.querySelector('button')?.focus()} />
     <p class="visually-hidden" role="status">{busy ? copy.opening : ''}</p>
 
     <ul class="chips">
@@ -125,6 +132,7 @@
           </span>
           <h3>{copy.privacyTitle}</h3>
           <p>{copy.privacyBody}</p>
+          <p>{copy.privacyRecent}</p>
         </div>
         <div class="panel soon">
           <h3>{copy.soonTitle}</h3>

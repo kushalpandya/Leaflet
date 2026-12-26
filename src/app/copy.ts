@@ -23,6 +23,7 @@ const copy = {
   privacyTitle: 'Your files stay with you',
   privacyBody:
     'Leaflet runs entirely in your browser. Your files are opened, edited and saved on your device and are never sent anywhere, not even to us.',
+  privacyRecent: 'Recent documents are kept in this browser on this device until you remove them.',
   soonTitle: 'Coming soon',
   soonTools: [
     'Add text',
@@ -39,6 +40,17 @@ const copy = {
   toolSelect: 'Select',
   toolsGroup: 'Tools',
   backToStart: 'Back to start',
+  recentTitle: 'Continue where you left off',
+  recentOpened: (when: string) => `Opened ${when}`,
+  recentRemove: (name: string) => `Remove ${name}`,
+  recentClear: 'Clear all',
+  recentLocked: 'Password protected',
+  recentPages: (n: number) => (n === 1 ? '1 page' : `${n} pages`),
+  timeJustNow: 'just now',
+  timeMinutes: (n: number) => (n === 1 ? '1 minute ago' : `${n} minutes ago`),
+  timeHours: (n: number) => (n === 1 ? '1 hour ago' : `${n} hours ago`),
+  timeYesterday: 'yesterday',
+  timeDays: (n: number) => `${n} days ago`,
   metaTitle: 'Leaflet: private PDF editor in your browser',
   metaDescription:
     'Edit PDFs in your browser for free. Your files never leave your device: no uploads, no account, no limits. Works offline.',

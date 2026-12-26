@@ -552,3 +552,232 @@ test('stored bytes without an entry are cleared away', async ({ page }) => {
     )
     .toBe(false);
 });
+
+test('thumbnails without an entry are cleared away', async ({ page }) => {
+  await page.goto('/');
+  await expect(landingHeading(page)).toBeVisible();
+  // The app opens (and creates) the database on startup; wait for it before writing to it.
+  await expect.poll(() => page.evaluate(async () => (await indexedDB.databases()).some((d) => d.name === 'leaflet'))).toBe(true);
+  const thumbnailKeys = () =>
+    page.evaluate(
+      () =>
+        new Promise<IDBValidKey[]>((resolve, reject) => {
+          const request = indexedDB.open('leaflet');
+          request.onerror = () => reject(request.error);
+          request.onsuccess = () => {
+            const db = request.result;
+            const keys = db.transaction('thumbnails').objectStore('thumbnails').getAllKeys();
+            keys.onsuccess = () => {
+              db.close();
+              resolve(keys.result);
+            };
+            keys.onerror = () => reject(keys.error);
+          };
+        }),
+    );
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        const request = indexedDB.open('leaflet');
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+          const db = request.result;
+          const tx = db.transaction('thumbnails', 'readwrite');
+          tx.objectStore('thumbnails').put({ type: 'image/png', data: new ArrayBuffer(4) }, 'orphanthmb');
+          tx.oncomplete = () => {
+            db.close();
+            resolve();
+          };
+          tx.onerror = () => reject(tx.error);
+        };
+      }),
+  );
+  expect(await thumbnailKeys()).toEqual(['orphanthmb']);
+  await page.reload();
+  await expect.poll(thumbnailKeys).toEqual([]);
+});
+
+/** Ids of the documents whose bytes are stored: files in the private file system and rows of the `files` store. */
+async function storedByteIds(page: Page): Promise<{ opfs: string[]; idb: string[] }> {
+  return page.evaluate(async () => {
+    const opfs: string[] = [];
+    try {
+      const dir = (await (await navigator.storage.getDirectory()).getDirectoryHandle('recents')) as FileSystemDirectoryHandle & {
+        keys(): AsyncIterable<string>;
+      };
+      for await (const name of dir.keys()) opfs.push(name);
+    } catch {
+      // No private file system here, or nothing stored in it.
+    }
+    const idb = await new Promise<string[]>((resolve, reject) => {
+      const request = indexedDB.open('leaflet');
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const db = request.result;
+        const keys = db.transaction('files').objectStore('files').getAllKeys();
+        keys.onsuccess = () => {
+          db.close();
+          resolve(keys.result.map(String));
+        };
+        keys.onerror = () => reject(keys.error);
+      };
+    });
+    return { opfs: opfs.sort(), idb: idb.sort() };
+  });
+}
+
+test.describe('recent documents on the landing page', () => {
+  const recentList = (page: Page) => page.getByRole('region', { name: 'Continue where you left off' });
+
+  /** Removes an entry as a person would: with a mouse the remove button only takes clicks once its card is pointed at. */
+  async function removeEntry(page: Page, name: string): Promise<void> {
+    const list = recentList(page);
+    await list.getByRole('listitem').filter({ hasText: name }).hover();
+    await list.getByRole('button', { name: `Remove ${name}` }).click();
+  }
+
+  test('landing lists recent documents and reopens one', async ({ page }) => {
+    await openFixture(page, 'large.pdf');
+    await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
+    await scrollToPage(page, 4);
+    await expect(page).toHaveURL(/&page=4$/);
+    // The thumbnail is written after the document is ready; wait for it so the list shows it.
+    await expect.poll(async () => (await storedRecents(page)).length).toBe(1);
+    await page.waitForTimeout(600);
+    await page.getByRole('button', { name: 'Back to start' }).click();
+    const list = recentList(page);
+    await expect(list.getByText('large.pdf')).toBeVisible();
+    await expect(list.getByText('Opened just now')).toBeVisible();
+    await expect(list.getByText('300 pages')).toBeVisible();
+    await expect(list.locator('img')).toHaveCount(1);
+    await list.getByRole('button', { name: /^large\.pdf/ }).click();
+    await expect(toolbarName(page, 'large.pdf')).toBeVisible();
+    // Opens at the page last read, with an address Back returns from.
+    await expect(page.locator('[data-page="3"][data-rendered="true"]')).toBeInViewport();
+    await expect(page).toHaveURL(/#doc=[a-km-np-z2-9]{10}&page=4$/);
+    await page.goBack();
+    await expect(recentList(page)).toBeVisible();
+    await page.goForward();
+    await expect(toolbarName(page, 'large.pdf')).toBeVisible();
+  });
+
+  test('the landing page has no recent documents section when there are none', async ({ page }) => {
+    await page.goto('/');
+    await expect(landingHeading(page)).toBeVisible();
+    await page.waitForTimeout(300);
+    await expect(recentList(page)).toHaveCount(0);
+  });
+
+  test('locked documents show a lock, not a thumbnail', async ({ page }) => {
+    await openFixture(page, 'user-password.pdf');
+    await unlock(page);
+    await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
+    await page.waitForTimeout(300);
+    await page.getByRole('button', { name: 'Back to start' }).click();
+    const list = recentList(page);
+    await expect(list.getByText('user-password.pdf')).toBeVisible();
+    await expect(list.getByText('Password protected')).toBeVisible();
+    await expect(list.locator('img')).toHaveCount(0);
+    await expect(list.getByText(/pages?$/)).toHaveCount(0);
+    // Nothing of the protected file's pages is stored either.
+    expect(JSON.parse(await rawStorage(page)).stores.thumbnails.keys).toEqual([]);
+  });
+
+  test('removing a middle entry moves focus to the next one', async ({ page }) => {
+    for (const name of ['plain.pdf', 'rotated.pdf', 'revised.pdf']) {
+      await openFixture(page, name);
+      await expect(toolbarName(page, name)).toBeVisible();
+      await page.waitForTimeout(20);
+    }
+    await expect.poll(async () => (await storedRecents(page)).length).toBe(3);
+    await page.getByRole('button', { name: 'Back to start' }).click();
+    const list = recentList(page);
+    await expect(list.getByRole('listitem')).toHaveCount(3);
+    // Newest first: revised, rotated, plain.
+    await removeEntry(page, 'rotated.pdf');
+    await expect(list.getByRole('listitem')).toHaveCount(2);
+    await expect(list.getByRole('button', { name: /^plain\.pdf/ })).toBeFocused();
+  });
+
+  test('the list is disabled while a file opens', async ({ page }) => {
+    await openFixture(page, 'plain.pdf');
+    await expect(toolbarName(page, 'plain.pdf')).toBeVisible();
+    await expect.poll(async () => (await storedRecents(page)).length).toBe(1);
+    await page.getByRole('button', { name: 'Back to start' }).click();
+    const list = recentList(page);
+    await expect(list.getByRole('button', { name: /^plain\.pdf/ })).toBeEnabled();
+    // Hold every open in the engine for a moment, so the landing page stays busy.
+    await page.evaluate(() => {
+      const post = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (this: Worker, message: unknown, ...rest: unknown[]) {
+        const send = () => (post as (...args: unknown[]) => void).call(this, message, ...rest);
+        if ((message as { op?: string })?.op === 'open') setTimeout(send, 1500);
+        else send();
+      } as Worker['postMessage'];
+    });
+    await openFixture(page, 'rotated.pdf');
+    await expect(list.getByRole('button', { name: /^plain\.pdf/ })).toBeDisabled();
+    await expect(list.getByRole('button', { name: 'Remove plain.pdf' })).toBeDisabled();
+    await expect(list.getByRole('button', { name: 'Clear all' })).toBeDisabled();
+    await expect(toolbarName(page, 'rotated.pdf')).toBeVisible();
+  });
+
+  test('remove and clear all', async ({ page }) => {
+    await openFixture(page, 'plain.pdf');
+    await expect(toolbarName(page, 'plain.pdf')).toBeVisible();
+    await openFixture(page, 'rotated.pdf');
+    await expect(toolbarName(page, 'rotated.pdf')).toBeVisible();
+    await expect.poll(async () => (await storedRecents(page)).length).toBe(2);
+    await page.getByRole('button', { name: 'Back to start' }).click();
+    const list = recentList(page);
+    await expect(list.getByRole('listitem')).toHaveCount(2);
+    // Most recently opened first.
+    await expect(list.getByRole('listitem').first()).toContainText('rotated.pdf');
+    await removeEntry(page, 'plain.pdf');
+    await expect(list.getByRole('listitem')).toHaveCount(1);
+    await expect(list.getByText('plain.pdf')).toHaveCount(0);
+    expect((await storedRecents(page)).map((r) => r.name)).toEqual(['rotated.pdf']);
+    await list.getByRole('button', { name: 'Clear all' }).click();
+    await expect(recentList(page)).toHaveCount(0);
+    expect(await storedRecents(page)).toEqual([]);
+    // Focus doesn't fall off the page when the section goes.
+    await expect(page.getByRole('button', { name: /Open PDF/ })).toBeFocused();
+  });
+
+  test('forward to a removed document shows not on this device', async ({ page }) => {
+    await openFixture(page, 'plain.pdf');
+    await expect(toolbarName(page, 'plain.pdf')).toBeVisible();
+    await page.goBack();
+    await removeEntry(page, 'plain.pdf');
+    await expect(recentList(page)).toHaveCount(0);
+    await page.goForward();
+    await expect(page.getByRole('alert')).toHaveText("That document isn't on this device anymore. Open it again.");
+  });
+
+  test('only five recent documents are kept', async ({ page, browserName }) => {
+    const names = ['plain.pdf', 'rotated.pdf', 'signed.pdf', 'revised.pdf', 'owner-restricted.pdf', 'large.pdf'];
+    for (const [i, name] of names.entries()) {
+      await openFixture(page, name);
+      await expect(toolbarName(page, name)).toBeVisible();
+      await expect.poll(async () => (await storedRecents(page)).length).toBe(Math.min(i + 1, 5));
+      // Distinct opened times, so the oldest is unambiguous.
+      await page.waitForTimeout(20);
+    }
+    await page.getByRole('button', { name: 'Back to start' }).click();
+    const list = recentList(page);
+    await expect(list.getByRole('listitem')).toHaveCount(5);
+    await expect(list.getByText('plain.pdf', { exact: true })).toHaveCount(0);
+    await expect(list.getByRole('listitem').first()).toContainText('large.pdf');
+    const kept = await storedRecents(page);
+    expect(kept.map((r) => r.name).sort()).toEqual(names.slice(1).sort());
+    // The oldest document's bytes went with its entry: exactly the five kept documents' bytes remain.
+    const ids = kept.map((r) => r.id).sort();
+    await expect.poll(async () => {
+      const { opfs, idb } = await storedByteIds(page);
+      return [...new Set([...opfs, ...idb])].sort();
+    }).toEqual(ids);
+    const { opfs, idb } = await storedByteIds(page);
+    if (browserName === 'chromium') expect(opfs).toEqual(ids);
+    expect(idb.length).toBeLessThanOrEqual(5);
+  });
+});
