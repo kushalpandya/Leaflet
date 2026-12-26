@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { expect, test } from 'vitest';
+import {
+  ZOOM_MAX,
+  ZOOM_MIN,
+  ZOOM_STEPS,
+  anchorAt,
+  anchorPoint,
+  clampZoom,
+  fitWidthZoom,
+  layoutPages,
+  nextRequests,
+  visiblePages,
+  zoomInStep,
+  zoomOutStep,
+} from '../../src/viewer/layout';
+
+test('layoutPages stacks pages with a gap and centres them', () => {
+  const b = layoutPages([{ width: 100, height: 200 }, { width: 50, height: 100 }], 1, 300);
+  expect(b).toEqual([
+    { index: 0, top: 16, left: 100, width: 100, height: 200 },
+    { index: 1, top: 232, left: 125, width: 50, height: 100 }]);
+});
+
+test('layoutPages scales by zoom and keeps wide pages clear of the left edge', () => {
+  const b = layoutPages([{ width: 100, height: 50 }], 2, 100);
+  expect(b).toEqual([{ index: 0, top: 16, left: 16, width: 200, height: 100 }]);
+});
+
+test('visiblePages returns on-screen pages plus overscan', () => {
+  const b = layoutPages(Array(10).fill({ width: 100, height: 100 }), 1, 100);
+  expect(visiblePages(b, 0, 150)).toEqual([0, 1, 2]);       // 0,1 visible, 2 overscan
+  expect(visiblePages(b, 500, 150)).toEqual([3, 4, 5, 6]);
+});
+
+test('visiblePages handles no pages and scrolling past the end', () => {
+  expect(visiblePages([], 0, 100)).toEqual([]);
+  const b = layoutPages(Array(3).fill({ width: 100, height: 100 }), 1, 100);
+  expect(visiblePages(b, 10_000, 100)).toEqual([]);
+});
+
+test('fitWidthZoom fits page width minus margins', () => {
+  expect(fitWidthZoom({ width: 595, height: 842 }, 627)).toBeCloseTo(1);
+});
+
+test('fitWidthZoom stays within the zoom range', () => {
+  expect(fitWidthZoom({ width: 595, height: 842 }, 10)).toBe(ZOOM_MIN);
+  expect(fitWidthZoom({ width: 10, height: 10 }, 10_000)).toBe(ZOOM_MAX);
+});
+
+test('zoom steps move to the next step in each direction', () => {
+  expect(ZOOM_STEPS).toEqual([0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4]);
+  expect(zoomInStep(1)).toBe(1.25);
+  expect(zoomInStep(1.1)).toBe(1.25);
+  expect(zoomInStep(4)).toBe(4);
+  expect(zoomOutStep(1)).toBe(0.75);
+  expect(zoomOutStep(1.1)).toBe(1);
+  expect(zoomOutStep(0.25)).toBe(0.25);
+});
+
+test('anchorAt and anchorPoint keep a point on the page fixed across zoom', () => {
+  const pages = Array(3).fill({ width: 100, height: 100 });
+  const before = layoutPages(pages, 1, 300);
+  // A point 25% across and 50% down page 1.
+  const anchor = anchorAt(before, before[1].left + 25, before[1].top + 50);
+  expect(anchor).toEqual({ index: 1, fx: 0.25, fy: 0.5 });
+  const after = layoutPages(pages, 2, 300);
+  expect(anchorPoint(after, anchor!)).toEqual({ x: after[1].left + 50, y: after[1].top + 100 });
+});
+
+test('anchorAt picks the nearest page for a point in a gap', () => {
+  const b = layoutPages(Array(3).fill({ width: 100, height: 100 }), 1, 300);
+  expect(anchorAt(b, 0, 0)).toEqual({ index: 0, fx: 0, fy: 0 });
+  expect(anchorAt(b, 150, 120)).toEqual({ index: 0, fx: 0.5, fy: 1 });
+  expect(anchorAt(b, 150, 128)).toEqual({ index: 1, fx: 0.5, fy: 0 });
+  expect(anchorAt([], 0, 0)).toBeNull();
+});
+
+test('nextRequests fills free request slots in priority order', () => {
+  const none = new Set<string>();
+  expect(nextRequests(['a', 'b', 'c'], none, none, 2)).toEqual(['a', 'b']);
+  expect(nextRequests(['a', 'b', 'c'], new Set(['a']), none, 2)).toEqual(['b']);
+  expect(nextRequests(['a', 'b', 'c'], none, new Set(['a', 'b']), 2)).toEqual(['c']);
+  // In-flight requests for pages no longer wanted still occupy a slot.
+  expect(nextRequests(['a', 'b'], new Set(['x', 'y']), none, 2)).toEqual([]);
+  expect(nextRequests(['a', 'b'], new Set(['x', 'y', 'z']), none, 2)).toEqual([]);
+});
+
+test('nextRequests does not re-request a key that failed', () => {
+  const none = new Set<string>();
+  expect(nextRequests(['a', 'b', 'c'], none, none, 2, new Set(['a']))).toEqual(['b', 'c']);
+  expect(nextRequests(['a'], none, none, 2, new Set(['a']))).toEqual([]);
+});
+
+test('clampZoom keeps zoom between the limits', () => {
+  expect(clampZoom(0.1)).toBe(ZOOM_MIN);
+  expect(clampZoom(9)).toBe(ZOOM_MAX);
+  expect(clampZoom(1.3)).toBe(1.3);
+});

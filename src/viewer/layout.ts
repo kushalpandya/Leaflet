@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Page layout for the viewer: where each page sits, which pages are on screen, and zoom steps.
+import type { PageSize } from '../engine/types';
+
+/** A page's box in the scroll container, in CSS pixels. */
+export type PageBox = { index: number; top: number; left: number; width: number; height: number };
+
+export const ZOOM_MIN = 0.25;
+export const ZOOM_MAX = 4;
+export const ZOOM_STEPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
+
+export function clampZoom(zoom: number): number {
+  return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom));
+}
+
+/** Stacks pages top to bottom with `gap` around them, centred in the container (or `gap` from the left when wider). */
+export function layoutPages(pages: PageSize[], zoom: number, containerWidth: number, gap = 16): PageBox[] {
+  const boxes: PageBox[] = [];
+  let top = gap;
+  pages.forEach((page, index) => {
+    const width = page.width * zoom;
+    const height = page.height * zoom;
+    const left = Math.max(gap, (containerWidth - width) / 2);
+    boxes.push({ index, top, left, width, height });
+    top += height + gap;
+  });
+  return boxes;
+}
+
+/** Indexes of pages overlapping the viewport, plus `overscan` pages either side. */
+export function visiblePages(boxes: PageBox[], scrollTop: number, viewportHeight: number, overscan = 1): number[] {
+  const bottom = scrollTop + viewportHeight;
+  let first = -1;
+  let last = -1;
+  // Boxes are sorted by top, so binary search for the first page whose bottom is below scrollTop.
+  let lo = 0;
+  let hi = boxes.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (boxes[mid].top + boxes[mid].height > scrollTop) hi = mid;
+    else lo = mid + 1;
+  }
+  for (let i = lo; i < boxes.length && boxes[i].top < bottom; i++) {
+    if (first < 0) first = i;
+    last = i;
+  }
+  if (first < 0) return [];
+  const result: number[] = [];
+  for (let i = Math.max(0, first - overscan); i <= Math.min(boxes.length - 1, last + overscan); i++) result.push(i);
+  return result;
+}
+
+/** The zoom at which `page` fills the container width, leaving `margin` on each side. */
+export function fitWidthZoom(page: PageSize, containerWidth: number, margin = 16): number {
+  if (page.width <= 0) return 1;
+  return clampZoom((containerWidth - 2 * margin) / page.width);
+}
+
+/** The next zoom step above `zoom`. */
+export function zoomInStep(zoom: number): number {
+  return ZOOM_STEPS.find((s) => s > zoom + 1e-6) ?? ZOOM_MAX;
+}
+
+/** The next zoom step below `zoom`. */
+export function zoomOutStep(zoom: number): number {
+  return [...ZOOM_STEPS].reverse().find((s) => s < zoom - 1e-6) ?? ZOOM_MIN;
+}
+
+/**
+ * Which wanted keys to request now. `wanted` is in priority order; requests already in flight
+ * (wanted or not) use up the `max` slots, so the engine's queue never grows past `max`.
+ * Keys in `failed` are skipped so a page that can't render isn't retried in a loop.
+ */
+export function nextRequests<K>(
+  wanted: readonly K[],
+  inFlight: { has(k: K): boolean; readonly size: number },
+  cached: { has(k: K): boolean },
+  max: number,
+  failed: { has(k: K): boolean } = new Set<K>(),
+): K[] {
+  const free = max - inFlight.size;
+  const result: K[] = [];
+  for (const k of wanted) {
+    if (result.length >= free) break;
+    if (!inFlight.has(k) && !cached.has(k) && !failed.has(k)) result.push(k);
+  }
+  return result;
+}
+
+/** A point on a page, as fractions of the page's width and height. */
+export type Anchor = { index: number; fx: number; fy: number };
+
+const clamp01 = (n: number) => Math.min(1, Math.max(0, n));
+
+/** The page point under content coordinates (x, y), using the nearest page when the point is in a gap. */
+export function anchorAt(boxes: PageBox[], x: number, y: number): Anchor | null {
+  if (boxes.length === 0) return null;
+  let best = boxes[0];
+  let bestDistance = Infinity;
+  for (const box of boxes) {
+    const distance = y < box.top ? box.top - y : y > box.top + box.height ? y - box.top - box.height : 0;
+    if (distance < bestDistance) {
+      best = box;
+      bestDistance = distance;
+    }
+    if (box.top > y) break;
+  }
+  return {
+    index: best.index,
+    fx: best.width > 0 ? clamp01((x - best.left) / best.width) : 0,
+    fy: best.height > 0 ? clamp01((y - best.top) / best.height) : 0,
+  };
+}
+
+/** Content coordinates of an anchor in a (possibly re-zoomed) layout. */
+export function anchorPoint(boxes: PageBox[], anchor: Anchor): { x: number; y: number } {
+  const box = boxes[anchor.index];
+  if (!box) return { x: 0, y: 0 };
+  return { x: box.left + anchor.fx * box.width, y: box.top + anchor.fy * box.height };
+}

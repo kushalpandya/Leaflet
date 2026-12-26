@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Getting a PDF from the user: the file picker, a file input, or drag and drop.
+
+export type PickedFile = { file: File; handle?: FileSystemFileHandle };
+
+export const PDF_ACCEPT = 'application/pdf,.pdf';
+
+type OpenFilePicker = (options: {
+  types?: { description?: string; accept: Record<string, string[]> }[];
+  excludeAcceptAllOption?: boolean;
+  multiple?: boolean;
+}) => Promise<FileSystemFileHandle[]>;
+
+function openFilePicker(): OpenFilePicker | undefined {
+  const picker = (window as unknown as { showOpenFilePicker?: OpenFilePicker }).showOpenFilePicker;
+  return typeof picker === 'function' ? picker.bind(window) : undefined;
+}
+
+/**
+ * Asks the user for a PDF. Uses the File System Access picker when the browser has one, so the
+ * file can later be saved in place. Otherwise uses a temporary hidden file input. Resolves null
+ * when the user cancels.
+ */
+export async function pickFile(): Promise<PickedFile | null> {
+  const picker = openFilePicker();
+  if (picker) {
+    try {
+      const [handle] = await picker({ types: [{ accept: { 'application/pdf': ['.pdf'] } }] });
+      return handle ? { file: await handle.getFile(), handle } : null;
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return null;
+      throw err;
+    }
+  }
+  const el = Object.assign(document.createElement('input'), { type: 'file', accept: PDF_ACCEPT, hidden: true });
+  return new Promise((resolve) => {
+    const done = () => {
+      el.removeEventListener('change', done);
+      el.removeEventListener('cancel', done);
+      const file = el.files?.[0];
+      el.remove();
+      resolve(file ? { file } : null);
+    };
+    el.addEventListener('change', done);
+    el.addEventListener('cancel', done);
+    document.body.append(el);
+    el.click();
+  });
+}
+
+/**
+ * Calls `cb` with the first file dropped on `el`, and `onHover` as a drag enters or leaves it.
+ * Returns a function that removes the listeners.
+ */
+export function onDropFile(el: HTMLElement, cb: (f: File) => void, onHover?: (over: boolean) => void): () => void {
+  // dragenter and dragleave fire for every child crossed, so count them.
+  let depth = 0;
+  const hasFiles = (e: DragEvent) => e.dataTransfer?.types.includes('Files') ?? false;
+
+  const enter = (e: DragEvent) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    if (depth++ === 0) onHover?.(true);
+  };
+  const over = (e: DragEvent) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+  };
+  const leave = (e: DragEvent) => {
+    if (!hasFiles(e)) return;
+    depth = Math.max(0, depth - 1);
+    if (depth === 0) onHover?.(false);
+  };
+  const drop = (e: DragEvent) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    depth = 0;
+    onHover?.(false);
+    const file = e.dataTransfer?.files[0];
+    if (file) cb(file);
+  };
+
+  el.addEventListener('dragenter', enter);
+  el.addEventListener('dragover', over);
+  el.addEventListener('dragleave', leave);
+  el.addEventListener('drop', drop);
+  return () => {
+    el.removeEventListener('dragenter', enter);
+    el.removeEventListener('dragover', over);
+    el.removeEventListener('dragleave', leave);
+    el.removeEventListener('drop', drop);
+  };
+}

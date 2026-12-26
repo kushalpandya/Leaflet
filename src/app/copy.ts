@@ -11,6 +11,8 @@ const copy = {
   passwordBody: 'Enter the password to open it. The password never leaves this device.',
   passwordWrong: "That password didn't work. Try again.",
   passwordSubmit: 'Open',
+  passwordLabel: 'Password',
+  passwordCancel: 'Cancel',
   errorNotPdf: "This file isn't a PDF Leaflet can open.",
   errorXfa:
     "This PDF uses an Adobe-only form format (XFA) that Leaflet can't edit. Open it in Adobe Acrobat Reader instead.",
@@ -24,6 +26,14 @@ const copy = {
   installHintIos:
     'Add Leaflet to your Home Screen so it keeps working offline: tap Share, then Add to Home Screen.',
   dropHint: 'Drop a PDF to open it',
+  zoomIn: 'Zoom in',
+  zoomOut: 'Zoom out',
+  zoomFit: 'Fit width',
+  viewerLabel: 'Document pages',
+  zoomLevel: 'Zoom level',
+  opening: 'Opening PDF',
+  dismiss: 'Dismiss',
+  saveFailed: "Leaflet couldn't save this PDF. Try again.",
 } as const;
 
 export default copy;

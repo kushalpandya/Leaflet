@@ -29,6 +29,11 @@ export class EngineClient {
     worker.addEventListener('messageerror', () => this.fail('The PDF engine sent an unreadable reply'));
   }
 
+  /** False once the worker has failed; every call then rejects, so callers should create a new client. */
+  get alive(): boolean {
+    return this.crashed === null;
+  }
+
   /** Opens a PDF. `bytes` is transferred to the worker and unusable afterwards. */
   open(bytes: Uint8Array): Promise<OpenOutcome> {
     return this.call<OpenOutcome>({ op: 'open', bytes }, [bytes.buffer as ArrayBuffer]);
