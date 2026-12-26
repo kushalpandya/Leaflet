@@ -8,14 +8,14 @@
   </defs>
   <rect width="512" height="512" rx="112" fill="url(#bg)"/>
   <!-- soft shadow under the page -->
-  <path d="M172 104H276L364 192V408a20 20 0 0 1-20 20H172a20 20 0 0 1-20-20V124a20 20 0 0 1 20-20Z" fill="#13261D" opacity="0.10"/>
+  <path d="M172 104H276L364 192V408a20 20 0 0 1-20 20H172a20 20 0 0 1-20-20V124a20 20 0 0 1 20-20Z" fill="#2A1E17" opacity="0.10"/>
   <path d="M172 96H276L364 184V400a20 20 0 0 1-20 20H172a20 20 0 0 1-20-20V116a20 20 0 0 1 20-20Z" fill="#FFFFFF"/>
-  <path d="M276 96C268 156 304 192 364 184C360 128 328 98 276 96Z" fill="#22A06B"/>
+  <path d="M276 96C268 156 304 192 364 184C360 128 328 98 276 96Z" fill="#7E9A62"/>
   <path d="M284 104L354 174" stroke="#FFFFFF" stroke-width="6" stroke-linecap="round" opacity="0.45"/>
-  <g stroke="#2E4A3C" stroke-width="18" stroke-linecap="round" opacity="0.55">
+  <g stroke="#2A1E17" stroke-width="18" stroke-linecap="round" opacity="0.55">
     <path d="M196 248H316"/>
     <path d="M196 294H320"/>
     <path d="M196 340H270"/>
   </g>
-  <path d="M298 322V358" stroke="#22A06B" stroke-width="14" stroke-linecap="round"/>
+  <path d="M298 322V358" stroke="#9A5A26" stroke-width="14" stroke-linecap="round"/>
 </svg>

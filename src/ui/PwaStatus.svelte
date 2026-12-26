@@ -130,7 +130,7 @@
 
   .action {
     padding: 0 1rem;
-    color: var(--accent-text);
+    color: var(--text);
     font-weight: 600;
   }
 

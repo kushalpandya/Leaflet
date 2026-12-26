@@ -1,0 +1,72 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Leaflet's palette (dark roast, caramel and sage, from the logo) and the page-wide rules. Every colour in the app comes from here. */
+
+:root {
+  --bg: #f8f3e9;
+  --bg-deep: #ece3d2;
+  --surface: #fbf8f1;
+  --page: #ffffff;
+  --border: #e2d6c0;
+  --text: #2a1e17;
+  --muted: #5e4e42;
+  --accent: #9a5a26;
+  --on-accent: #ffffff;
+  --leaf: #7e9a62;
+  --ink: #2a1e17;
+  --on-ink: #f8f3e9;
+  --danger: #b3261e;
+  /* Text drawn on paper (--page), which stays light in dark mode too. */
+  --on-page: #2a1e17;
+  --on-page-muted: #5e4e42;
+  --shadow: 42 30 23;
+  /* The app icon, drawn the same in both schemes. */
+  --logo-tile: #2a1e17;
+  --logo-paper: #f8f3e9;
+  --logo-lines: #c9b9a6;
+  --logo-leaf: #9db57f;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #2f231c;
+    --bg-deep: #1a1310;
+    --surface: #3a2c23;
+    --page: #f4ecdf;
+    --border: #4d3c30;
+    --text: #f2e8da;
+    --muted: #c9b9a6;
+    --accent: #d4955a;
+    --on-accent: #1a1310;
+    --leaf: #9db57f;
+    --ink: #f2e8da;
+    --on-ink: #1a1310;
+    --danger: #ff8a80;
+    --shadow: 0 0 0;
+  }
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+}
+
+body {
+  background: var(--bg-deep) linear-gradient(var(--bg), var(--bg-deep)) fixed;
+  color: var(--text);
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  line-height: 1.5;
+  -webkit-text-size-adjust: 100%;
+  -webkit-font-smoothing: antialiased;
+}
+
+#app {
+  height: 100%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+  }
+}

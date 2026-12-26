@@ -5,6 +5,18 @@ export type PickedFile = { file: File; handle?: FileSystemFileHandle };
 
 export const PDF_ACCEPT = 'application/pdf,.pdf';
 
+declare global {
+  interface Window {
+    /** Test only: makes pickFile use the file input, which Playwright can see, instead of showOpenFilePicker. */
+    __leafletForceInputPicker?: boolean;
+  }
+}
+
+/** True when the file says it is a PDF, by type or by name. The engine still checks the bytes. */
+export function isPdfFile(file: Pick<File, 'name' | 'type'>): boolean {
+  return file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+}
+
 type OpenFilePicker = (options: {
   types?: { description?: string; accept: Record<string, string[]> }[];
   excludeAcceptAllOption?: boolean;
@@ -12,6 +24,7 @@ type OpenFilePicker = (options: {
 }) => Promise<FileSystemFileHandle[]>;
 
 function openFilePicker(): OpenFilePicker | undefined {
+  if (window.__leafletForceInputPicker === true) return undefined;
   const picker = (window as unknown as { showOpenFilePicker?: OpenFilePicker }).showOpenFilePicker;
   return typeof picker === 'function' ? picker.bind(window) : undefined;
 }
@@ -49,7 +62,8 @@ export async function pickFile(): Promise<PickedFile | null> {
 }
 
 /**
- * Calls `cb` with the first file dropped on `el`, and `onHover` as a drag enters or leaves it.
+ * Calls `cb` with the first PDF dropped on `el` (or the first file, if none is a PDF, so the user
+ * hears why it didn't open), and `onHover` as a drag enters or leaves it.
  * Returns a function that removes the listeners.
  */
 export function onDropFile(el: HTMLElement, cb: (f: File) => void, onHover?: (over: boolean) => void): () => void {
@@ -77,7 +91,8 @@ export function onDropFile(el: HTMLElement, cb: (f: File) => void, onHover?: (ov
     e.preventDefault();
     depth = 0;
     onHover?.(false);
-    const file = e.dataTransfer?.files[0];
+    const files = [...(e.dataTransfer?.files ?? [])];
+    const file = files.find(isPdfFile) ?? files[0];
     if (file) cb(file);
   };
 

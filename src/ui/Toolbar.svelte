@@ -127,7 +127,7 @@
   }
 
   .source {
-    color: var(--accent-text);
+    color: var(--text);
   }
 
   .zoom {

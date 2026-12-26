@@ -3,13 +3,13 @@
   <style>
     .bg { fill: #F1E9DA; }
     .page { fill: #FFFFFF; }
-    .leaf { fill: #22A06B; }
-    .lines { stroke: #2E4A3C; stroke-opacity: 0.55; }
+    .leaf { fill: #7E9A62; }
+    .lines { stroke: #2A1E17; stroke-opacity: 0.55; }
     @media (prefers-color-scheme: dark) {
-      .bg { fill: #13261D; }
-      .page { fill: #FBF8F1; }
-      .leaf { fill: #3CC287; }
-      .lines { stroke: #B5C2BB; stroke-opacity: 1; }
+      .bg { fill: #2A1E17; }
+      .page { fill: #F8F3E9; }
+      .leaf { fill: #9DB57F; }
+      .lines { stroke: #C9B9A6; stroke-opacity: 1; }
     }
   </style>
   <rect class="bg" width="512" height="512" rx="112"/>

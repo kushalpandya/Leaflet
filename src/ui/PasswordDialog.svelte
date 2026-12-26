@@ -146,13 +146,7 @@
 
   .wrong {
     margin: 0.5rem 0 0;
-    color: #b3261e;
-  }
-
-  @media (prefers-color-scheme: dark) {
-    .wrong {
-      color: #f2b8b5;
-    }
+    color: var(--danger);
   }
 
   .buttons {

@@ -5,7 +5,7 @@ import { VitePWA } from 'vite-plugin-pwa';
 import { previewHeaders } from './scripts/preview-headers.mjs';
 
 /** The dark app icon's background, used for the browser and splash colours. */
-const BRAND = '#13261D';
+const BRAND = '#2A1E17';
 
 export default defineConfig({
   // Relative URLs, so the same build works at a domain root or in a sub-folder.
@@ -41,6 +41,13 @@ export default defineConfig({
       },
     }),
   ],
+  // Listen on all interfaces: 127.0.0.1 on this computer, and the LAN address for phones and tablets.
+  server: {
+    host: true,
+  },
+  preview: {
+    host: true,
+  },
   build: {
     target: 'es2022',
   },

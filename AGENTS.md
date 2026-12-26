@@ -26,8 +26,9 @@ scripts/check-spdx.mjs          Licence header check (npm run lint:spdx)
 scripts/preview-headers.mjs     Vite plugin: vite preview sends the public/_headers policy
 scripts/render-icons.sh         Renders public/icons/ from design/logo/
 src/main.ts                     Mounts App
-src/App.svelte                  Layout: toolbar, viewer or empty state, dialogs, notices
+src/App.svelte                  Layout: landing page, or toolbar and viewer; dialogs, notices, Open shortcut
 src/app/copy.ts                 Every user-facing string (exact copy, one place)
+src/app/theme.css               Logo palette as CSS custom properties (light and dark), page-wide rules
 src/app/session.svelte.ts       Document session state machine (runes store)
 src/app/install.ts              shouldShowInstallHint (pure): the iOS Add to Home Screen hint
 src/engine/types.ts             Shared types between worker and UI
@@ -41,7 +42,11 @@ src/viewer/layout.ts            layoutPages, visiblePages (pure)
 src/viewer/lru.ts               Small LRU cache (pure)
 src/viewer/Viewer.svelte        Scroll container, zoom, virtualization
 src/viewer/PageCanvas.svelte    One page: placeholder sized box, canvas when rendered
-src/files/open.ts               File picker, drag and drop, File System Access handle, launchQueue
+src/landing/Landing.svelte      The no-document state: header, hero, drop zone, chips, How it works, footer
+src/landing/DropZone.svelte     The illustrated page as one Open PDF button, with drag feedback
+src/landing/PageIllustration.svelte  Inline SVG page whose corner folds into the logo's leaf
+src/landing/shortcut.ts         shortcutLabel, isOpenShortcut (pure): Cmd+O on Apple, Ctrl+O elsewhere
+src/files/open.ts               File picker, drag and drop, isPdfFile, File System Access handle, launchQueue
 src/files/save.ts               chooseSaveStrategy (pure), saveFile, unlockedName
 src/ui/Toolbar.svelte           Open, Save, zoom controls, Source code link
 src/ui/PasswordDialog.svelte
@@ -82,8 +87,18 @@ npm run preview      # serve the production build
 npm run check        # svelte-check, fails on warnings
 npm run lint:spdx    # licence headers
 npm test             # Vitest unit tests (Node)
-npm run e2e          # Playwright; builds and serves on port 4173
+npm run e2e          # Playwright; builds and serves on http://127.0.0.1:4173
 ```
+
+The dev and preview servers listen on all interfaces (`host: true` in `vite.config.ts`), so phones on the same network can open `http://<computer's LAN IP>:<port>`. Over plain HTTP on a LAN address the browser treats the page as insecure, so the service worker (offline and install) and saving back to the original file are unavailable there. Use `127.0.0.1` on the computer, or an HTTPS preview deployment, for full device testing. Playwright's `vite preview` runs with `--bypass-lock` so it starts even while another preview server is running.
+
+## Theme
+
+`src/app/theme.css` holds the logo palette, dark roast, caramel and sage, as custom properties on `:root`, with dark values under `prefers-color-scheme: dark`. Components use only these variables. Roast browns (`#2A1E17` family) carry text and ink, caramel (`--accent`, `#9A5A26` light, `#D4955A` dark) carries buttons, outlines and icons, and sage (`--leaf`, `#7E9A62` light, `#9DB57F` dark) is the only green, for the leaf. `--page` is paper (white in light, `#F4ECDF` in dark), so text drawn on it uses `--on-page` and `--on-page-muted`, which stay dark in both schemes. `--shadow` is an RGB triple for `rgb(var(--shadow) / alpha)`. `--logo-tile`, `--logo-paper`, `--logo-lines` and `--logo-leaf` (`#9DB57F`, the icon's sage) draw the app icon the same in both schemes. `App.svelte` sets `--float-space` to the height of the floating PWA messages so the landing page pads its bottom by that much.
+
+Every text and background pair meets WCAG AA (4.5:1 body text, 3:1 large text and UI outlines), checked with the WCAG relative luminance formula; no value needed adjusting. Lowest pairs: light `--on-accent` on `--accent` 5.43:1, `--muted` on `--bg-deep` 6.23:1, `--danger` on `--bg-deep` 5.13:1; dark `--danger` on `--surface` 5.88:1, `--on-page-muted` on `--page` 6.77:1, `--on-accent` on `--accent` 7.20:1. Caramel as an outline: 4.27:1 on light `--bg-deep`, 5.27:1 on dark `--surface`.
+
+The landing page (`src/landing/`) is the app's no-document state: `App.svelte` renders it whenever the session isn't `ready`, with the drop zone busy while `loading` and the password dialog over it while `password`. `window.__leafletForceInputPicker = true` is test-only: it makes `pickFile` use the file input, which Playwright's `filechooser` event can see, instead of `showOpenFilePicker`.
 
 ## Offline and updates
 
@@ -104,7 +119,7 @@ npm run e2e          # Playwright; builds and serves on port 4173
 
 ## App icons
 
-The logo sources live in `design/logo/`. `leaflet-dark.svg` is the app icon everywhere; `leaflet-dark-full-bleed.svg` is the same artwork on a plain square (no `rx`), used where the platform masks or rounds the icon itself (`apple-touch-icon.png`, `maskable-512.png`); the artwork sits within the maskable 80% safe zone. `public/favicon.svg` is a copy of `leaflet-favicon.svg`. The PNGs in `public/icons/` are committed and were generated with `sh scripts/render-icons.sh` (macOS: headless Google Chrome renders each SVG at 1024 px on a transparent background, then ImageMagick's `magick` scales it down). Rerun it after changing a logo SVG; no npm dependency is involved.
+The logo sources live in `design/logo/`. `leaflet-dark.svg` is the app icon everywhere, the same in both schemes: dark roast tile `#2A1E17`, warm paper `#F8F3E9`, sage leaf `#9DB57F`, lines `#C9B9A6` and a caramel `#D4955A` caret. `leaflet-light.svg` keeps the paper gradient with a white page, leaf `#7E9A62` and roast marks. The favicon follows the scheme (light colours, or the roast tile with the `#9DB57F` leaf). `vite.config.ts` `BRAND` (manifest theme and background colour) is `#2A1E17`; `index.html` has `theme-color` `#F8F3E9` for light and `#2A1E17` for dark. `leaflet-dark-full-bleed.svg` is the same artwork on a plain square (no `rx`), used where the platform masks or rounds the icon itself (`apple-touch-icon.png`, `maskable-512.png`); the artwork sits within the maskable 80% safe zone. `public/favicon.svg` is a copy of `leaflet-favicon.svg`. The PNGs in `public/icons/` are committed and were generated with `sh scripts/render-icons.sh` (macOS: headless Google Chrome renders each SVG at 1024 px on a transparent background, then ImageMagick's `magick` scales it down). Rerun it after changing a logo SVG; no npm dependency is involved.
 
 ## Deploys
 
