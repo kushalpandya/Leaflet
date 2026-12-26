@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script lang="ts">
   import copy from './app/copy';
-  import { tick } from 'svelte';
+  import { onMount, tick } from 'svelte';
+  import { startRouter } from './app/router';
   import { session } from './app/session.svelte';
   import { onDropFile, onLaunchFile, pickFile, PDF_ACCEPT } from './files/open';
   import Landing from './landing/Landing.svelte';
@@ -53,12 +54,16 @@
     if (current.kind !== 'password' && current.kind !== 'loading' && !event.repeat) void open();
   }
 
-  // Back to the landing page, with focus on the way to open another file.
-  async function close() {
-    await session.close();
+  // Back to the landing page, with focus on the way to open another file. The document stays
+  // remembered, and the engine frees it in the background.
+  async function leave() {
+    session.leave();
     await tick();
     document.querySelector<HTMLElement>('.landing .drop button')?.focus();
   }
+
+  // The address names the document to show: on load, and on Back and Forward.
+  onMount(() => startRouter());
 
   // A PDF opened with the installed app from the operating system.
   onLaunchFile((picked) => void session.openFile(picked.file, picked.handle));
@@ -83,7 +88,7 @@
       bind:zoom
       onsave={() => void session.save()}
       onfit={() => viewer?.fitWidth()}
-      onclose={() => void close()}
+      onclose={() => void leave()}
     />
     <main class="content">
       {#if notices.length > 0}
@@ -95,7 +100,17 @@
       {/if}
       <div class="workspace">
         <div class="viewer">
-          <Viewer bind:this={viewer} bind:zoom engine={session.engine} pages={current.info.pages} docId={current.docId} />
+          <Viewer
+            bind:this={viewer}
+            bind:zoom
+            engine={session.engine}
+            pages={current.info.pages}
+            docId={current.docId}
+            initialPage={current.initialPage}
+            initialZoom={current.initialZoom}
+            onpagechange={(index) => session.pageChanged(index)}
+            onzoomchange={(z) => session.zoomChanged(z)}
+          />
         </div>
         <!-- Stage 2: the properties panel for the selection goes here, as an <aside> right of the viewer. -->
       </div>

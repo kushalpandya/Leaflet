@@ -38,7 +38,7 @@ test('close returns to the landing page', async ({ page }) => {
   await recordEngineOps(page);
   await openFixture(page, 'plain.pdf');
   await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
-  await page.getByRole('button', { name: 'Close document' }).click();
+  await page.getByRole('button', { name: 'Back to start' }).click();
   await expect(
     page.getByRole('heading', { level: 1, name: 'Edit PDFs right here. They never leave your device.' }),
   ).toBeVisible();
@@ -59,7 +59,7 @@ test('a save cut short by Close leaves the next document savable', async ({ page
   const save = page.getByRole('button', { name: 'Save' });
   await save.click();
   await expect(save).toHaveAttribute('aria-disabled', 'true');
-  await page.getByRole('button', { name: 'Close document' }).click();
+  await page.getByRole('button', { name: 'Back to start' }).click();
   await openFixture(page, 'rotated.pdf');
   await expect(page.locator('[data-page]')).toHaveCount(1);
   await expect(page.getByRole('button', { name: 'Save' })).not.toHaveAttribute('aria-disabled', 'true');
@@ -108,7 +108,7 @@ test('phone tab order reaches Save before the bottom tools', async ({ page }, te
   test.skip(!!testInfo.project.use.isMobile || testInfo.project.name === 'ipad', 'no Tab key on touch devices');
   await page.setViewportSize({ width: 390, height: 844 });
   await openFixture(page, 'plain.pdf');
-  await page.getByRole('button', { name: 'Close document' }).focus();
+  await page.getByRole('button', { name: 'Back to start' }).focus();
   await page.keyboard.press('Tab');
   await expect(page.getByRole('button', { name: 'Save' })).toBeFocused();
   await page.keyboard.press('Tab');
@@ -143,11 +143,24 @@ async function hoverColours(page: Page, name: string) {
       const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
       return (hi + 0.05) / (lo + 0.05);
     };
-    const surfaceCss = getComputedStyle(bar).backgroundColor;
-    const surface = paint(surfaceCss);
-    const background = paint(surfaceCss, getComputedStyle(el).backgroundColor);
-    const icon = paint(surfaceCss, getComputedStyle(el).backgroundColor, getComputedStyle(el).color);
-    return { surface, background, iconContrast: contrast(icon, background), tint: contrast(background, surface) };
+    // What the button sits on: every ancestor's background up to the bar, outermost painted first
+    // (Zoom in sits on the zoom group's --bg, not the bar's --surface).
+    const under: string[] = [];
+    for (let node = el.parentElement; node; node = node.parentElement) {
+      under.unshift(getComputedStyle(node).backgroundColor);
+      if (node === bar) break;
+    }
+    const surface = paint(getComputedStyle(bar).backgroundColor);
+    const parent = paint(...under);
+    const background = paint(...under, getComputedStyle(el).backgroundColor);
+    const icon = paint(...under, getComputedStyle(el).backgroundColor, getComputedStyle(el).color);
+    return {
+      surface,
+      background,
+      iconContrast: contrast(icon, background),
+      tint: contrast(background, parent),
+      onSurface: contrast(background, surface),
+    };
   });
 }
 
@@ -159,16 +172,17 @@ for (const scheme of ['light', 'dark'] as const) {
       test.skip(!!testInfo.project.use.isMobile || testInfo.project.name === 'ipad', 'no hover on touch devices');
       await openFixture(page, 'plain.pdf');
       const select = await hoverColours(page, 'Select');
-      expect(select.background).not.toEqual(select.surface);
+      // Pressed is an ink fill that stands out from the bar as a UI component (3:1).
+      expect(select.onSurface).toBeGreaterThanOrEqual(3);
       expect(select.iconContrast).toBeGreaterThanOrEqual(3);
     });
 
     test('other buttons show a visible hover', async ({ page }, testInfo) => {
       test.skip(!!testInfo.project.use.isMobile || testInfo.project.name === 'ipad', 'no hover on touch devices');
       await openFixture(page, 'plain.pdf');
-      for (const name of ['Zoom in', 'Close document', 'Save']) {
+      for (const name of ['Zoom in', 'Back to start', 'Save']) {
         const hover = await hoverColours(page, name);
-        // A tint you can actually see: at least a 1.12:1 step from the bar.
+        // A tint you can actually see: at least a 1.12:1 step from what it sits on.
         expect(hover.tint, name).toBeGreaterThanOrEqual(1.12);
         expect(hover.iconContrast, name).toBeGreaterThanOrEqual(3);
       }

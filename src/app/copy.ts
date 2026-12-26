@@ -38,7 +38,7 @@ const copy = {
   editorBarLabel: 'Document toolbar',
   toolSelect: 'Select',
   toolsGroup: 'Tools',
-  backToStart: 'Close document',
+  backToStart: 'Back to start',
   metaTitle: 'Leaflet: private PDF editor in your browser',
   metaDescription:
     'Edit PDFs in your browser for free. Your files never leave your device: no uploads, no account, no limits. Works offline.',
@@ -53,11 +53,13 @@ const copy = {
   passwordCancel: 'Cancel',
   errorNotPdf: "This file isn't a PDF Leaflet can open.",
   errorEngine: "Leaflet's PDF engine stopped. Open the file again.",
+  errorNotOnDevice: "That document isn't on this device anymore. Open it again.",
   errorXfa:
     "This PDF uses an Adobe-only form format (XFA) that Leaflet can't edit. Open it in Adobe Acrobat Reader instead.",
   noticeRepaired: 'This PDF was damaged. Leaflet repaired it, but check that everything looks right.',
   noticeSigned: 'This PDF is digitally signed. Saving any change will invalidate the signature.',
   noticeRestricted: "This PDF restricts editing. The copy you save won't have those restrictions.",
+  noticeNotRemembered: 'This PDF is too large to remember after you close the tab.',
   noticeUnlocked: "The copy you save won't need a password.",
   offlineReady: 'Ready to work offline',
   updateAvailable: 'Update available',

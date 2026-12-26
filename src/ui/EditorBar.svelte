@@ -11,7 +11,7 @@
     zoom: number;
     onsave: () => void;
     onfit: () => void;
-    /** Closes the document and returns to the landing page. */
+    /** Returns to the landing page; the document stays in recent documents. */
     onclose: () => void;
   };
 

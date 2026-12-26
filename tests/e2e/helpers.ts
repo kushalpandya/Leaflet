@@ -52,3 +52,20 @@ export async function leaveDrag(page: Page): Promise<void> {
     document.querySelector('.app')?.dispatchEvent(new DragEvent('dragleave', { bubbles: true, dataTransfer: data }));
   });
 }
+
+/** The document address in the current URL's fragment, or null on the landing page. */
+export async function currentAddress(page: Page): Promise<{ id: string; page: number } | null> {
+  const match = /#doc=([a-km-np-z2-9]{10})(?:&page=(\d+))?$/.exec(page.url());
+  return match ? { id: match[1], page: Number(match[2] ?? 1) } : null;
+}
+
+/** Scrolls the viewer so the page with 1-based number `n` is the topmost one on screen. */
+export async function scrollToPage(page: Page, n: number): Promise<void> {
+  const target = page.locator(`[data-page="${n - 1}"]`);
+  await target.waitFor({ state: 'attached' });
+  await target.evaluate((el) => {
+    const viewer = el.closest<HTMLElement>('[role="region"]');
+    if (!viewer) throw new Error('Missing viewer');
+    viewer.scrollTop = (el as HTMLElement).offsetTop - 4;
+  });
+}

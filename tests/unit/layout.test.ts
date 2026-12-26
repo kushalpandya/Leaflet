@@ -15,6 +15,8 @@ import {
   fitWidthZoom,
   layoutPages,
   nextRequests,
+  pageScrollTop,
+  topPage,
   visiblePages,
   zoomInStep,
   zoomOutStep,
@@ -128,4 +130,22 @@ test('fitBudget keeps the longest prefix within the count and byte limits, and a
   expect(fitBudget([0, 1, 2, 3], (i) => sizes[i], 3, 1000)).toEqual([0, 1, 2]);
   expect(fitBudget([2, 0], () => 500, 8, 100)).toEqual([2]);
   expect(fitBudget([], () => 1, 8, 100)).toEqual([]);
+});
+
+test('topPage is the first page still showing at the top of the viewport', () => {
+  const b = layoutPages([{ width: 100, height: 100 }, { width: 100, height: 100 }, { width: 100, height: 100 }], 1, 300);
+  // Pages sit at 16, 132 and 248, each 100 tall.
+  expect(topPage(b, 0)).toBe(0);
+  expect(topPage(b, 115)).toBe(0);
+  expect(topPage(b, 116)).toBe(1);
+  expect(topPage(b, 10_000)).toBe(2);
+  expect(topPage([], 0)).toBe(0);
+});
+
+test('pageScrollTop puts a page at the top with half a gap above it, and topPage agrees', () => {
+  const b = layoutPages([{ width: 100, height: 100 }, { width: 100, height: 100 }, { width: 100, height: 100 }], 1, 300);
+  expect(pageScrollTop(b, 0, 16)).toBe(0);
+  expect(pageScrollTop(b, 2, 16)).toBe(240);
+  expect(topPage(b, pageScrollTop(b, 2, 16))).toBe(2);
+  expect(pageScrollTop(b, 9, 16)).toBe(240); // past the end: the last page
 });

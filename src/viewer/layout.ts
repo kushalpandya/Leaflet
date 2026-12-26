@@ -50,6 +50,25 @@ export function visiblePages(boxes: PageBox[], scrollTop: number, viewportHeight
   return result;
 }
 
+/** The first page still showing at `scrollTop`: the page someone is reading. 0 when there are none. */
+export function topPage(boxes: PageBox[], scrollTop: number): number {
+  let lo = 0;
+  let hi = boxes.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (boxes[mid].top + boxes[mid].height > scrollTop) hi = mid;
+    else lo = mid + 1;
+  }
+  return Math.min(lo, Math.max(0, boxes.length - 1));
+}
+
+/** The scroll position that puts page `index` at the top, with half a gap above it (0 for the first page). */
+export function pageScrollTop(boxes: PageBox[], index: number, gap: number): number {
+  if (boxes.length === 0) return 0;
+  const i = Math.min(Math.max(0, index), boxes.length - 1);
+  return i === 0 ? 0 : boxes[i].top - gap / 2;
+}
+
 /** The zoom at which `page` fills the container width, leaving `margin` on each side. */
 export function fitWidthZoom(page: PageSize, containerWidth: number, margin = 16): number {
   if (page.width <= 0) return 1;

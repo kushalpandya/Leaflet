@@ -15,7 +15,9 @@
     fitWidthZoom,
     layoutPages,
     nextRequests,
+    pageScrollTop,
     renderLimits,
+    topPage,
     visiblePages,
     type Anchor,
   } from './layout';
@@ -29,9 +31,17 @@
     docId: number;
     /** Current zoom (1 = 100%). Bindable so the toolbar can step it. */
     zoom?: number;
+    /** The 0-based page to scroll to when a document is shown. */
+    initialPage?: number;
+    /** The zoom to show a document at, or null to fit its first page to the width. */
+    initialZoom?: number | null;
+    /** Called with the topmost page on screen (0-based) whenever it changes, once the document is placed. */
+    onpagechange?: (index: number) => void;
+    /** Called with the zoom once the document is placed and whenever it changes; null while it is the automatic fit. */
+    onzoomchange?: (zoom: number | null) => void;
   };
 
-  let { engine, pages, docId, zoom = $bindable(1) }: Props = $props();
+  let { engine, pages, docId, zoom = $bindable(1), initialPage = 0, initialZoom = null, onpagechange, onzoomchange }: Props = $props();
 
   /** Rendered pages kept at once; also the most pages ever painted. CACHE_BYTES bounds them too. */
   const CACHE_SIZE = 8;
@@ -105,8 +115,11 @@
     return null;
   }
 
-  // A new document (or engine): drop everything from the old one and fit its first page to the width.
+  // A new document (or engine): drop everything from the old one, fit its first page to the width
+  // (or use its remembered zoom) and scroll to its first page to show.
   let fittedDoc: number | null = null;
+  /** The document whose first page to show has been scrolled to; page changes are reported from then on. */
+  let placedDoc = $state<number | null>(null);
   let fittedEngine: EngineClient | null = null;
   $effect(() => {
     const id = docId;
@@ -124,16 +137,51 @@
       // Requests for the old document still occupy the engine's queue, so they keep their slots;
       // a new engine starts with an empty queue.
       if (engineChanged) inFlight = new Set();
-      const fitted = first ? Math.min(DEFAULT_ZOOM_CAP, fitWidthZoom(first, width)) : 1;
+      const fitted =
+        initialZoom !== null
+          ? clampZoom(initialZoom)
+          : first
+            ? Math.min(DEFAULT_ZOOM_CAP, fitWidthZoom(first, width))
+            : 1;
       lastZoom = fitted;
       pendingAnchor = null;
       zoom = fitted;
+      // A remembered zoom was the user's choice; a fit isn't, and is redone at the next width.
+      autoZoom = initialZoom !== null ? null : fitted;
+      placedDoc = null;
       if (scroller) {
         scroller.scrollTop = 0;
         scroller.scrollLeft = 0;
       }
       scrollTop = 0;
+      const target = initialPage;
+      // Once the new layout is in the page, so there is room to scroll.
+      void tick().then(() => {
+        if (destroyed || fittedDoc !== id || fittedEngine !== eng) return;
+        if (scroller && target > 0) {
+          scroller.scrollTop = pageScrollTop(boxes, target, GAP);
+          scrollTop = scroller.scrollTop;
+        }
+        placedDoc = id;
+      });
     });
+  });
+
+  /** The zoom Leaflet chose by fitting the width, or null when the user chose the current one. */
+  let autoZoom: number | null = null;
+
+  $effect(() => {
+    const z = effectiveZoom;
+    if (placedDoc !== docId) return;
+    untrack(() => onzoomchange?.(autoZoom !== null && Math.abs(z - autoZoom) < 1e-9 ? null : z));
+  });
+
+  // Report the page being read, so the address and the stored entry follow it.
+  const currentPage = $derived(topPage(boxes, scrollTop));
+  $effect(() => {
+    const index = currentPage;
+    if (placedDoc !== docId) return;
+    untrack(() => onpagechange?.(index));
   });
 
   // Ask the engine for wanted pages that aren't cached or already on their way. The engine works through
@@ -272,7 +320,9 @@
 
   /** Fits the first page to the container width. */
   export function fitWidth(): void {
-    if (pages[0] && containerWidth > 0) zoom = fitWidthZoom(pages[0], containerWidth, GAP);
+    if (!pages[0] || containerWidth <= 0) return;
+    zoom = fitWidthZoom(pages[0], containerWidth, GAP);
+    autoZoom = zoom;
   }
 
   // Touch pinch with two fingers.
