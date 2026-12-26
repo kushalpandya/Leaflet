@@ -17,16 +17,20 @@ LICENSE                         AGPL-3.0 full text
 README.md                       Human docs: what Leaflet is, using it, self-hosting
 AGENTS.md                       Technical source of truth for contributors and agents
 package.json / tsconfig.json / vite.config.ts / svelte.config.js / playwright.config.ts
-index.html                      Shell, CSP meta tag, favicon and Home Screen icon links
+index.html                      Shell, CSP meta tag, link preview tags, favicon and Home Screen icon links
+design/social/og.svg            Link preview image source (rendered to public/og.png)
 design/logo/                    Logo source SVGs (dark app icon, full-bleed dark, light, adaptive favicon)
 public/_headers                 Security headers for Cloudflare Pages and Netlify
 public/favicon.svg              Adaptive favicon (light and dark via prefers-color-scheme)
 public/icons/                   PNG app icons rendered from design/logo/
 scripts/check-spdx.mjs          Licence header check (npm run lint:spdx)
 scripts/preview-headers.mjs     Vite plugin: vite preview sends the public/_headers policy
-scripts/render-icons.sh         Renders public/icons/ from design/logo/
+scripts/site-url.mjs            Vite plugin: absolute link preview URLs when LEAFLET_SITE_URL is set
+scripts/source-url.mjs          sourceUrl: validates LEAFLET_SOURCE_URL for the Source code links
+scripts/render-icons.sh         Renders public/icons/ from design/logo/ and public/og.png from design/social/og.svg
 src/main.ts                     Mounts App
-src/App.svelte                  Layout: landing page, or toolbar and viewer; dialogs, notices, Open shortcut
+src/build-env.d.ts              Declares __LEAFLET_SOURCE_URL__, defined by vite.config.ts
+src/App.svelte                  Layout: landing page, or editor bar and viewer; drag overlay, dialogs, notices, Open shortcut
 src/app/copy.ts                 Every user-facing string (exact copy, one place)
 src/app/theme.css               Logo palette as CSS custom properties (light and dark), page-wide rules
 src/app/session.svelte.ts       Document session state machine (runes store)
@@ -48,7 +52,7 @@ src/landing/PageIllustration.svelte  Inline SVG page whose corner folds into the
 src/landing/shortcut.ts         shortcutLabel, isOpenShortcut (pure): Cmd+O on Apple, Ctrl+O elsewhere
 src/files/open.ts               File picker, drag and drop, isPdfFile, File System Access handle, launchQueue
 src/files/save.ts               chooseSaveStrategy (pure), saveFile, unlockedName
-src/ui/Toolbar.svelte           Open, Save, zoom controls, Source code link
+src/ui/EditorBar.svelte         Open document's bar: close, file name, tools, zoom, Save
 src/ui/PasswordDialog.svelte
 src/ui/Notice.svelte            Dismissible banner for notices
 src/ui/PwaStatus.svelte         Offline-ready indicator, update prompt, iOS install hint
@@ -71,7 +75,7 @@ Some of these files don't exist yet; they arrive as the foundation work lands.
 - Saving is always a full rewrite with `garbage=compact,compress,encrypt=none`. Never `incremental`. (`decrypt` is deprecated in this MuPDF version; use `encrypt=none`.)
 - Every MuPDF object created during an operation (`Page`, `Pixmap`, `StructuredText`, temporary documents) is `destroy()`ed before the operation returns. The only long-lived object is the open `PDFDocument`.
 - Supported browsers: last two major versions of Chrome, Edge, Firefox, Safari; iOS/iPadOS 17+.
-- Layout is responsive: toolbar on top at widths of 768px and up, a bottom bar below that. Touch targets are at least 44x44 px.
+- Layout is responsive: with a document open, the editor bar is one row on top at widths of 768px and up; below that, a slim header (close, file name, Save) and a tool bar fixed to the bottom. Touch targets are at least 44x44 px.
 - `README.md` is for people using Leaflet: plain second person, task first, no package or function names. Technical detail belongs here.
 
 ## Running checks
@@ -98,11 +102,13 @@ The dev and preview servers listen on all interfaces (`host: true` in `vite.conf
 
 Every text and background pair meets WCAG AA (4.5:1 body text, 3:1 large text and UI outlines), checked with the WCAG relative luminance formula; no value needed adjusting. Lowest pairs: light `--on-accent` on `--accent` 5.43:1, `--muted` on `--bg-deep` 6.23:1, `--danger` on `--bg-deep` 5.13:1; dark `--danger` on `--surface` 5.88:1, `--on-page-muted` on `--page` 6.77:1, `--on-accent` on `--accent` 7.20:1. Caramel as an outline: 4.27:1 on light `--bg-deep`, 5.27:1 on dark `--surface`.
 
+With a document `ready`, `App.svelte` renders `src/ui/EditorBar.svelte` (one `role="toolbar"` labelled `Document toolbar`; on narrow screens its `.tools` row is fixed to the bottom and `.app.viewing` pads by `--editor-bottom-bar` so the viewer stays clear of it) above the viewer. Only built tools appear in the bar: no dead buttons. Its close button calls `session.close()`, which closes the document in the engine, drops any results still in flight and returns to the landing page. A file dragged over an open document shows a full-window overlay and replaces the document on drop. The properties panel (stage 2) goes in an `aside` right of the viewer.
+
 The landing page (`src/landing/`) is the app's no-document state: `App.svelte` renders it whenever the session isn't `ready`, with the drop zone busy while `loading` and the password dialog over it while `password`. `window.__leafletForceInputPicker = true` is test-only: it makes `pickFile` use the file input, which Playwright's `filechooser` event can see, instead of `showOpenFilePicker`.
 
 ## Offline and updates
 
-- `vite-plugin-pwa` generates a Workbox service worker that precaches every built file (`js`, `css`, `html`, `wasm`, `svg`, `png`, `woff2`), including the roughly 10 MB MuPDF engine, so `maximumFileSizeToCacheInBytes` is 16 MB.
+- `vite-plugin-pwa` generates a Workbox service worker that precaches every built file (`js`, `css`, `html`, `wasm`, `svg`, `png`, `woff2`), including the roughly 10 MB MuPDF engine, so `maximumFileSizeToCacheInBytes` is 16 MB. It skips `og.png`, which only link preview crawlers fetch.
 - `registerType: 'prompt'`: a new version waits. `src/ui/PwaStatus.svelte` shows "Update available" with a Reload button, disabled while `session.dirty` is true so an update never discards edits. It also shows "Ready to work offline" for 4 seconds after the first precache, and on iOS Safari outside the Home Screen app a dismissible install hint, remembered in `localStorage` under `leaflet.installHintDismissed`.
 - Vite `base: './'`, so one build works at a domain root or in a sub-folder.
 - The manifest declares `file_handlers` for `application/pdf`. Installed Chromium apps receive the file through `window.launchQueue`, which `onLaunchFile` in `src/files/open.ts` passes to `session.openFile`.
@@ -124,3 +130,11 @@ The logo sources live in `design/logo/`. `leaflet-dark.svg` is the app icon ever
 ## Deploys
 
 Cloudflare Pages project built from the GitHub `main` branch. Build command `npm run build`, output directory `dist`. `public/_headers` is copied into `dist` and applied by Pages. Pull requests get preview deployments.
+
+Set the `LEAFLET_SITE_URL` environment variable in the Pages project to the production address (for example `https://leaflet.example`). The `siteUrl` plugin in `scripts/site-url.mjs` then rewrites the `og:image` and `twitter:image` tags in `index.html` to absolute URLs and adds `og:url`, since many link preview crawlers ignore relative image URLs. Unset, the tags stay relative and the build is otherwise identical.
+
+`LEAFLET_SOURCE_URL` sets where the landing page's Source code and Host your own copy links point (default `https://github.com/kushalpandya/Leaflet`). The AGPL requires that people using a changed copy can get its source, so anyone deploying modified code sets it to their published repository. `vite.config.ts` reads it through `sourceUrl` in `scripts/source-url.mjs`, which fails the build unless it is an http or https URL, and exposes it as `__LEAFLET_SOURCE_URL__` (declared in `src/build-env.d.ts`). The self-host link is that URL plus `#hosting-your-own-copy`.
+
+## Link previews
+
+`index.html` carries the title, description, Open Graph and Twitter card tags. Their title and description text duplicates `copy.metaTitle` and `copy.metaDescription`, since `index.html` is static; `tests/unit/meta.test.ts` keeps them equal and checks `public/og.png` is 1200x630 and under 200 KB. The preview image source is `design/social/og.svg` (warm paper gradient, the app icon, wordmark, hero line and sub-line in system fonts). `sh scripts/render-icons.sh` renders it with headless Chrome at 1200x630, baking in the Mac's system font, and reduces it to a 256 colour palette (full colour is about 235 KB). Rerun it after changing the SVG or the hero copy.

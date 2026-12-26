@@ -1,13 +1,15 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script lang="ts">
+  import copy from './app/copy';
+  import { tick } from 'svelte';
   import { session } from './app/session.svelte';
   import { onDropFile, onLaunchFile, pickFile, PDF_ACCEPT } from './files/open';
   import Landing from './landing/Landing.svelte';
   import { isOpenShortcut } from './landing/shortcut';
+  import EditorBar from './ui/EditorBar.svelte';
   import Notice from './ui/Notice.svelte';
   import PasswordDialog from './ui/PasswordDialog.svelte';
   import PwaStatus from './ui/PwaStatus.svelte';
-  import Toolbar from './ui/Toolbar.svelte';
   import Viewer from './viewer/Viewer.svelte';
 
   let root = $state<HTMLDivElement | null>(null);
@@ -51,6 +53,13 @@
     if (current.kind !== 'password' && current.kind !== 'loading' && !event.repeat) void open();
   }
 
+  // Back to the landing page, with focus on the way to open another file.
+  async function close() {
+    await session.close();
+    await tick();
+    document.querySelector<HTMLElement>('.landing .drop button')?.focus();
+  }
+
   // A PDF opened with the installed app from the operating system.
   onLaunchFile((picked) => void session.openFile(picked.file, picked.handle));
 
@@ -68,6 +77,14 @@
 
 <div class={['app', { viewing }]} style:--float-space="{viewing ? 0 : floatHeight}px" bind:this={root}>
   {#if current.kind === 'ready' && session.engine}
+    <EditorBar
+      name={current.name}
+      saving={session.saving}
+      bind:zoom
+      onsave={() => void session.save()}
+      onfit={() => viewer?.fitWidth()}
+      onclose={() => void close()}
+    />
     <main class="content">
       {#if notices.length > 0}
         <div class="notices">
@@ -76,21 +93,16 @@
           {/each}
         </div>
       {/if}
-      <div class="viewer">
-        <Viewer bind:this={viewer} bind:zoom engine={session.engine} pages={current.info.pages} docId={current.docId} />
+      <div class="workspace">
+        <div class="viewer">
+          <Viewer bind:this={viewer} bind:zoom engine={session.engine} pages={current.info.pages} docId={current.docId} />
+        </div>
+        <!-- Stage 2: the properties panel for the selection goes here, as an <aside> right of the viewer. -->
       </div>
     </main>
-    <div class="bar">
-      <Toolbar
-        onopen={open}
-        onsave={() => void session.save()}
-        canSave
-        saving={session.saving}
-        canZoom
-        bind:zoom
-        onfit={() => viewer?.fitWidth()}
-      />
-    </div>
+    {#if dragging}
+      <div class="drop-overlay" aria-hidden="true"><span class="drop-label">{copy.dropActive}</span></div>
+    {/if}
   {:else}
     <!-- No document: the landing page. A file waiting for its password keeps it behind the dialog. -->
     <Landing
@@ -112,28 +124,22 @@
 </div>
 
 <style>
-  /* An open document fills the window: pages scroll inside the viewer, the toolbar stays put. */
+  /* An open document fills the window: pages scroll inside the viewer, the bars stay put. */
   .app.viewing {
+    --editor-bottom-bar: 3.5rem;
     display: flex;
     flex-direction: column;
     height: 100dvh;
+    box-sizing: border-box;
+    /* Narrow screens: room for the editor's tool bar, fixed to the bottom of the window. */
+    padding-bottom: calc(var(--editor-bottom-bar) + env(safe-area-inset-bottom));
   }
 
-  /* Small screens: content first, toolbar as a bottom bar. */
   .content {
     flex: 1;
     min-height: 0;
     display: flex;
     flex-direction: column;
-    padding-top: env(safe-area-inset-top);
-  }
-
-  .pwa-slot {
-    order: 1;
-  }
-
-  .bar {
-    order: 2;
   }
 
   /* The landing page scrolls as a whole, so PWA messages float over its bottom edge. */
@@ -156,19 +162,65 @@
     padding-right: calc(0.5rem + env(safe-area-inset-right));
   }
 
+  .workspace {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+  }
+
   .viewer {
     flex: 1;
+    min-width: 0;
     min-height: 0;
   }
 
-  /* Wide screens: toolbar on top, which clears the status bar itself. */
-  @media (min-width: 768px) {
-    .bar {
-      order: -1;
-    }
+  /* A file dragged over an open document replaces it on drop. */
+  .drop-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 6;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    background: rgb(var(--shadow) / 0.12);
+  }
 
-    .content {
-      padding-top: 0;
+  .drop-overlay::before {
+    content: '';
+    position: absolute;
+    inset: calc(0.75rem + env(safe-area-inset-top)) calc(0.75rem + env(safe-area-inset-right))
+      calc(0.75rem + env(safe-area-inset-bottom)) calc(0.75rem + env(safe-area-inset-left));
+    border: 3px dashed var(--accent);
+    border-radius: 18px;
+  }
+
+  .drop-label {
+    padding: 0.75rem 1.5rem;
+    border-radius: 999px;
+    background: var(--accent);
+    color: var(--on-accent);
+    font-weight: 600;
+    font-size: 1.125rem;
+    box-shadow: 0 8px 24px rgb(var(--shadow) / 0.2);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .drop-overlay {
+      animation: fade-in 120ms ease-out;
+    }
+  }
+
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+  }
+
+  /* Wide screens: one bar across the top and nothing at the bottom. */
+  @media (min-width: 768px) {
+    .app.viewing {
+      padding-bottom: env(safe-area-inset-bottom);
     }
   }
 </style>

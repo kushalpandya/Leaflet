@@ -15,8 +15,9 @@
 
   let { error, dragging, busy = false, onopen }: Props = $props();
 
-  const SOURCE_URL = 'https://github.com/kushalpandya/Leaflet';
-  const SELF_HOST_URL = 'https://github.com/kushalpandya/Leaflet#hosting-your-own-copy';
+  // Set at build time from LEAFLET_SOURCE_URL, so a changed copy links to its own code.
+  const SOURCE_URL = __LEAFLET_SOURCE_URL__;
+  const SELF_HOST_URL = `${SOURCE_URL.replace(/#.*$/, '')}#hosting-your-own-copy`;
 
   // Two sentences, set on two lines where there is room.
   const heroLines = copy.heroTitle.split(/(?<=\.) /);

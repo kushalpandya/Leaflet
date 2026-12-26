@@ -12,6 +12,8 @@ Leaflet never uploads your files. Everything happens on your own computer, phone
 2. Select **Open PDF** and choose a file.
 3. When you're done, select **Save**.
 
+You can also drag a PDF onto the page, or press Cmd+O (Ctrl+O on Windows and Linux) to choose one.
+
 What happens when you save depends on your device:
 
 - In Chrome or Edge on a computer, Leaflet saves back to the file you opened. The first time, your browser asks whether Leaflet may change the file.
@@ -26,6 +28,10 @@ Leaflet works in recent versions of Chrome, Edge, Firefox, and Safari, and on iP
 
 1. Build Leaflet once: install Node.js, then run `npm install` and `npm run build` in the project folder.
 2. Upload the `dist` folder to any static web host. Leaflet works at the root of a domain or in a sub-folder.
+
+If you change Leaflet, set `LEAFLET_SOURCE_URL` to where your changed code is published.
+
+So links to your copy show a preview image in chat apps and social sites, set the `LEAFLET_SITE_URL` environment variable to your copy's address (for example `https://pdf.example.com`) when you build.
 
 The recommended security headers are in `public/_headers`. Cloudflare Pages and Netlify read that file as is. On other hosts, copy the same headers into the host's configuration. Without them Leaflet still works, with slightly weaker protection.
 

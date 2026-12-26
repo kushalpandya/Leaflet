@@ -37,6 +37,7 @@ const copy = {
   footerSelfHost: 'Host your own copy',
   editorBarLabel: 'Document toolbar',
   toolSelect: 'Select',
+  toolsGroup: 'Tools',
   backToStart: 'Close document',
   metaTitle: 'Leaflet: private PDF editor in your browser',
   metaDescription:
@@ -44,8 +45,6 @@ const copy = {
   openButton: 'Open PDF',
   saveButton: 'Save',
   sourceLink: 'Source code',
-  // Goes with Toolbar.svelte when the editor bar replaces it.
-  toolbarLabel: 'Toolbar',
   passwordTitle: 'This PDF is password protected',
   passwordBody: 'Enter the password to open it. The password never leaves this device.',
   passwordWrong: "That password didn't work. Try again.",

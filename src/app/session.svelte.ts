@@ -28,7 +28,8 @@ class Session {
   #fileHandle = $state.raw<FileSystemFileHandle | null>(null);
   #engine = $state.raw<EngineClient | null>(null);
   #dismissed = $state<string[]>([]);
-  #saving = $state(false);
+  /** The document a save is in progress for, or null. */
+  #savingDocId = $state<number | null>(null);
   #saveFailed = $state(false);
   /** Bumped by every openFile; results for an older value are dropped. */
   #docCounter = 0;
@@ -47,9 +48,13 @@ class Session {
     return false;
   }
 
-  /** True while a save is in progress; saving again is ignored until it finishes. */
+  /**
+   * True while a save of the open document is in progress; saving again is ignored until it
+   * finishes. A save left running by a closed or replaced document doesn't count.
+   */
   get saving(): boolean {
-    return this.#saving;
+    const state = this.#state;
+    return state.kind === 'ready' && state.docId === this.#savingDocId;
   }
 
   /** The engine holding the open document, for rendering. */
@@ -134,10 +139,10 @@ class Session {
   async save(): Promise<void> {
     const state = this.#state;
     const engine = this.#engine;
-    if (state.kind !== 'ready' || !engine || this.#saving) return;
+    if (state.kind !== 'ready' || !engine || this.#savingDocId === state.docId) return;
     const { docId } = state;
     const isCurrent = () => this.#state.kind === 'ready' && this.#state.docId === docId;
-    this.#saving = true;
+    this.#savingDocId = docId;
     this.#saveFailed = false;
     try {
       const { info } = state;
@@ -160,7 +165,7 @@ class Session {
     } catch {
       if (isCurrent()) this.#saveFailed = true;
     } finally {
-      this.#saving = false;
+      if (this.#savingDocId === docId) this.#savingDocId = null;
     }
   }
 
@@ -170,6 +175,22 @@ class Session {
     this.#pending = null;
     this.#state = { kind: 'empty' };
     this.#engine?.close().catch(() => {});
+  }
+
+  /**
+   * Closes the open document (or the one waiting for a password) and returns to the landing page.
+   * Results still in flight for it are dropped. Safe to call twice.
+   */
+  async close(): Promise<void> {
+    const kind = this.#state.kind;
+    if (kind !== 'ready' && kind !== 'password') return;
+    ++this.#docCounter;
+    this.#pending = null;
+    this.#fileHandle = null;
+    this.#dismissed = [];
+    this.#saveFailed = false;
+    this.#state = { kind: 'empty' };
+    await this.#engine?.close().catch(() => {});
   }
 
   /** Copy strings for the current document's notices, in order, minus any the user dismissed. */

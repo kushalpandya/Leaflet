@@ -3,24 +3,33 @@ import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { VitePWA } from 'vite-plugin-pwa';
 import { previewHeaders } from './scripts/preview-headers.mjs';
+import { siteUrl } from './scripts/site-url.mjs';
+import { sourceUrl } from './scripts/source-url.mjs';
+import copy from './src/app/copy';
 
 /** The dark app icon's background, used for the browser and splash colours. */
 const BRAND = '#2A1E17';
 
 export default defineConfig({
+  define: {
+    // The Source code links. Anyone serving a changed copy sets LEAFLET_SOURCE_URL to its code (AGPL).
+    __LEAFLET_SOURCE_URL__: JSON.stringify(sourceUrl(process.env.LEAFLET_SOURCE_URL)),
+  },
   // Relative URLs, so the same build works at a domain root or in a sub-folder.
   base: './',
   plugins: [
     svelte(),
     // `vite preview` sends the production security headers, so end-to-end tests run under them.
     previewHeaders(),
+    // With LEAFLET_SITE_URL set, link preview image URLs become absolute, as many crawlers need.
+    siteUrl(),
     VitePWA({
       // A new version waits until the user chooses Reload, so an open document is never lost.
       registerType: 'prompt',
       manifest: {
         name: 'Leaflet',
         short_name: 'Leaflet',
-        description: 'Edit PDFs in your browser. Your files never leave your device.',
+        description: copy.metaDescription,
         display: 'standalone',
         start_url: '.',
         scope: '.',
@@ -38,6 +47,8 @@ export default defineConfig({
         globPatterns: ['**/*.{js,css,html,wasm,svg,png,woff2}'],
         // The MuPDF engine is about 10 MB uncompressed.
         maximumFileSizeToCacheInBytes: 16 * 1024 * 1024,
+        // The link preview image is only for crawlers; the app never shows it.
+        globIgnores: ['og.png'],
       },
     }),
   ],

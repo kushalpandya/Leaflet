@@ -1,6 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: AGPL-3.0-only
-# Renders the PNG app icons in public/icons/ from the SVGs in design/logo/ with headless Chrome.
+# Renders the PNG app icons in public/icons/ from the SVGs in design/logo/, and the link preview
+# image public/og.png from design/social/og.svg, with headless Chrome.
 # Run from the repository root on macOS: sh scripts/render-icons.sh
 set -eu
 
@@ -25,3 +26,9 @@ render design/logo/leaflet-dark.svg 512 "$OUT/icon-512.png"
 render design/logo/leaflet-dark.svg 32 "$OUT/favicon-32.png"
 render design/logo/leaflet-dark-full-bleed.svg 512 "$OUT/maskable-512.png"
 render design/logo/leaflet-dark-full-bleed.svg 180 "$OUT/apple-touch-icon.png"
+
+# The link preview image: rendered at its own 1200x630 size with the system fonts baked in,
+# then reduced to a 256 colour palette to keep it small.
+"$CHROME" --headless --disable-gpu --hide-scrollbars --force-device-scale-factor=1 \
+  --window-size=1200,630 --screenshot="$TMP/og.png" "file://$PWD/design/social/og.svg" >/dev/null 2>&1
+magick "$TMP/og.png" -strip -colors 256 PNG8:public/og.png

@@ -1,0 +1,341 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<script lang="ts">
+  import copy from '../app/copy';
+  import { ZOOM_MAX, ZOOM_MIN, zoomInStep, zoomOutStep } from '../viewer/layout';
+
+  type Props = {
+    /** The open file's name. */
+    name: string;
+    /** A save is in progress; Save stays disabled so it can't run twice. */
+    saving: boolean;
+    zoom: number;
+    onsave: () => void;
+    onfit: () => void;
+    /** Closes the document and returns to the landing page. */
+    onclose: () => void;
+  };
+
+  let { name, saving, zoom = $bindable(1), onsave, onfit, onclose }: Props = $props();
+
+  // Gestures can leave the zoom between steps, so round for display.
+  const percent = $derived(`${Math.round(zoom * 100)}%`);
+  // aria-disabled rather than disabled, so a button reaching its limit keeps keyboard focus.
+  const atMin = $derived(zoom <= ZOOM_MIN + 1e-6);
+  const atMax = $derived(zoom >= ZOOM_MAX - 1e-6);
+</script>
+
+<!--
+  One toolbar. Wide screens: a single row across the top. Narrow screens: the close button, file
+  name and Save stay on top, and the tools move to a bar fixed to the bottom of the window.
+-->
+<div class="editor-bar" role="toolbar" aria-label={copy.editorBarLabel}>
+  <button type="button" class="icon close" aria-label={copy.backToStart} title={copy.backToStart} onclick={onclose}>
+    <svg class="mark" viewBox="0 0 512 512" width="30" height="30" aria-hidden="true" focusable="false">
+      <rect class="tile" width="512" height="512" rx="112" />
+      <path class="paper" d="M172 96H276L364 184V400a20 20 0 0 1-20 20H172a20 20 0 0 1-20-20V116a20 20 0 0 1 20-20Z" />
+      <path class="leaf" d="M276 96C268 156 304 192 364 184C360 128 328 98 276 96Z" />
+      <g class="lines">
+        <path d="M196 248H316" />
+        <path d="M196 294H320" />
+        <path d="M196 340H270" />
+      </g>
+    </svg>
+    <svg class="back" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false">
+      <path d="M14.5 5.5 8 12l6.5 6.5" />
+    </svg>
+  </button>
+
+  <span class="name" title={name}>{name}</span>
+
+  <!-- Before the tools, so on phones focus moves through the header before the bottom bar. -->
+  <button type="button" class="save" aria-disabled={saving} aria-busy={saving} onclick={() => !saving && onsave()}>
+    {copy.saveButton}
+  </button>
+
+  <div class="tools">
+    <span class="sep" aria-hidden="true"></span>
+    <div class="group" role="group" aria-label={copy.toolsGroup}>
+      <button type="button" class="icon tool" aria-pressed="true" aria-label={copy.toolSelect} title={copy.toolSelect}>
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+          <path d="M6 4.5 18 11l-5.4 1.6L10 18Z" />
+        </svg>
+      </button>
+    </div>
+    <span class="sep" aria-hidden="true"></span>
+    <div class="group zoom" role="group" aria-label={copy.zoomLevel}>
+      <button
+        type="button"
+        class="icon"
+        aria-label={copy.zoomOut}
+        title={copy.zoomOut}
+        aria-disabled={atMin}
+        onclick={() => !atMin && (zoom = zoomOutStep(zoom))}
+      >
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+          <path d="M3 8h10" />
+        </svg>
+      </button>
+      <output class="percent" aria-live="polite">{percent}</output>
+      <button
+        type="button"
+        class="icon"
+        aria-label={copy.zoomIn}
+        title={copy.zoomIn}
+        aria-disabled={atMax}
+        onclick={() => !atMax && (zoom = zoomInStep(zoom))}
+      >
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+          <path d="M3 8h10M8 3v10" />
+        </svg>
+      </button>
+      <button type="button" class="icon" aria-label={copy.zoomFit} title={copy.zoomFit} onclick={onfit}>
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+          <path d="M1.5 8h13M1.5 8l3-3M1.5 8l3 3M14.5 8l-3-3M14.5 8l-3 3" />
+        </svg>
+      </button>
+    </div>
+  </div>
+
+</div>
+
+<style>
+  /* Narrow screens first: a slim header here, the tools in .tools at the bottom. */
+  .editor-bar {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    /* viewport-fit=cover: keep controls clear of the notch and rounded corners. */
+    padding-top: calc(0.375rem + env(safe-area-inset-top));
+    padding-bottom: 0.375rem;
+    padding-left: calc(0.5rem + env(safe-area-inset-left));
+    padding-right: calc(0.75rem + env(safe-area-inset-right));
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    color: var(--text);
+  }
+
+  button {
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  button[aria-disabled='true'] {
+    cursor: not-allowed;
+  }
+
+  .icon {
+    flex: none;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: none;
+    border-radius: 10px;
+    background: transparent;
+  }
+
+  .icon svg {
+    display: block;
+  }
+
+  /* Tinted with the icon's own colour, so the hover shows on light and dark bars alike. */
+  .icon:hover:not([aria-disabled='true']) {
+    background: color-mix(in srgb, currentColor 10%, transparent);
+  }
+
+  .icon:active:not([aria-disabled='true']) {
+    background: color-mix(in srgb, currentColor 16%, transparent);
+  }
+
+  .icon[aria-disabled='true'] {
+    color: var(--muted);
+    opacity: 0.55;
+  }
+
+  .icon path {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.75;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  /* The logo mark on wide screens, a back chevron on narrow ones. */
+  .close .mark {
+    display: none;
+  }
+
+  .close .back path {
+    stroke-width: 2.25;
+  }
+
+  .mark .tile {
+    fill: var(--logo-tile);
+  }
+
+  .mark .paper {
+    fill: var(--logo-paper);
+    stroke: none;
+  }
+
+  .mark .leaf {
+    fill: var(--logo-leaf);
+    stroke: none;
+  }
+
+  .mark .lines path {
+    stroke: var(--logo-lines);
+    stroke-width: 18;
+  }
+
+  .name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+    font-size: 0.9375rem;
+  }
+
+  .tools {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 4;
+    box-sizing: border-box;
+    /* App.svelte pads the window by the same height so nothing hides behind this bar. */
+    height: calc(var(--editor-bottom-bar, 3.5rem) + env(safe-area-inset-bottom));
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding-bottom: env(safe-area-inset-bottom);
+    padding-left: calc(0.5rem + env(safe-area-inset-left));
+    padding-right: calc(0.5rem + env(safe-area-inset-right));
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+  }
+
+  .tools .sep {
+    display: none;
+  }
+
+  .group {
+    display: flex;
+    align-items: center;
+    gap: 0.125rem;
+  }
+
+  /* Pressed stays ink in every state; the generic hover tint would wash it out. */
+  .icon.tool[aria-pressed='true'] {
+    background: var(--ink);
+    color: var(--on-ink);
+  }
+
+  .icon.tool[aria-pressed='true']:hover:not([aria-disabled='true']) {
+    background: color-mix(in srgb, var(--ink) 86%, var(--surface));
+  }
+
+  .icon.tool[aria-pressed='true']:active:not([aria-disabled='true']) {
+    background: color-mix(in srgb, var(--ink) 78%, var(--surface));
+  }
+
+  .tool path {
+    fill: currentColor;
+    stroke-width: 1.5;
+  }
+
+  .zoom {
+    border-radius: 12px;
+    background: var(--bg);
+  }
+
+  .percent {
+    min-width: 3.25rem;
+    text-align: center;
+    font-size: 0.875rem;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+  }
+
+  .save {
+    flex: none;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 1.25rem;
+    border: none;
+    border-radius: 999px;
+    background: var(--accent);
+    color: var(--on-accent);
+    font-weight: 600;
+  }
+
+  .save:hover:not([aria-disabled='true']) {
+    background: color-mix(in srgb, var(--accent) 90%, var(--text));
+  }
+
+  .save:active:not([aria-disabled='true']) {
+    background: color-mix(in srgb, var(--accent) 82%, var(--text));
+  }
+
+  .save[aria-disabled='true'] {
+    opacity: 0.6;
+  }
+
+  /* Wide screens: everything in one row across the top. */
+  @media (min-width: 768px) {
+    .editor-bar {
+      gap: 0.75rem;
+      padding-left: calc(0.75rem + env(safe-area-inset-left));
+      padding-right: calc(1rem + env(safe-area-inset-right));
+    }
+
+    .close .mark {
+      display: block;
+    }
+
+    .close .back {
+      display: none;
+    }
+
+    .name {
+      flex: 0 1 auto;
+      max-width: 22rem;
+    }
+
+    .tools {
+      position: static;
+      height: auto;
+      padding: 0;
+      border: none;
+      background: none;
+      justify-content: flex-start;
+      gap: 0.75rem;
+    }
+
+    .tools .sep {
+      display: block;
+      width: 1px;
+      height: 1.5rem;
+      background: var(--border);
+    }
+
+    /* Last in the row, after the tools that follow it in the DOM. */
+    .save {
+      order: 1;
+      margin-left: auto;
+    }
+  }
+</style>
