@@ -92,3 +92,24 @@ export function onDropFile(el: HTMLElement, cb: (f: File) => void, onHover?: (ov
     el.removeEventListener('drop', drop);
   };
 }
+
+type LaunchParams = { files?: readonly FileSystemHandle[] };
+type LaunchQueue = { setConsumer(consumer: (params: LaunchParams) => void): void };
+
+/**
+ * Calls `cb` with the first PDF the operating system hands to the installed app (Chromium's
+ * file handling, declared in the manifest's `file_handlers`). Does nothing in other browsers.
+ */
+export function onLaunchFile(cb: (picked: PickedFile) => void): void {
+  const queue = (window as unknown as { launchQueue?: LaunchQueue }).launchQueue;
+  if (!queue) return;
+  queue.setConsumer(async (params) => {
+    const handle = params.files?.find((h): h is FileSystemFileHandle => h.kind === 'file');
+    if (!handle) return;
+    try {
+      cb({ file: await handle.getFile(), handle });
+    } catch {
+      // The file went away between launch and reading it; there is nothing to open.
+    }
+  });
+}

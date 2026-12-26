@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>Leaflet</title>
+  <style>
+    .bg { fill: #F1E9DA; }
+    .page { fill: #FFFFFF; }
+    .leaf { fill: #22A06B; }
+    .lines { stroke: #2E4A3C; stroke-opacity: 0.55; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #13261D; }
+      .page { fill: #FBF8F1; }
+      .leaf { fill: #3CC287; }
+      .lines { stroke: #B5C2BB; stroke-opacity: 1; }
+    }
+  </style>
+  <rect class="bg" width="512" height="512" rx="112"/>
+  <!-- simplified for 16 and 32 px: bigger page and leaf, two thick lines, no caret -->
+  <path class="page" d="M160 72H264L384 192V416a24 24 0 0 1-24 24H160a24 24 0 0 1-24-24V96a24 24 0 0 1 24-24Z"/>
+  <path class="leaf" d="M264 72C252 156 300 204 384 192C378 116 336 76 264 72Z"/>
+  <g class="lines" stroke-width="36" stroke-linecap="round" fill="none">
+    <path d="M190 292H330"/>
+    <path d="M190 370H282"/>
+  </g>
+</svg>

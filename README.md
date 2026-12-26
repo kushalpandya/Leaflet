@@ -16,7 +16,14 @@ Leaflet works in recent versions of Chrome, Edge, Firefox, and Safari, and on iP
 
 ## Hosting your own copy
 
-Instructions are coming soon.
+1. Build Leaflet once: install Node.js, then run `npm install` and `npm run build` in the project folder.
+2. Upload the `dist` folder to any static web host. Leaflet works at the root of a domain or in a sub-folder.
+
+The recommended security headers are in `public/_headers`. Cloudflare Pages and Netlify read that file as is. On other hosts, copy the same headers into the host's configuration. Without them Leaflet still works, with slightly weaker protection.
+
+## Using Leaflet offline
+
+The first time you open Leaflet, it saves itself on your device and shows "Ready to work offline". After that it opens without an internet connection. On iPhone and iPad, add Leaflet to your Home Screen (tap Share, then Add to Home Screen) so it keeps working offline. When a new version is ready, Leaflet shows "Update available"; select Reload to switch to it.
 
 ## Licence
 

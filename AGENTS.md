@@ -17,14 +17,18 @@ LICENSE                         AGPL-3.0 full text
 README.md                       Human docs: what Leaflet is, using it, self-hosting
 AGENTS.md                       Technical source of truth for contributors and agents
 package.json / tsconfig.json / vite.config.ts / svelte.config.js / playwright.config.ts
-index.html                      Shell, CSP meta tag
-public/_headers                 Cloudflare Pages headers
-public/icons/                   App icons (192, 512, maskable 512, apple-touch 180)
+index.html                      Shell, CSP meta tag, favicon and Home Screen icon links
+design/logo/                    Logo source SVGs (dark app icon, full-bleed dark, light, adaptive favicon)
+public/_headers                 Security headers for Cloudflare Pages and Netlify
+public/favicon.svg              Adaptive favicon (light and dark via prefers-color-scheme)
+public/icons/                   PNG app icons rendered from design/logo/
 scripts/check-spdx.mjs          Licence header check (npm run lint:spdx)
+scripts/render-icons.sh         Renders public/icons/ from design/logo/
 src/main.ts                     Mounts App
 src/App.svelte                  Layout: toolbar, viewer or empty state, dialogs, notices
 src/app/copy.ts                 Every user-facing string (exact copy, one place)
 src/app/session.svelte.ts       Document session state machine (runes store)
+src/app/install.ts              shouldShowInstallHint (pure): the iOS Add to Home Screen hint
 src/engine/types.ts             Shared types between worker and UI
 src/engine/document.ts          open, unlock, describe, save (pure, Node-tested)
 src/engine/render.ts            renderPage, clampScale (pure, Node-tested)
@@ -36,7 +40,7 @@ src/viewer/layout.ts            layoutPages, visiblePages (pure)
 src/viewer/lru.ts               Small LRU cache (pure)
 src/viewer/Viewer.svelte        Scroll container, zoom, virtualization
 src/viewer/PageCanvas.svelte    One page: placeholder sized box, canvas when rendered
-src/files/open.ts               File picker, drag and drop, File System Access handle
+src/files/open.ts               File picker, drag and drop, File System Access handle, launchQueue
 src/files/save.ts               chooseSaveStrategy (pure), saveFile, unlockedName
 src/ui/Toolbar.svelte           Open, Save, zoom controls, Source code link
 src/ui/PasswordDialog.svelte
@@ -79,3 +83,27 @@ npm run lint:spdx    # licence headers
 npm test             # Vitest unit tests (Node)
 npm run e2e          # Playwright; builds and serves on port 4173
 ```
+
+## Offline and updates
+
+- `vite-plugin-pwa` generates a Workbox service worker that precaches every built file (`js`, `css`, `html`, `wasm`, `svg`, `png`, `woff2`), including the roughly 10 MB MuPDF engine, so `maximumFileSizeToCacheInBytes` is 16 MB.
+- `registerType: 'prompt'`: a new version waits. `src/ui/PwaStatus.svelte` shows "Update available" with a Reload button, disabled while `session.dirty` is true so an update never discards edits. It also shows "Ready to work offline" for 4 seconds after the first precache, and on iOS Safari outside the Home Screen app a dismissible install hint, remembered in `localStorage` under `leaflet.installHintDismissed`.
+- Vite `base: './'`, so one build works at a domain root or in a sub-folder.
+- The manifest declares `file_handlers` for `application/pdf`. Installed Chromium apps receive the file through `window.launchQueue`, which `onLaunchFile` in `src/files/open.ts` passes to `session.openFile`.
+- Playwright only supports service workers in Chromium, so `tests/e2e/offline.spec.ts` runs there only.
+
+## Security headers
+
+- `public/_headers` holds the policy for every path: CSP, `Referrer-Policy: no-referrer`, `Permissions-Policy`, `Cross-Origin-Opener-Policy: same-origin`, `X-Content-Type-Options: nosniff`. `tests/unit/headers.test.ts` pins the exact values.
+- `index.html` repeats the CSP as a meta tag (minus `frame-ancestors`, which meta tags can't carry), so hosts that ignore `_headers` still get it. Keep the two in sync; the unit test checks this.
+- `'wasm-unsafe-eval'` is required to compile MuPDF's WebAssembly. `'unsafe-inline'` in `style-src` covers Svelte's inline style attributes.
+- No `Cross-Origin-Embedder-Policy`. The `mupdf` 1.28.6 npm build is single-threaded, so cross-origin isolation (needed only for `SharedArrayBuffer`) buys nothing, and COEP can break blob and image loading. Revisit only if a threaded MuPDF build is adopted.
+- `tests/e2e/network.spec.ts` opens, unlocks and saves a PDF on every project and fails on any request to another origin or any CSP violation.
+
+## App icons
+
+The logo sources live in `design/logo/`. `leaflet-dark.svg` is the app icon everywhere; `leaflet-dark-full-bleed.svg` is the same artwork on a plain square (no `rx`), used where the platform masks or rounds the icon itself (`apple-touch-icon.png`, `maskable-512.png`); the artwork sits within the maskable 80% safe zone. `public/favicon.svg` is a copy of `leaflet-favicon.svg`. The PNGs in `public/icons/` are committed and were generated with `sh scripts/render-icons.sh` (macOS: headless Google Chrome renders each SVG at 1024 px on a transparent background, then ImageMagick's `magick` scales it down). Rerun it after changing a logo SVG; no npm dependency is involved.
+
+## Deploys
+
+Cloudflare Pages project built from the GitHub `main` branch. Build command `npm run build`, output directory `dist`. `public/_headers` is copied into `dist` and applied by Pages. Pull requests get preview deployments.

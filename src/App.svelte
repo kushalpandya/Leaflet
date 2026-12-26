@@ -2,9 +2,10 @@
 <script lang="ts">
   import copy from './app/copy';
   import { session } from './app/session.svelte';
-  import { onDropFile, pickFile, PDF_ACCEPT } from './files/open';
+  import { onDropFile, onLaunchFile, pickFile, PDF_ACCEPT } from './files/open';
   import Notice from './ui/Notice.svelte';
   import PasswordDialog from './ui/PasswordDialog.svelte';
+  import PwaStatus from './ui/PwaStatus.svelte';
   import Toolbar from './ui/Toolbar.svelte';
   import Viewer from './viewer/Viewer.svelte';
 
@@ -28,6 +29,9 @@
     input.value = '';
     if (file) void session.openFile(file);
   }
+
+  // A PDF opened with the installed app from the operating system.
+  onLaunchFile((picked) => void session.openFile(picked.file, picked.handle));
 
   $effect(() => {
     if (!root) return;
@@ -64,6 +68,7 @@
       </section>
     {/if}
   </main>
+  <PwaStatus />
   <div class="bar">
     <Toolbar
       onopen={open}

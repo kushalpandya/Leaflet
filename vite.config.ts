@@ -1,9 +1,43 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { VitePWA } from 'vite-plugin-pwa';
+
+/** The dark app icon's background, used for the browser and splash colours. */
+const BRAND = '#13261D';
 
 export default defineConfig({
-  plugins: [svelte()],
+  // Relative URLs, so the same build works at a domain root or in a sub-folder.
+  base: './',
+  plugins: [
+    svelte(),
+    VitePWA({
+      // A new version waits until the user chooses Reload, so an open document is never lost.
+      registerType: 'prompt',
+      manifest: {
+        name: 'Leaflet',
+        short_name: 'Leaflet',
+        description: 'Edit PDFs in your browser. Your files never leave your device.',
+        display: 'standalone',
+        start_url: '.',
+        scope: '.',
+        theme_color: BRAND,
+        background_color: BRAND,
+        icons: [
+          { src: 'icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+          { src: 'icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+          { src: 'icons/maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+        ],
+        // Installed Chromium apps can be the system's handler for PDFs; files arrive through launchQueue.
+        file_handlers: [{ action: '.', accept: { 'application/pdf': ['.pdf'] } }],
+      },
+      workbox: {
+        globPatterns: ['**/*.{js,css,html,wasm,svg,png,woff2}'],
+        // The MuPDF engine is about 10 MB uncompressed.
+        maximumFileSizeToCacheInBytes: 16 * 1024 * 1024,
+      },
+    }),
+  ],
   build: {
     target: 'es2022',
   },
