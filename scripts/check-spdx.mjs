@@ -5,7 +5,7 @@ import { join, extname } from 'node:path';
 
 const TAG = 'SPDX-License-Identifier: AGPL-3.0-only';
 const DIRS = ['src', 'tests', 'scripts'];
-const FILES = ['index.html', 'vite.config.ts', 'playwright.config.ts', 'svelte.config.js'];
+const FILES = ['index.html', 'vite.config.ts', 'vitest.config.ts', 'playwright.config.ts', 'svelte.config.js'];
 const EXTS = new Set(['.ts', '.svelte', '.js', '.mjs', '.css', '.html']);
 const SKIP = new Set(['node_modules', 'out']);
 

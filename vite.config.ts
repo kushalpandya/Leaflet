@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { defineConfig } from 'vitest/config';
+import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 
 export default defineConfig({
@@ -9,10 +9,5 @@ export default defineConfig({
   },
   worker: {
     format: 'es',
-  },
-  test: {
-    include: ['tests/unit/**/*.test.ts'],
-    environment: 'node',
-    passWithNoTests: true,
   },
 });

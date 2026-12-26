@@ -29,7 +29,8 @@ src/engine/types.ts             Shared types between worker and UI
 src/engine/document.ts          open, unlock, describe, save (pure, Node-tested)
 src/engine/render.ts            renderPage, clampScale (pure, Node-tested)
 src/engine/protocol.ts          Request/response message shapes
-src/engine/worker.ts            Module worker: dispatches protocol to document.ts/render.ts
+src/engine/dispatch.ts          createDispatcher: one request in, one response out (Node-tested)
+src/engine/worker.ts            Module worker entry: queues messages in order, loads dispatch.ts lazily
 src/engine/client.ts            EngineClient: promise RPC over a Worker
 src/viewer/layout.ts            layoutPages, visiblePages (pure)
 src/viewer/lru.ts               Small LRU cache (pure)
