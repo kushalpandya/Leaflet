@@ -6,7 +6,10 @@ import type { InkObject } from './types';
 /** The pen colours: roast (default), black and blue. */
 export const INK_COLOURS = ['#2A1E17', '#000000', '#1F4E8C'] as const;
 
-/** Pen width in points at a point of a stroke: a fraction of the item's `width`, thicker with pressure (0.5 when not a pen). */
+/**
+ * Pen width in points at a point of a stroke: a fraction of `width`, thicker with pressure (0.5 when not a pen).
+ * `inkOutlines` passes the item's longer side, which is its width for any signature wider than tall.
+ */
 export function penWidth(width: number, pressure: number): number {
   return 0.008 * width * (0.5 + pressure);
 }
@@ -100,7 +103,7 @@ export function inkOutlines(o: Pick<InkObject, 'strokes' | 'width' | 'height'>):
     const raw: Sample[] = stroke.points.map(([x, y, p]) => ({
       x: clamp01(x) * o.width,
       y: clamp01(y) * o.height,
-      r: penWidth(o.width, clamp01(p)) / 2,
+      r: penWidth(Math.max(o.width, o.height), clamp01(p)) / 2,
     }));
     if (raw.length === 0) continue;
     const path = smooth(thin(raw));

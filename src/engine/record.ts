@@ -143,8 +143,24 @@ function checked(value: unknown): { record: PageRecord; objects: PageObject[] } 
   return { record, objects: parsed };
 }
 
-/** The page's record and objects when the record is valid and still describes the page, else null. Never throws. */
-function readRecord(doc: PDFDocument, index: number): { record: PageRecord; objects: PageObject[] } | null {
+/** The most distinct pictures (XObjects) a document restores, and the most pixels (width times height) of them all. */
+export const MAX_RESTORED_PICTURES = 64;
+export const MAX_RESTORED_PIXELS = 64_000_000;
+
+/** One picture a page's record names: its resource name, its XObject's object number, the hash the record claims for it, and its size in pixels. */
+type Picture = { name: string; num: number; hash: string; pixels: number };
+
+/** What a record read comes to: the record, its objects (`page` set) and the distinct pictures its image objects name. */
+type Found = { record: PageRecord; objects: PageObject[]; pictures: Picture[] };
+
+/**
+ * The page's record and objects when the record is valid and still describes the page, else null.
+ * Never throws. `usable` remembers, per XObject object number, how many pixels a picture is (null:
+ * not one Leaflet would read back), so a picture many pages or objects share is looked at once.
+ * With `checking` false (the document's picture budget is used up) a picture not already in `usable`
+ * isn't looked at: the page isn't restorable, since it couldn't fit the budget anyway.
+ */
+function readRecord(doc: PDFDocument, index: number, usable = new Map<number, number | null>(), checking = true): Found | null {
   try {
     const page = doc.findPage(index);
     // A stream is only a stream through its reference, so these are not resolved.
@@ -173,16 +189,50 @@ function readRecord(doc: PDFDocument, index: number): { record: PageRecord; obje
     } finally {
       loaded.destroy();
     }
-    // Every picture the record names must still be an image XObject of a size the editor could have stored.
-    for (const o of found.objects) {
-      if (o.type !== 'image') continue;
-      const image = xobjectOf(page, found.record.xobjects[o.id]);
-      if (!image || !isImage(image)) return null;
-    }
-    return { record: found.record, objects: found.objects.map((o) => ({ ...o, page: index })) };
+    const pictures = picturesOf(page, found, usable, checking);
+    if (!pictures) return null;
+    return { record: found.record, objects: found.objects.map((o) => ({ ...o, page: index })), pictures };
   } catch {
     return null;
   }
+}
+
+/**
+ * The distinct pictures of the page's image objects, or null when one can't be read back. Every
+ * picture the record names must still be an image XObject of a size the editor could have stored,
+ * and hashes and XObjects must pair one to one: two claimed hashes for one XObject, or one hash for
+ * two XObjects, is never what Leaflet wrote. A page naming more than MAX_RESTORED_PICTURES is out.
+ */
+function picturesOf(page: PDFObject, found: { record: PageRecord; objects: PageObject[] }, usable: Map<number, number | null>, checking: boolean): Picture[] | null {
+  const byName = new Map<string, Picture>();
+  const byHash = new Map<string, number>();
+  const byNum = new Map<number, Picture>();
+  for (const o of found.objects) {
+    if (o.type !== 'image') continue;
+    const name = found.record.xobjects[o.id];
+    let picture = byName.get(name);
+    if (!picture) {
+      if (byName.size >= MAX_RESTORED_PICTURES) return null;
+      const x = xobjectOf(page, name);
+      if (!x || !x.isIndirect()) return null;
+      const num = x.asIndirect();
+      if (!usable.has(num)) {
+        if (!checking) return null;
+        usable.set(num, pixelsOf(x));
+      }
+      const pixels = usable.get(num);
+      if (pixels === null || pixels === undefined) return null;
+      picture = { name, num, hash: o.image, pixels };
+      byName.set(name, picture);
+    }
+    // One hash for one XObject, whatever names or objects it goes by.
+    if (picture.hash !== o.image) return null;
+    if ((byHash.get(o.image) ?? picture.num) !== picture.num) return null;
+    if ((byNum.get(picture.num)?.hash ?? o.image) !== o.image) return null;
+    byHash.set(o.image, picture.num);
+    byNum.set(picture.num, picture);
+  }
+  return [...byNum.values()];
 }
 
 /** The page's /Resources /XObject entry `name` (a reference, so a stream stays one), or null. */
@@ -261,6 +311,9 @@ function profileHash(space: PDFObject, n: number): string | null {
   if (!kind.isName() || kind.asName() !== 'ICCBased' || !profile.isStream()) return null;
   const components = profile.get('N');
   if (!components.isNumber() || components.asNumber() !== n) return null;
+  // MuPDF writes a profile plain or deflated, so nothing else is decoded here.
+  const filters = filtersOf(profile);
+  if (!filters || filters.length > 1 || (filters.length === 1 && filters[0] !== 'FlateDecode' && filters[0] !== 'Fl')) return null;
   const raw = profile.readRawStream();
   try {
     if (raw.getLength() > PROFILE_MAX_BYTES) return null;
@@ -340,10 +393,15 @@ function boundedParams(x: PDFObject): boolean {
   });
 }
 
+/** The most filters a picture or soft mask may chain. */
+const MAX_FILTERS = 2;
+
 /** The names in a stream's /Filter (a name or an array of names); null when it has an entry that isn't a name. */
 function filtersOf(x: PDFObject): string[] | null {
   const filter = direct(x.get('Filter'));
   if (filter.isNull()) return [];
+  // Leaflet writes at most one; a chain of more is only ever there to make a decoder work harder.
+  if (filter.isArray() && filter.length > MAX_FILTERS) return null;
   const entries = filter.isArray() ? Array.from({ length: filter.length }, (_, i) => direct(filter.get(i))) : [filter];
   return entries.every((e) => e.isName()) ? entries.map((e) => e.asName()) : null;
 }
@@ -386,27 +444,47 @@ export function jpegSize(b: Uint8Array): { width: number; height: number } | nul
 }
 
 /**
- * The picture's bytes: the JPEG as embedded (only when the frame header says what the dictionary
- * does, so the size is the bounded one), or a sample image decoded (with its /SMask as alpha) and
- * encoded as PNG. Anything whose decoded size isn't set by the dictionary (a filter with its own
- * size, a JPEG that disagrees) throws, as does a picture that can't be read.
+ * The picture's size in pixels when it is one Leaflet reads back, else null: an image XObject
+ * (see `isImage`) that is either a JPEG whose frame header says what the dictionary does, so the
+ * size is the bounded one, or plain samples, whose decoded size is the dictionary's (a filter with
+ * its own size, a JPEG that disagrees, parameters beyond the limits all fail). Reads no pixels.
+ */
+function pixelsOf(x: PDFObject): number | null {
+  try {
+    if (!isImage(x)) return null;
+    const size = sizeOf(x);
+    if (!size) return null;
+    if (isJpeg(x)) {
+      const raw = x.readRawStream();
+      try {
+        const frame = jpegSize(raw.asUint8Array());
+        if (!frame || frame.width !== size.width || frame.height !== size.height) return null;
+      } finally {
+        raw.destroy();
+      }
+    } else {
+      const mask = x.get('SMask'); // as stored: a stream is only a stream through its reference
+      if (!boundedFilters(x) || (mask.isStream() && !boundedFilters(mask))) return null;
+    }
+    return size.width * size.height;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The picture's bytes: the JPEG as embedded, or a sample image decoded (with its /SMask as alpha)
+ * and encoded as PNG. Only for a picture `pixelsOf` accepted; throws when it can't be read.
  */
 function readImage(doc: PDFDocument, x: PDFObject): Omit<RestoredImage, 'hash'> {
-  const size = sizeOf(x);
-  if (!size) throw new Error('The picture has no usable size');
   if (isJpeg(x)) {
     const raw = x.readRawStream();
     try {
-      const bytes = raw.asUint8Array().slice();
-      const frame = jpegSize(bytes);
-      if (!frame || frame.width !== size.width || frame.height !== size.height) throw new Error('The JPEG is not the size it says');
-      return { type: 'image/jpeg', bytes };
+      return { type: 'image/jpeg', bytes: raw.asUint8Array().slice() };
     } finally {
       raw.destroy();
     }
   }
-  const mask = x.get('SMask'); // as stored: a stream is only a stream through its reference
-  if (!boundedFilters(x) || (mask.isStream() && !boundedFilters(mask))) throw new Error('The picture is not stored as plain samples');
   const image = doc.loadImage(x);
   try {
     const colour = image.toPixmap();
@@ -471,38 +549,75 @@ function pngOf(colour: Pixmap, mask: Pixmap | null): Uint8Array {
   }
 }
 
-/** The pictures of the page's image objects, each hash once, read from the XObjects the record names. */
-function readImages(doc: PDFDocument, index: number, found: { record: PageRecord; objects: PageObject[] }): RestoredImage[] {
-  const page = doc.findPage(index);
-  const out = new Map<string, RestoredImage>();
-  for (const o of found.objects) {
-    if (o.type !== 'image' || out.has(o.image)) continue;
-    const x = xobjectOf(page, found.record.xobjects[o.id]);
-    if (!x) throw new Error('The picture is missing');
-    out.set(o.image, { hash: o.image, ...readImage(doc, x) });
+/** What `readPictures` remembers across calls for one document: the XObjects already handed over, and how many pixels they were. */
+export type PictureLedger = { done: Set<number>; pixels: number };
+
+export function newPictureLedger(): PictureLedger {
+  return { done: new Set(), pixels: 0 };
+}
+
+/**
+ * The pictures of `pages` (each must be restorable, else it is skipped), decoded once per XObject
+ * object number for the document: one already in `ledger` is not returned again. Each is keyed by
+ * the hash its record claims (which `findRestorable` made one to one with the XObject). Nothing is
+ * changed in the document, and the ledger only when every picture was read: a failure throws and
+ * leaves it as it was. Past MAX_RESTORED_PICTURES or MAX_RESTORED_PIXELS in all it throws too, which
+ * only a caller asking for pages `findRestorable` didn't report can reach.
+ */
+export function readPictures(doc: PDFDocument, pages: number[], ledger: PictureLedger): RestoredImage[] {
+  const out: RestoredImage[] = [];
+  const fresh = new Map<number, number>();
+  let pixels = ledger.pixels;
+  for (const index of new Set(pages)) {
+    const found = readRecord(doc, index);
+    if (!found) continue;
+    const page = doc.findPage(index);
+    for (const picture of found.pictures) {
+      if (ledger.done.has(picture.num) || fresh.has(picture.num)) continue;
+      pixels += picture.pixels;
+      if (ledger.done.size + fresh.size >= MAX_RESTORED_PICTURES || pixels > MAX_RESTORED_PIXELS) throw new Error('The document holds too many pictures to restore');
+      const x = xobjectOf(page, picture.name);
+      if (!x) throw new Error('The picture is missing');
+      out.push({ hash: picture.hash, ...readImage(doc, x) });
+      fresh.set(picture.num, picture.pixels);
+    }
   }
-  return [...out.values()];
+  for (const num of fresh.keys()) ledger.done.add(num);
+  ledger.pixels = pixels;
+  return out;
 }
 
 /**
  * The pages whose record is valid and whose drawing is intact, with their objects (`page` set).
- * Reads only. An id already used by an earlier page (a page another app duplicated shares its
- * streams and record) becomes `<id>-p<page>` (page 1-based), then `-2`, `-3` while still taken.
+ * Reads only, and never decodes a picture (see `readPictures`): it checks, from the dictionaries,
+ * that each is one Leaflet could have written. A page whose pictures would take the document past
+ * MAX_RESTORED_PICTURES distinct pictures or MAX_RESTORED_PIXELS pixels, or whose hashes and
+ * XObjects don't pair one to one with an earlier page's, stays ordinary content. An id already
+ * used by an earlier page (a page another app duplicated shares its streams and record) becomes
+ * `<id>-p<page>` (page 1-based), then `-2`, `-3` while still taken. `usable` is the picture checks
+ * made so far, by object number (a test passes its own to see which pictures were looked at).
  */
-export function findRestorable(doc: PDFDocument): RestorablePage[] {
+export function findRestorable(doc: PDFDocument, usable = new Map<number, number | null>()): RestorablePage[] {
   const out: RestorablePage[] = [];
   const used = new Set<string>();
+  const byHash = new Map<string, number>();
+  const byNum = new Map<number, Picture>();
+  let pixels = 0;
   const count = doc.countPages();
   for (let i = 0; i < count; i++) {
-    const found = readRecord(doc, i);
+    // Once the budget is used up no picture is looked at any more: a later page with one isn't restorable.
+    const found = readRecord(doc, i, usable, byNum.size < MAX_RESTORED_PICTURES && pixels < MAX_RESTORED_PIXELS);
     if (!found) continue;
-    // A picture that can't be read back leaves the page as ordinary content.
-    let images: RestoredImage[];
-    try {
-      images = readImages(doc, i, found);
-    } catch {
-      continue;
+    // Hashes and XObjects pair one to one across the document, and the pictures fit the budget.
+    const fresh = found.pictures.filter((p) => !byNum.has(p.num));
+    const paired = found.pictures.every((p) => (byHash.get(p.hash) ?? p.num) === p.num && (byNum.get(p.num)?.hash ?? p.hash) === p.hash);
+    const freshPixels = fresh.reduce((sum, p) => sum + p.pixels, 0);
+    if (!paired || byNum.size + fresh.length > MAX_RESTORED_PICTURES || pixels + freshPixels > MAX_RESTORED_PIXELS) continue;
+    for (const p of found.pictures) {
+      byHash.set(p.hash, p.num);
+      byNum.set(p.num, p);
     }
+    pixels += freshPixels;
     const objects = found.objects.map((o) => {
       let id = o.id;
       if (used.has(id)) {
@@ -513,7 +628,7 @@ export function findRestorable(doc: PDFDocument): RestorablePage[] {
       used.add(id);
       return id === o.id ? o : { ...o, id };
     });
-    out.push({ page: i, objects, images });
+    out.push({ page: i, objects });
   }
   return out;
 }

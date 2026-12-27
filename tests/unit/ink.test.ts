@@ -26,6 +26,34 @@ describe('penWidth', () => {
   });
 });
 
+describe('a tall item', () => {
+  /** Horizontal extent of the polygons. */
+  const spanX = (polys: Poly[]) => {
+    const xs = polys.flat().map(([x]) => x);
+    return Math.max(...xs) - Math.min(...xs);
+  };
+  const spanY = (polys: Poly[]) => {
+    const ys = polys.flat().map(([, y]) => y);
+    return Math.max(...ys) - Math.min(...ys);
+  };
+
+  it('has a pen as wide as a wide item of the same longer side', () => {
+    const line = (pts: [number, number, number][]) => [{ points: pts }];
+    // A vertical stroke in a 10 by 100 item: its line is as thick as a horizontal one in a 100 by 10 item.
+    const tall = inkOutlines({ strokes: line([[0.5, 0.1, 0.5], [0.5, 0.9, 0.5]]), width: 10, height: 100 });
+    const wide = inkOutlines({ strokes: line([[0.1, 0.5, 0.5], [0.9, 0.5, 0.5]]), width: 100, height: 10 });
+    expect(spanX(tall)).toBeCloseTo(penWidth(100, 0.5), 1);
+    expect(spanY(wide)).toBeCloseTo(penWidth(100, 0.5), 1);
+    // Not the hairline a pen scaled by the 10 pt width would be.
+    expect(spanX(tall)).toBeGreaterThan(penWidth(10, 0.5) * 5);
+  });
+
+  it('leaves wide items on the width formula', () => {
+    const wide = inkOutlines({ strokes: [{ points: [[0.1, 0.5, 1], [0.9, 0.5, 1]] }], width: 144, height: 48 });
+    expect(spanY(wide)).toBeCloseTo(penWidth(144, 1), 1);
+  });
+});
+
 describe('INK_COLOURS', () => {
   it('lists roast, black and blue', () => {
     expect([...INK_COLOURS]).toEqual(['#2A1E17', '#000000', '#1F4E8C']);

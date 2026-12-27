@@ -168,6 +168,15 @@ test('transparency keeps PNG', async ({ page }) => {
   const [opaque, clear] = await pixelAt(page, out, [[5, 10], [35, 10]]);
   expect(opaque[3]).toBe(255);
   expect(clear[3]).toBe(0);
+  // No colour profile, colour hint, text or time chunk, whichever of them this browser writes.
+  const chunkTypes: string[] = [];
+  for (let at = 8; at + 8 <= out.bytes.length; ) {
+    chunkTypes.push(String.fromCharCode(...out.bytes.slice(at + 4, at + 8)));
+    at += 12 + ((out.bytes[at] << 24) | (out.bytes[at + 1] << 16) | (out.bytes[at + 2] << 8) | out.bytes[at + 3]);
+  }
+  for (const name of ['iCCP', 'sRGB', 'gAMA', 'cHRM', 'eXIf', 'tEXt', 'zTXt', 'iTXt', 'tIME']) expect(chunkTypes).not.toContain(name);
+  expect(chunkTypes[0]).toBe('IHDR');
+  expect(chunkTypes.at(-1)).toBe('IEND');
 });
 
 test('hash is of the output bytes', async ({ page }) => {
@@ -388,6 +397,59 @@ test('images survive a reload right after placing', async ({ page }) => {
     .toEqual([true, true, true]);
 });
 
+test('undoing a delete after another tab swept the picture stores it again', async ({ page }) => {
+  await openDoc(page);
+  await addImage(page, 'alpha.png');
+  const [item] = await items(page);
+  const hash = (item as ImageObject).image;
+  const stored = () =>
+    page.evaluate(
+      (hash) =>
+        new Promise<boolean>((resolve, reject) => {
+          const request = indexedDB.open('leaflet');
+          request.onerror = () => reject(request.error);
+          request.onsuccess = () => {
+            const get = request.result.transaction('images').objectStore('images').getKey(hash);
+            get.onsuccess = () => {
+              request.result.close();
+              resolve(get.result !== undefined);
+            };
+          };
+        }),
+      hash,
+    );
+  const editsNaming = () =>
+    page.evaluate(
+      () =>
+        new Promise<number>((resolve, reject) => {
+          const request = indexedDB.open('leaflet');
+          request.onerror = () => reject(request.error);
+          request.onsuccess = () => {
+            const get = request.result.transaction('edits').objectStore('edits').getAll();
+            get.onsuccess = () => {
+              request.result.close();
+              resolve((get.result[0]?.objects ?? []).length);
+            };
+          };
+        }),
+    );
+  await expect.poll(stored).toBe(true);
+  await expect.poll(editsNaming).toBe(1);
+  await bar(page).getByRole('button', { name: 'Delete image' }).click();
+  await expect.poll(editsNaming).toBe(0);
+  // Another tab sweeps it after the grace period: no edits name it now.
+  await page.evaluate(async () => {
+    const now = Date.now;
+    Date.now = () => now() + 120_000;
+    await (window as unknown as { __leafletTest: { store: { sweep(): Promise<void> } } }).__leafletTest.store.sweep();
+  });
+  await expect.poll(stored).toBe(false);
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(itemBoxes(page)).toHaveCount(1);
+  await expect.poll(stored).toBe(true);
+  await expect.poll(editsNaming).toBe(1);
+});
+
 test('an item whose image is missing shows a placeholder', async ({ page }) => {
   await openDoc(page);
   await addImage(page, 'alpha.png');
@@ -500,6 +562,41 @@ for (const name of ['big.png', 'alpha.png']) {
   });
 }
 
+test('a saved picture MuPDF can\'t read leaves its page as ordinary content, and the document still opens', async ({ page, browser }, info) => {
+  await openDoc(page);
+  await addImage(page, 'alpha.png');
+  const saved = await savedBytes(page);
+  // Damaged after the save in a way only decoding finds (the dictionary still passes every check).
+  const doc = new PDFDocument(Uint8Array.from(saved));
+  let damaged: Uint8Array;
+  try {
+    doc.findPage(0).getInheritable('Resources').get('XObject').get('LeafletImg1').put('BitsPerComponent', doc.newInteger(7));
+    const buf = doc.saveToBuffer('');
+    damaged = buf.asUint8Array().slice();
+    buf.destroy();
+  } finally {
+    doc.destroy();
+  }
+
+  const context = await browser.newContext({ ...info.project.use });
+  const fresh = await context.newPage();
+  await captureSaves(fresh);
+  await fresh.goto('/');
+  await openBytes(fresh, 'plain.pdf', damaged);
+  // The document opens (MuPDF can't draw the damaged page, as it couldn't without Leaflet; the next one is fine).
+  await expect(topBar(fresh)).toBeVisible();
+  await fresh.locator('[data-page="1"]').scrollIntoViewIfNeeded();
+  await expect(fresh.locator('[data-page="1"][data-rendered="true"]')).toBeVisible();
+  // The picture stays where the file drew it: no live item to select, and nothing is shown as unsaved.
+  await expect(itemBoxes(fresh)).toHaveCount(0);
+  expect(await objects(fresh)).toEqual([]);
+  // Reload brings the document back the same way.
+  await fresh.reload();
+  await expect(topBar(fresh)).toBeVisible();
+  await expect(itemBoxes(fresh)).toHaveCount(0);
+  await context.close();
+});
+
 test("read-only tabs can't add images", async ({ page, context }) => {
   await openDoc(page);
   const other = await context.newPage();
@@ -548,7 +645,7 @@ test('the menu opens from the keyboard and closes with Escape', async ({ page },
   await expect(imageButton(page)).toHaveAttribute('aria-expanded', 'false');
   await page.keyboard.press('ArrowDown');
   await expect(imageButton(page)).toHaveAttribute('aria-expanded', 'true');
-  await expect(page.getByRole('menuitem', { name: 'Image from file' })).toBeFocused();
+  await expect(page.getByRole('menuitem', { name: 'Draw signature' })).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('menu')).toHaveCount(0);
   await expect(imageButton(page)).toBeFocused();
@@ -676,7 +773,7 @@ test("keys typed in the Image menu don't reach the selected item", async ({ page
   const [start] = await items(page);
   await imageButton(page).focus();
   await page.keyboard.press('ArrowDown');
-  await expect(page.getByRole('menuitem', { name: 'Image from file' })).toBeFocused();
+  await expect(page.getByRole('menuitem', { name: 'Draw signature' })).toBeFocused();
   for (const key of ['r', 'Shift+R', 't', 'Backspace', 'Delete', 'ArrowRight']) {
     await page.keyboard.press(key);
     await page.waitForTimeout(50);

@@ -91,7 +91,7 @@ test('a save whose tagging fails is redone untagged, once drawn, and still resto
     expect(doc.getTrailer().get('Root', 'StructTreeRoot', 'ParentTreeNextKey').asNumber()).toBe(2);
   });
   const { info } = open(bytes);
-  expect(info.restorable).toEqual([{ page: 0, objects: [ALPHA], images: [] }]);
+  expect(info.restorable).toEqual([{ page: 0, objects: [ALPHA] }]);
 });
 
 test('a failure that is not from tagging still fails the save', () => {

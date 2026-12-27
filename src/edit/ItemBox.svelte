@@ -27,8 +27,13 @@
   const label = $derived(signature ? copy.itemLabelSignature : copy.itemLabelImage);
   const url = $derived(obj.type === 'image' ? images.url(obj.image) : undefined);
   const missing = $derived(obj.type === 'image' && !url && images.missing(obj.image));
-  /** The ink's strokes as one path in the item's own points; only recomputed when the strokes or size change. */
-  const path = $derived(obj.type === 'ink' ? outlinePath(inkOutlines({ strokes: obj.strokes, width: obj.width, height: obj.height })) : '');
+  // The ink's strokes as one path in the item's own points. The outline depends on the strokes and
+  // the size only: a drag or a turn replaces the object but not these, so deriving through them
+  // keeps it from being recomputed on every move.
+  const strokes = $derived(obj.type === 'ink' ? obj.strokes : null);
+  const inkWidth = $derived(obj.width);
+  const inkHeight = $derived(obj.height);
+  const path = $derived(strokes ? outlinePath(inkOutlines({ strokes, width: inkWidth, height: inkHeight })) : '');
 
   /**
    * The page's corners in the item's own (unrotated) frame, as a clip: the PDF clips anything past the

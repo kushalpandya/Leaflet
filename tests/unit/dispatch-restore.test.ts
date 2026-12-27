@@ -6,7 +6,7 @@ import { PDFDocument } from 'mupdf';
 import { createDispatcher, type Dispatcher } from '../../src/engine/dispatch';
 import { fontsFor } from '../../src/engine/objects';
 import type { Response } from '../../src/engine/protocol';
-import type { DocInfo, OpenOutcome, PageObject, RenderedPage } from '../../src/engine/types';
+import type { DocInfo, OpenOutcome, PageObject, RenderedPage, RestoreResult } from '../../src/engine/types';
 import { FONT_MENU } from '../../src/text/fonts';
 import { fixture, imageObject, PNG, PNG_HASH, pageText, redPage, sendImages } from './helpers';
 
@@ -102,9 +102,10 @@ test('a restored image saves once with its transparency', () => {
   const { info } = value<Extract<OpenOutcome, { status: 'ok' }>>(handle({ id: 1, op: 'open', bytes: saved }));
   const [page] = (info as DocInfo).restorable;
   expect(page.objects).toEqual(objects);
-  expect(page.images.map((i) => i.hash)).toEqual([PNG_HASH]);
-  value(handle({ id: 2, op: 'restore', pages: [0] }));
-  sendImages(handle, Object.fromEntries(page.images.map((i) => [i.hash, i.bytes])));
+  const { pages: restoredPages, pictures } = value<RestoreResult>(handle({ id: 2, op: 'restore', pages: [0] }));
+  expect(restoredPages).toEqual([0]);
+  expect(pictures.map((i) => i.hash)).toEqual([PNG_HASH]);
+  sendImages(handle, Object.fromEntries(pictures.map((i) => [i.hash, i.bytes])));
   const again = value<Uint8Array>(handle({ id: 3, op: 'save', objects: page.objects }));
 
   expect(imageObjects(again)).toEqual({ images: 2, masked: 1 });

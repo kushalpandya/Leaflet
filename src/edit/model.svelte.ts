@@ -73,8 +73,12 @@ export class EditModel {
   update(id: string, patch: ObjectPatch, mergeKey?: string): boolean {
     const before = this.objects.find((o) => o.id === id);
     if (!before) return false;
-    const after = clean({ ...before, ...patch, id, type: before.type } as PageObject);
+    let after = clean({ ...before, ...patch, id, type: before.type } as PageObject);
     if (!after) return false;
+    // Parsing rebuilds the strokes. They are already valid and a patch without strokes leaves them
+    // as they were, so keep the same array: what is derived from it (the ink's outline) stays cached
+    // while the item is dragged or turned.
+    if (after.type === 'ink' && before.type === 'ink' && !('strokes' in patch)) after = { ...after, strokes: before.strokes };
     if (!same(before, after)) this.#record([{ kind: 'update', before, after }], mergeKey);
     return true;
   }

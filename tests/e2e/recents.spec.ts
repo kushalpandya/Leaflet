@@ -1651,6 +1651,7 @@ test.describe('images and signatures', () => {
     listSignatures(): Promise<Sig[]>;
     forgetSignature(id: string): Promise<void>;
     sweep(): Promise<void>;
+    deleteImageIfOld(hash: string): Promise<boolean>;
   };
   const hashOf = (c: string) => c.repeat(64);
 
@@ -1787,6 +1788,30 @@ test.describe('images and signatures', () => {
     );
     await page.evaluate(() => (window as unknown as { __leafletTest: { store: Store } }).__leafletTest.store.sweep());
     expect(await keysOf(page, 'images')).toEqual([inEdits, inStash, inSignature, fresh, replaced].sort());
+  });
+
+  test('the sweep does not delete a picture placed again after it chose it', async ({ page }) => {
+    await ready(page);
+    const [again, still] = [hashOf('7'), hashOf('8')];
+    const result = await page.evaluate(
+      async ({ again, still }) => {
+        const store = (window as unknown as { __leafletTest: { store: Store } }).__leafletTest.store;
+        const blob = () => new Blob([new Uint8Array([1])], { type: 'image/png' });
+        // Both pictures were stored two minutes ago (old enough to sweep).
+        const now = Date.now;
+        Date.now = () => now() - 120_000;
+        await store.putImage(again, 'image/png', blob());
+        await store.putImage(still, 'image/png', blob());
+        Date.now = now;
+        // Another tab places one again after the sweep chose both: the delete must look again.
+        await store.putImage(again, 'image/png', blob());
+        Date.now = () => now() + 1;
+        return { again: await store.deleteImageIfOld(again), still: await store.deleteImageIfOld(still) };
+      },
+      { again, still },
+    );
+    expect(result).toEqual({ again: false, still: true });
+    expect(await keysOf(page, 'images')).toEqual([again]);
   });
 
   test('a database from version 2 upgrades', async ({ page }) => {

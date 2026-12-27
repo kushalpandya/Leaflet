@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { expect, test } from 'vitest';
 import { EditModel, inputText, newTextObject } from '../../src/edit/model.svelte';
+import type { InkObject } from '../../src/engine/types';
 
 test('a new text box has the default style', () => {
   const box = newTextObject(2, 30, 40);
@@ -92,6 +93,20 @@ test('stored boxes without underline load as not underlined', () => {
   const { underline: _, ...style } = old.style;
   model.load([{ ...old, style } as unknown as typeof old]);
   expect(model.objects[0]).toMatchObject({ style: { underline: false } });
+});
+
+test('updating an ink object without strokes keeps the same strokes array', () => {
+  const model = new EditModel();
+  const strokes = [{ points: [[0.1, 0.2, 0.5], [0.8, 0.7, 0.5]] as [number, number, number][] }];
+  model.add({ id: 'ink2', type: 'ink', page: 0, x: 10, y: 10, width: 100, height: 50, rotation: 0, color: '#2A1E17', strokes });
+  const first = (model.objects[0] as InkObject).strokes;
+  model.update('ink2', { x: 5 });
+  model.update('ink2', { rotation: 30, width: 120 });
+  expect(model.objects[0]).toMatchObject({ x: 5, rotation: 30, width: 120 });
+  expect((model.objects[0] as InkObject).strokes).toBe(first);
+  // New strokes in a patch are taken (and parsed) as before.
+  model.update('ink2', { strokes: [{ points: [[0.5, 0.5, 0.5]] }] } as never);
+  expect((model.objects[0] as InkObject).strokes).not.toBe(first);
 });
 
 test('rotating an ink object is one undo step', () => {

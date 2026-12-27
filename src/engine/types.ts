@@ -12,8 +12,10 @@ export const MAX_PIXELS = 16_777_216;
 export type PageSize = { width: number; height: number; rotate: 0 | 90 | 180 | 270; box: [number, number, number, number] };
 /** An image read back out of a saved page: its hash (SHA-256 hex of `bytes`), type and encoded bytes. */
 export type RestoredImage = { hash: string; type: 'image/jpeg' | 'image/png'; bytes: Uint8Array };
-/** A page Leaflet saved boxes into earlier and can take them back out of: its objects (`page` set) and their images. */
-export type RestorablePage = { page: number; objects: PageObject[]; images: RestoredImage[] };
+/** What restoring pages answers: the pages actually restored (one whose picture can't be read stays ordinary content) and their pictures. */
+export type RestoreResult = { pages: number[]; pictures: RestoredImage[] };
+/** A page Leaflet saved boxes into earlier and can take them back out of: its objects (`page` set). Its pictures are read when it is restored. */
+export type RestorablePage = { page: number; objects: PageObject[] };
 export type XfaKind = 'none' | 'hybrid' | 'dynamic';
 export type DocInfo = {
   pageCount: number;
@@ -67,7 +69,7 @@ export type ImageObject = {
 };
 /** One pen stroke: `[x, y, pressure]` points in the item's unit square (0 to 1 on each axis, before rotation). */
 export type Stroke = { points: [number, number, number][] };
-/** Drawn ink (a signature). The pen width is a fixed fraction of `width`, so resizing scales it like a picture. */
+/** Drawn ink (a signature). The pen width is a fixed fraction of the longer of `width` and `height`, so resizing scales it like a picture. */
 export type InkObject = {
   id: string;
   type: 'ink';

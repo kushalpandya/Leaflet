@@ -133,6 +133,7 @@
           <h3>{copy.privacyTitle}</h3>
           <p>{copy.privacyBody}</p>
           <p>{copy.privacyRecent}</p>
+          <p>{copy.privacySignatures}</p>
         </div>
         <div class="panel soon">
           <h3>{copy.soonTitle}</h3>

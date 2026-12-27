@@ -8,6 +8,7 @@ import { sha256Hex } from '../engine/sha256';
 import { sha256 } from '../recents/hash';
 import { removePaper } from './cleanup';
 import { stripJpegMetadata } from './jpeg';
+import { stripPngMetadata } from './png';
 
 export type PreparedImage = {
   /** The re-encoded picture: JPEG (opaque) or PNG (any transparency). */
@@ -59,7 +60,7 @@ async function hashOf(bytes: Uint8Array): Promise<string> {
 async function finish(canvas: Canvas, width: number, height: number, type: PreparedImage['type']): Promise<PreparedImage> {
   const blob = await encode(canvas, type);
   const encoded = new Uint8Array(await blob.arrayBuffer());
-  const bytes = blob.type === 'image/jpeg' ? stripJpegMetadata(encoded) : encoded;
+  const bytes = blob.type === 'image/jpeg' ? stripJpegMetadata(encoded) : stripPngMetadata(encoded);
   return { bytes, type: blob.type as PreparedImage['type'], width, height, hash: await hashOf(bytes) };
 }
 

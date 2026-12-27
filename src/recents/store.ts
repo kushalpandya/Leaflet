@@ -804,7 +804,7 @@ export async function listSignatures(): Promise<RememberedSignature[]> {
  * beyond MAX_SIGNATURES, in one transaction. Signatures belong to no document: removing or clearing
  * recent documents leaves them. False when the browser refused.
  */
-export async function rememberSignature(sig: Omit<RememberedSignature, 'at'>): Promise<boolean> {
+export async function rememberSignature(sig: RememberedSignature extends infer S ? (S extends unknown ? Omit<S, 'at'> : never) : never): Promise<boolean> {
   try {
     await transact(SIGNATURES, 'readwrite', (tx) => {
       const store = tx.objectStore(SIGNATURES);
@@ -989,11 +989,33 @@ async function sweepImages(now: number): Promise<void> {
     const candidates = imagesToSweep(rows, await imagesReferenced(), now);
     if (candidates.length === 0) return;
     const referenced = await imagesReferenced();
-    for (const hash of candidates.filter((hash) => !referenced.has(hash))) {
-      await transact(IMAGES, 'readwrite', (tx) => void tx.objectStore(IMAGES).delete(hash));
-    }
+    for (const hash of candidates.filter((hash) => !referenced.has(hash))) await deleteImageIfOld(hash);
   } catch {
     // Best effort.
+  }
+}
+
+/**
+ * Deletes the stored picture `hash` only if it is still old enough to sweep when the delete runs:
+ * the row is read again in the same transaction, since another tab may have placed the picture
+ * again (refreshing its `at`) after the sweep chose it.
+ */
+export async function deleteImageIfOld(hash: string): Promise<boolean> {
+  try {
+    let deleted = false;
+    await transact(IMAGES, 'readwrite', (tx) => {
+      const store = tx.objectStore(IMAGES);
+      const get = store.get(hash);
+      get.onsuccess = () => {
+        const value = get.result as StoredImage | undefined;
+        if (value === undefined || !oldEnoughToSweep(typeof value.at === 'number' ? value.at : null, Date.now())) return;
+        deleted = true;
+        store.delete(hash);
+      };
+    });
+    return deleted;
+  } catch {
+    return false;
   }
 }
 

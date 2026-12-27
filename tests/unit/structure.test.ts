@@ -8,7 +8,7 @@ import { createDispatcher, type Dispatcher } from '../../src/engine/dispatch';
 import { fontsFor } from '../../src/engine/objects';
 import type { Response } from '../../src/engine/protocol';
 import { isTagged } from '../../src/engine/structure';
-import type { DocInfo, OpenOutcome, PageObject, TextObject } from '../../src/engine/types';
+import type { DocInfo, OpenOutcome, PageObject, RestoreResult, TextObject } from '../../src/engine/types';
 import { FONT_MENU } from '../../src/text/fonts';
 import type { TextStyle } from '../../src/text/layout';
 import { fixture, imageObject, inkObject, pageText, sendImages } from './helpers';
@@ -40,7 +40,7 @@ function open(bytes: Uint8Array): { handle: Dispatcher; info: DocInfo } {
   return { handle, info: (outcome as Extract<OpenOutcome, { status: 'ok' }>).info };
 }
 
-const restore = (handle: Dispatcher, pages: number[]) => value(handle({ id: 92, op: 'restore', pages }));
+const restore = (handle: Dispatcher, pages: number[]) => value<RestoreResult>(handle({ id: 92, op: 'restore', pages })).pictures;
 
 /** Runs `fn` on the document in `bytes`, destroying it after. */
 function withDoc<T>(bytes: Uint8Array, fn: (doc: PDFDocument) => T): T {
@@ -427,8 +427,7 @@ test('restoring a tagged page takes its figures out', () => {
   const saved = save(open(fixture('tagged.pdf')).handle, PICTURES());
   const { handle, info } = open(saved);
   expect(info.restorable.map((r) => r.page)).toEqual([0]);
-  restore(handle, [0]);
-  sendImages(handle, Object.fromEntries(info.restorable.flatMap((r) => r.images).map((i) => [i.hash, i.bytes])));
+  sendImages(handle, Object.fromEntries(restore(handle, [0]).map((i) => [i.hash, i.bytes])));
   const bytes = save(handle, []);
   withDoc(bytes, (doc) => {
     expect(leafletElements(doc)).toEqual([]);

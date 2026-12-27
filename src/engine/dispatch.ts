@@ -3,7 +3,8 @@
 import { Font, type PDFDocument } from 'mupdf';
 import { openPdf, savePdf, saveWithObjects, unlock } from './document';
 import { postScriptName } from './draw';
-import { stripPages } from './record';
+import { newPictureLedger, readPictures, stripPages } from './record';
+import type { RestoreResult } from './types';
 import { renderPage } from './render';
 import { errorMessage, type Request, type Response } from './protocol';
 
@@ -23,6 +24,8 @@ export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDoc
   let notSavable: string | null = null;
   /** Pages stripped of Leaflet's earlier drawing in the open document; every save strips them from its copy. */
   let restored: number[] = [];
+  /** The pictures already handed to the client by `restore` (each XObject is decoded once per document). */
+  let delivered = newPictureLedger();
   const fonts = new Map<string, Font>();
   const images = new Map<string, Uint8Array>();
 
@@ -37,6 +40,7 @@ export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDoc
     original = null;
     notSavable = null;
     restored = [];
+    delivered = newPictureLedger();
     // A picture's bytes belong to the document that needed them: the next one asks for its own.
     images.clear();
     old?.destroy();
@@ -78,14 +82,28 @@ export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDoc
       }
       case 'restore': {
         const open = current();
+        const result: RestoreResult = { pages: [], pictures: [] };
         // One page at a time, remembering each as soon as it is stripped: if a later page fails, the
         // earlier ones are already gone from the open document and every save must strip them too.
         for (const page of new Set(request.pages)) {
-          if (restored.includes(page)) continue;
+          if (restored.includes(page)) {
+            result.pages.push(page);
+            continue;
+          }
+          // The page's pictures first. One that passed the checks at open but can't be read leaves the
+          // page as it is, ordinary content (not stripped, not remembered): the answer says so.
+          let pictures;
+          try {
+            pictures = readPictures(open, [page], delivered);
+          } catch {
+            continue;
+          }
           stripPages(open, [page]);
           restored.push(page);
+          result.pages.push(page);
+          result.pictures.push(...pictures);
         }
-        return { value: undefined, transfer: [] };
+        return { value: result, transfer: [] };
       }
       case 'original': {
         // A copy: saves keep starting from the dispatcher's own.

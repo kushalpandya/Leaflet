@@ -6,7 +6,7 @@
 import { placeInk } from '../edit/actions';
 import type { PageObject, Stroke } from '../engine/types';
 import { prepareImage, prepareSignaturePhoto, type PreparedImage } from '../images/prepare';
-import { forgetSignature, getImage, listSignatures, putImage, rememberSignature, sweepOrphans } from '../recents/store';
+import { deleteImageIfOld, forgetSignature, getImage, listSignatures, putImage, rememberSignature, sweepOrphans } from '../recents/store';
 import { session } from './session.svelte';
 
 /** A prepared image with its bytes as a plain array, so it crosses to a test. */
@@ -22,7 +22,7 @@ export type LeafletTestHooks = {
   prepare(file: Blob): Promise<PreparedForTest>;
   /** Prepares a photo of a signature: the paper removed, cropped to the ink; null when there is none. */
   prepareSignaturePhoto(file: Blob): Promise<PreparedForTest | null>;
-  /** Places drawn ink as a signature (until the signature pad exists to draw one). Returns its id. */
+  /** Places drawn ink as a signature, without the pad or remembering it (for exact strokes). Returns its id. */
   placeInk(strokes: Stroke[], aspect: number, color?: string): string | null;
   /** The stores for pictures and remembered signatures, and the orphan sweep. */
   store: {
@@ -32,6 +32,8 @@ export type LeafletTestHooks = {
     listSignatures: typeof listSignatures;
     forgetSignature: typeof forgetSignature;
     sweep: typeof sweepOrphans;
+    /** The sweep's last step for one picture: deleted only if still old enough when the delete runs. */
+    deleteImageIfOld: typeof deleteImageIfOld;
   };
 };
 
@@ -57,6 +59,6 @@ export function installTestHooks(): void {
       return prepared && forTest(prepared);
     },
     placeInk,
-    store: { putImage, getImage, rememberSignature, listSignatures, forgetSignature, sweep: sweepOrphans },
+    store: { putImage, getImage, rememberSignature, listSignatures, forgetSignature, sweep: sweepOrphans, deleteImageIfOld },
   };
 }

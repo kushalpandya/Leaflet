@@ -2,7 +2,7 @@
 // Promise-based RPC from the UI thread to the engine worker.
 import { fontsFor, imagesFor } from './objects';
 import type { Request, Response } from './protocol';
-import type { DocInfo, OpenOutcome, PageObject, RenderedPage } from './types';
+import type { DocInfo, OpenOutcome, PageObject, RenderedPage, RestoreResult } from './types';
 
 export type WorkerLike = Pick<Worker, 'postMessage' | 'addEventListener' | 'terminate'>;
 
@@ -140,10 +140,13 @@ export class EngineClient {
 
   /**
    * Takes Leaflet's earlier drawing out of these pages of the open document (those reported
-   * restorable), in memory only; later saves strip the same pages from their copy.
+   * restorable), in memory only; later saves strip the same pages from their copy. Resolves with
+   * the pages actually restored (one whose picture can't be read stays as it was, ordinary content)
+   * and their pictures, each XObject once per document (one an earlier call returned isn't returned
+   * again).
    */
-  restore(pages: number[]): Promise<void> {
-    return this.call<void>({ op: 'restore', pages });
+  restore(pages: number[]): Promise<RestoreResult> {
+    return this.call<RestoreResult>({ op: 'restore', pages });
   }
 
   /**

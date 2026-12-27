@@ -8,7 +8,7 @@ import { editor, layoutFor, typingKey } from '../edit/editor.svelte';
 import { EditModel } from '../edit/model.svelte';
 import { createEngine, EngineError, type EngineClient } from '../engine/client';
 import { imagesFor } from '../engine/objects';
-import type { DocInfo, OpenOutcome, PageObject } from '../engine/types';
+import type { DocInfo, OpenOutcome, PageObject, RestoredImage } from '../engine/types';
 import type { PreparedImage } from '../images/prepare';
 import {
   canShareFiles,
@@ -85,6 +85,8 @@ type Pending = {
   readOnly?: boolean;
   /** The pages whose saved boxes come back as boxes, and the objects to show for them (see choosePages). */
   restore: { pages: number[]; objects: PageObject[] | null };
+  /** The pictures of the restored pages, read by the engine when it took the drawing out. */
+  pictures: RestoredImage[];
 };
 
 /** Where the reader is in a document; written to the address and the stored entry. */
@@ -121,6 +123,8 @@ class Session {
   #saveError = $state<string | null>(null);
   /** The picked file couldn't be used as an image; shown as a notice until dismissed. */
   #imageUnreadable = $state(false);
+  /** A photo of a signature had no ink in it; shown as a notice until dismissed. */
+  #noInkFound = $state(false);
   /** Pictures whose write to storage failed (a reload would lose them), until a later write of the same one succeeds. */
   #failedImages = $state.raw<ReadonlySet<string>>(new Set());
   /** The document that couldn't be stored for lack of space, or null. */
@@ -179,6 +183,8 @@ class Session {
   #handedOver = new Set<number>();
   /** The pages of the open document whose earlier boxes were taken out as boxes; stored with its edits. */
   #restored: number[] = [];
+  /** The pictures the last write of the edits (or the objects loaded) named. */
+  #namedImages = new Set<string>();
 
   constructor() {
     this.#edits = this.#newEdits();
@@ -361,6 +367,7 @@ class Session {
       storeEdits: !locked,
       edits: locked ? null : edits,
       restore: { pages: [], objects: null },
+      pictures: [],
     };
     if (opened.status === 'ok') {
       // Before the lock, so a tab that shows the document read-only shows the same pages.
@@ -409,6 +416,7 @@ class Session {
       storeEdits: !meta.locked,
       edits: meta.locked ? null : edits,
       restore: { pages: [], objects: null },
+      pictures: [],
     };
     if (outcome.status === 'ok') {
       if (!(await this.#restore(pending, outcome.info)) || !(await this.#claimFor(pending, outcome.info))) return;
@@ -744,6 +752,7 @@ class Session {
     if (this.#notRemembered === state.docId) all.push(copy.noticeNotRemembered);
     all.push(...textNotices(this.#edits.objects));
     if (this.#imageUnreadable) all.push(copy.errorImageUnreadable);
+    if (this.#noInkFound) all.push(copy.noInkFound);
     const shown = all.filter((n) => !this.#dismissed.includes(n));
     // A save error comes first: it is the newest and needs action.
     return this.#saveError ? [this.#saveError, ...shown] : shown;
@@ -758,6 +767,10 @@ class Session {
     }
     if (notice === copy.errorImageUnreadable) {
       this.#imageUnreadable = false;
+      return;
+    }
+    if (notice === copy.noInkFound) {
+      this.#noInkFound = false;
       return;
     }
     if (!this.#dismissed.includes(notice)) this.#dismissed.push(notice);
@@ -807,6 +820,12 @@ class Session {
     this.#dismissed = this.#dismissed.filter((n) => n !== copy.errorImageUnreadable);
   }
 
+  /** Shows the notice for a photo of a signature with no ink in it, until it is dismissed. */
+  noInkFound(): void {
+    this.#noInkFound = true;
+    this.#dismissed = this.#dismissed.filter((n) => n !== copy.noInkFound);
+  }
+
   /** Reads the pictures the shown objects name from storage (those not in memory already). */
   #loadImages(): void {
     void images.load(imagesFor([...this.#edits.objects]));
@@ -817,15 +836,11 @@ class Session {
    * stored, into storage (a stored picture under its recorded hash is only refreshed), then reads
    * whatever the shown objects still need.
    */
-  #restoreImages(pending: Pending, info: DocInfo): void {
-    const pages = new Set(pending.restore.pages);
-    for (const entry of info.restorable) {
-      if (!pages.has(entry.page)) continue;
-      for (const image of entry.images) {
-        images.add(image);
-        if (this.#editsTarget === null) continue;
-        this.#trackImageWrite(image.hash, putImage(image.hash, image.type, new Blob([image.bytes.slice()], { type: image.type })));
-      }
+  #restoreImages(pending: Pending): void {
+    for (const image of pending.pictures) {
+      images.add(image);
+      if (this.#editsTarget === null) continue;
+      this.#trackImageWrite(image.hash, putImage(image.hash, image.type, new Blob([image.bytes.slice()], { type: image.type })));
     }
     this.#loadImages();
   }
@@ -847,6 +862,7 @@ class Session {
     this.#dismissed = [];
     this.#saveError = null;
     this.#imageUnreadable = false;
+    this.#noInkFound = false;
     this.#failedImages = new Set();
     images.reset();
     this.#notRemembered = null;
@@ -863,6 +879,7 @@ class Session {
     this.#readOnly = false;
     this.#takingOver = false;
     this.#restored = [];
+    this.#namedImages = new Set();
     this.#releaseLock();
     editor.reset();
   }
@@ -899,6 +916,22 @@ class Session {
     return this.#writeEdits();
   }
 
+  /**
+   * Stores again each picture in memory that `objects` name and the last write didn't: a picture
+   * whose object was deleted may be swept from storage by another tab (after the grace period)
+   * before Undo brings the object back, and edits must never name a picture storage lacks. The
+   * write refreshes a picture still stored. The edits' write waits for these (see #writeEdits).
+   */
+  #storeReturnedImages(objects: readonly PageObject[]): void {
+    const named = new Set(imagesFor([...objects]));
+    for (const hash of named) {
+      if (this.#namedImages.has(hash)) continue;
+      const blob = images.blob(hash);
+      if (blob) this.#trackImageWrite(hash, putImage(hash, blob.type as PreparedImage['type'], blob));
+    }
+    this.#namedImages = named;
+  }
+
   /** What a write of the open document's edits holds. */
   #editsBody(): EditsBody {
     return { objects: this.#edits.objects, dirty: this.dirty, restored: this.#restored };
@@ -910,6 +943,7 @@ class Session {
     if (!this.#editsPending || !target || target.docId !== this.#docCounter) return Promise.resolve(false);
     this.#editsPending = false;
     const body = this.#editsBody();
+    this.#storeReturnedImages(body.objects);
     // Edits name pictures by hash: they land only once the pictures they name are stored (or failed),
     // so a reload right after can't find edits whose pictures are still being written.
     const result =
@@ -990,17 +1024,30 @@ class Session {
   async #restore(pending: Pending, info: DocInfo, isCurrent: () => boolean = () => pending.docId === this.#docCounter): Promise<boolean> {
     const engine = this.#engine;
     if (!engine) return false;
-    const chosen = choosePages(info.restorable, pending.edits);
+    let chosen = choosePages(info.restorable, pending.edits);
+    let pictures: RestoredImage[] = [];
     if (chosen.pages.length > 0) {
+      let result;
       try {
-        await engine.restore(chosen.pages);
+        result = await engine.restore(chosen.pages);
       } catch {
         if (isCurrent()) this.#engineFailed();
         return false;
       }
+      pictures = result.pictures;
+      // A page whose picture couldn't be read stays ordinary content: it is no longer restorable, for
+      // this open and for every later choice (claims and takeovers choose again from `info`), so the
+      // boxes shown are those of the pages actually restored (stored edits still show what they hold).
+      const done = new Set(result.pages);
+      if (chosen.pages.some((page) => !done.has(page))) {
+        info.restorable = info.restorable.filter((r) => done.has(r.page) || !chosen.pages.includes(r.page));
+        chosen = choosePages(info.restorable, pending.edits);
+        chosen = { pages: chosen.pages.filter((page) => done.has(page)), objects: chosen.objects && chosen.objects.filter((o) => done.has(o.page)) };
+      }
     }
     if (!isCurrent()) return false;
     pending.restore = chosen;
+    pending.pictures = pictures;
     return true;
   }
 
@@ -1013,6 +1060,7 @@ class Session {
     // The boxes the pages held (restored, none stored for them), else the stored edits.
     const shown = pending.restore.objects ?? pending.edits?.objects;
     if (shown) this.#edits.load(shown);
+    this.#namedImages = new Set(imagesFor([...this.#edits.objects]));
     // Edits stored before a reload were unsaved if they were then; boxes brought back from the file are saved.
     this.#savedRevision = pending.restore.objects === null && pending.edits?.dirty ? UNSAVED : this.#edits.revision;
     // Never for a document that needed a password: its edits are its content (Goal 15).
@@ -1026,7 +1074,7 @@ class Session {
     }
     this.#editsTarget = storable && !this.#readOnly ? { id: recentId, docId } : null;
     this.#position = recentId ? { id: recentId, page: initialPage + 1, zoom: initialZoom, dirty: false } : null;
-    this.#restoreImages(pending, info);
+    this.#restoreImages(pending);
     this.#state = { kind: 'ready', name, info, docId, recentId, initialPage, initialZoom };
     // Not for a document that needed a password: its first page is content of a protected file.
     if (recentId && pending.needsThumbnail && !info.wasEncrypted) this.#storeThumbnail(recentId, docId, info);
@@ -1078,6 +1126,7 @@ class Session {
       }
       editor.reset();
       this.#edits.load(stored?.objects ?? chosen.objects ?? []);
+      this.#namedImages = new Set(imagesFor([...this.#edits.objects]));
       this.#savedRevision = stored?.dirty ? UNSAVED : this.#edits.revision;
       this.#editsFailed = false;
       this.#editsTouched = false;

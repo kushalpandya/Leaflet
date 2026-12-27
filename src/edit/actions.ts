@@ -6,8 +6,9 @@ import { clampItem, fitItemSize, normalizeRotation, resizeFromCorner, type Corne
 import { INK_COLOURS } from '../engine/ink';
 import { SIZE_MAX, SIZE_MIN } from '../engine/objects';
 import { isItem, type ItemObject, type PageObject, type Stroke, type TextObject } from '../engine/types';
-import { prepareImage, type PreparedImage } from '../images/prepare';
+import { prepareImage, prepareSignaturePhoto, type PreparedImage } from '../images/prepare';
 import { newDocId } from '../recents/address';
+import { getImage, putImage, rememberSignature, forgetSignature, type RememberedSignature } from '../recents/store';
 import { inputText, layoutText, type TextStyle } from '../text/layout';
 import { editor, layoutFor, typingKey } from './editor.svelte';
 import { newTextObject } from './model.svelte';
@@ -148,12 +149,21 @@ export async function placeImage(p: PreparedImage, opts: { signature: boolean })
   );
 }
 
+/**
+ * Whether the open document has changed since this call (another one opened, or this one closed) or
+ * this tab may no longer edit it. Work that takes a while (preparing a photo, a dialog) checks it
+ * before placing anything, and drops its result quietly when it is true.
+ */
+export function watchDocument(): () => boolean {
+  const token = session.docToken;
+  return () => session.docToken !== token || session.readOnly;
+}
+
 /** A picked file as a picture on the page; a file that can't be used shows a notice instead. */
 export async function addImageFile(file: Blob): Promise<void> {
   // Preparing takes a while: a picture is only for the document that was open when it was picked,
   // and only while this tab may still edit it.
-  const token = session.docToken;
-  const changed = () => session.docToken !== token || session.readOnly;
+  const changed = watchDocument();
   if (changed()) return;
   let prepared: PreparedImage;
   try {
@@ -172,6 +182,69 @@ export async function addImageFile(file: Blob): Promise<void> {
  */
 export function placeInk(strokes: Stroke[], aspect: number, color: string = INK_COLOURS[0]): string | null {
   return placeItem({ type: 'ink', color, strokes }, (page) => placedSize(page, aspect, 1, true));
+}
+
+/**
+ * Places a signature drawn on the pad (`strokes` in the item's unit square, see `normalizeStrokes`) and
+ * remembers it. Nothing happens when the document changed meanwhile (`stale`). Returns the new id.
+ */
+export function placeDrawnSignature(strokes: Stroke[], aspect: number, stale: () => boolean): string | null {
+  if (stale()) return null;
+  const id = placeInk(strokes, aspect);
+  if (id) void rememberSignature({ id: newDocId(), kind: 'ink', strokes, aspect });
+  return id;
+}
+
+/**
+ * A photo of a signature with the paper removed, ready to preview. Null when there is nothing to
+ * place: the document changed meanwhile (`stale`, quietly), the photo can't be read (a notice) or has
+ * no ink in it (a notice).
+ */
+export async function prepareSignatureFile(file: Blob, stale: () => boolean): Promise<PreparedImage | null> {
+  if (stale()) return null;
+  let prepared: PreparedImage | null;
+  try {
+    prepared = await prepareSignaturePhoto(file);
+  } catch {
+    if (!stale()) session.imageUnreadable();
+    return null;
+  }
+  if (stale()) return null;
+  if (!prepared) session.noInkFound();
+  return prepared;
+}
+
+/** Places a cleaned signature photo (from `prepareSignatureFile`) and remembers it. Returns the new id, or null. */
+export async function placePhotoSignature(p: PreparedImage, stale: () => boolean): Promise<string | null> {
+  if (stale()) return null;
+  const id = await placeImage(p, { signature: true });
+  // The picture is kept for the signature even where the document's own edits aren't stored (a password document).
+  if (id && (await putImage(p.hash, p.type, new Blob([p.bytes.slice()], { type: p.type })))) {
+    await rememberSignature({ id: newDocId(), kind: 'image', image: p.hash, aspect: p.width / p.height });
+  }
+  return id;
+}
+
+/** Places a copy of a remembered signature and moves it to the front of the list. */
+export async function placeRememberedSignature(sig: RememberedSignature, stale: () => boolean): Promise<string | null> {
+  if (stale()) return null;
+  let id: string | null;
+  if (sig.kind === 'ink') {
+    id = placeInk(sig.strokes, sig.aspect);
+  } else {
+    const blob = await getImage(sig.image);
+    if (stale()) return null;
+    if (!blob || (blob.type !== 'image/png' && blob.type !== 'image/jpeg')) {
+      // Its picture is gone from storage: nothing to reuse, so it leaves the list.
+      await forgetSignature(sig.id);
+      return null;
+    }
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    // Only the picture's aspect matters for its placed size, and a signature keeps its own.
+    id = await placeImage({ hash: sig.image, type: blob.type, bytes, width: sig.aspect, height: 1 }, { signature: true });
+  }
+  if (id) await rememberSignature(sig);
+  return id;
 }
 
 /** Turns the selected item a quarter turn clockwise (90) or anticlockwise (-90), staying on its page. */
