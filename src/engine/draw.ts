@@ -7,6 +7,7 @@ import { advance, drawableText, hasGlyphs, type Layout } from '../text/layout';
 import { layoutOf } from './objects';
 import { pageGeometry, writeRecord } from './record';
 import { sha256Hex } from './sha256';
+import { isTagged, tagPage } from './structure';
 import type { PageObject, TextObject } from './types';
 
 /** `one` then `two`, as MuPDF's Matrix.concat. */
@@ -294,12 +295,13 @@ export function postScriptName(ttf: Uint8Array): string | null {
  * that first restores the graphics state to the page's initial state (balancing any `q` the original
  * leaves open, and with one extra `q` for every unmatched `Q`) and then draws, itself in `q ... Q`,
  * each object as `/Leaflet <</Id (id)>> BDC ... EMC` around its text and, when underlined, its
- * underline rectangles. `fonts` holds a MuPDF Font
+ * underline rectangles (in a tagged PDF also inside `/P <</MCID n>> BDC ... EMC`, one paragraph of
+ * the reading structure per object, see structure.ts). `fonts` holds a MuPDF Font
  * per `fontKey` (see fontsFor); they are added once each, subset to the glyphs used. Each page also
  * gets a record of its objects and of the two added streams (see record.ts), so a later open can
- * take the drawing out again.
+ * take the drawing out again. `tag` false draws untagged even in a tagged PDF (see saveWithObjects).
  */
-export function drawObjects(doc: PDFDocument, objects: PageObject[], fonts: Map<string, Font>): void {
+export function drawObjects(doc: PDFDocument, objects: PageObject[], fonts: Map<string, Font>, tag = true): void {
   const byPage = new Map<number, Planned[]>();
   const used = new Map<string, { font: Font; gids: Set<number> }>();
   const count = doc.countPages();
@@ -316,6 +318,7 @@ export function drawObjects(doc: PDFDocument, objects: PageObject[], fonts: Map<
     for (const line of planned.lines) for (const g of line.glyphs) u.gids.add(g.gid);
   }
   const docFonts = embedFonts(doc, used);
+  const tagged = tag && isTagged(doc);
 
   for (const [index, items] of byPage) {
     const page = doc.loadPage(index);
@@ -326,8 +329,12 @@ export function drawObjects(doc: PDFDocument, objects: PageObject[], fonts: Map<
       const pageFonts = ownFonts(doc, pageObj);
       const names = new Map<string, string>();
       const ops: string[] = ['q', '0 Tc 0 Tw 100 Tz 0 TL 0 Tr 0 Ts'];
+      // In a tagged PDF each box is a paragraph of the reading structure, so its marked content names the element.
+      const mcids = tagged
+        ? tagPage(doc, doc.findPage(index), items.map(({ obj }) => obj.id))
+        : null;
 
-      for (const { obj, layout, key, lines } of items) {
+      for (const [n, { obj, layout, key, lines }] of items.entries()) {
         const f = docFonts.get(key)!;
         let name = names.get(key);
         if (!name) {
@@ -337,7 +344,9 @@ export function drawObjects(doc: PDFDocument, objects: PageObject[], fonts: Map<
           pageFonts.put(name, f.ref);
           names.set(key, name);
         }
-        ops.push(`/Leaflet <</Id ${pdfString(obj.id)}>> BDC`, 'BT', fill(obj.color), `/${name} ${num(obj.style.size)} Tf`);
+        ops.push(`/Leaflet <</Id ${pdfString(obj.id)}>> BDC`);
+        if (mcids) ops.push(`/P <</MCID ${mcids[n]}>> BDC`);
+        ops.push('BT', fill(obj.color), `/${name} ${num(obj.style.size)} Tf`);
         for (const line of lines) {
           // Text space at the baseline: x along the line, y up, in view space, then to user space.
           const baseline = obj.y + line.index * layout.lineHeight + layout.ascent;
@@ -358,6 +367,7 @@ export function drawObjects(doc: PDFDocument, objects: PageObject[], fonts: Map<
           : [];
         if (u && rects.length > 0) ops.push('q', `${toUser.map(num).join(' ')} cm`, fill(obj.color), ...rects, 'f', 'Q');
         ops.push('EMC');
+        if (mcids) ops.push('EMC');
       }
       ops.push('Q', '');
 
@@ -386,7 +396,7 @@ export function drawObjects(doc: PDFDocument, objects: PageObject[], fonts: Map<
         before: sha256Hex(before),
         after: sha256Hex(after),
         fonts: [...names.values()],
-        struct: false,
+        struct: tagged,
       });
     } finally {
       page.destroy();

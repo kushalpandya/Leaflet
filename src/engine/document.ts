@@ -3,6 +3,7 @@
 import { Document, Font, PDFDocument, PDFObject } from 'mupdf';
 import { drawObjects } from './draw';
 import { findRestorable, pageGeometry, removeRecords, stripPages } from './record';
+import { TaggingError } from './structure';
 import type { DocInfo, OpenOutcome, PageObject, PageSize, XfaKind } from './types';
 
 /** Full rewrite: drops earlier revisions, unused objects and any encryption. Never incremental. */
@@ -81,18 +82,30 @@ export function savePdf(doc: PDFDocument): Uint8Array {
  * as it was. Only Leaflet's own fonts are subset (drawObjects does that); the document's are untouched.
  * The `restored` pages (which the open document shows without Leaflet's earlier drawing) are stripped
  * of it first; every other record is removed, so the old drawing on pages not restored stays as
- * ordinary content and no stale record is left behind.
+ * ordinary content and no stale record is left behind. If adding the boxes to a tagged PDF's
+ * structure fails, the save is redone on a fresh copy without tagging: the boxes are drawn, record
+ * `struct: false`. (Taking a restored page's old elements out never fails a save: `stripPages`
+ * leaves elements it can't take out where they are.)
  */
 export function saveWithObjects(original: Uint8Array, objects: PageObject[], fonts: Map<string, Font>, restored: number[]): Uint8Array {
-  const copy = new PDFDocument(original);
+  const attempt = (tag: boolean) => {
+    const copy = new PDFDocument(original);
+    try {
+      if (copy.needsPassword()) throw new Error('The original document is still locked');
+      stripPages(copy, restored);
+      removeRecords(copy);
+      drawObjects(copy, objects, fonts, tag);
+      return savePdf(copy);
+    } finally {
+      copy.destroy();
+    }
+  };
   try {
-    if (copy.needsPassword()) throw new Error('The original document is still locked');
-    stripPages(copy, restored);
-    removeRecords(copy);
-    drawObjects(copy, objects, fonts);
-    return savePdf(copy);
-  } finally {
-    copy.destroy();
+    return attempt(true);
+  } catch (e) {
+    // A structure tree that can't take the boxes never stops a save: draw them untagged, on a fresh copy.
+    if (!(e instanceof TaggingError)) throw e;
+    return attempt(false);
   }
 }
 

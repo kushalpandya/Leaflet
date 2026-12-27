@@ -6,6 +6,7 @@
 import { Matrix, Rect, type PDFDocument, type PDFObject, type PDFPage } from 'mupdf';
 import { parseObject } from './objects';
 import { sha256Hex } from './sha256';
+import { TaggingError, untagPage } from './structure';
 import type { PageObject, PageSize, RestorablePage } from './types';
 
 export const RECORD_VERSION = 1;
@@ -199,7 +200,8 @@ export function findRestorable(doc: PDFDocument): RestorablePage[] {
 /**
  * Takes Leaflet's drawing back out of each of `pages` that is restorable (others are skipped): the
  * first and last /Contents streams go, the record's fonts leave the page's /Font dictionary and the
- * record is removed. Dictionaries and arrays are replaced with copies, never changed in place, since
+ * record is removed; when the record says it tagged them, so do the page's structure elements (best effort: a failure there leaves them).
+ * Dictionaries and arrays are replaced with copies, never changed in place, since
  * a page another app duplicated shares them with its twin.
  */
 export function stripPages(doc: PDFDocument, pages: number[]): void {
@@ -207,6 +209,14 @@ export function stripPages(doc: PDFDocument, pages: number[]): void {
     const found = readRecord(doc, index);
     if (!found) continue;
     const page = doc.findPage(index);
+    if (found.record.struct) {
+      try {
+        untagPage(doc, page);
+      } catch (e) {
+        // Elements that can't be taken out stay, pointing at marked content that is gone: harmless, and no reason to fail.
+        if (!(e instanceof TaggingError)) throw e;
+      }
+    }
 
     const old = direct(page.get('Contents'));
     const contents = doc.newArray();

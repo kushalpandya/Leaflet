@@ -2,7 +2,7 @@
 // Generates every fixture PDF into tests/fixtures/out/ with MuPDF, so no binary test files live in git.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { Font, PDFDocument } from 'mupdf';
+import { Font, PDFDocument, type PDFObject } from 'mupdf';
 import { FONT_MENU, fontFileUrl } from '../../src/text/fonts';
 
 const OUT = fileURLToPath(new URL('./out/', import.meta.url));
@@ -147,6 +147,31 @@ function embeddedFonts(): PDFDocument {
   return doc;
 }
 
+/** Two A4 pages of a tagged PDF: a /Document element holding one /P per page, each page's content marked MCID 0. */
+function tagged(): PDFDocument {
+  const doc = new PDFDocument();
+  const font = new Font('Helvetica');
+  const resources = doc.addObject({ Font: { F1: doc.addSimpleFont(font) } });
+  font.destroy();
+  const pages: PDFObject[] = [];
+  for (const n of [1, 2]) {
+    doc.insertPage(-1, doc.addPage(A4, 0, resources, `/P <</MCID 0>> BDC ${textContent(`Tagged page ${n}`)} EMC`));
+    pages.push(doc.findPage(n - 1));
+  }
+  const treeRoot = doc.addObject({ Type: 'StructTreeRoot' });
+  const document = doc.addObject({ Type: 'StructElem', S: 'Document', P: treeRoot });
+  const paragraphs = pages.map((page) => doc.addObject({ Type: 'StructElem', S: 'P', P: document, Pg: page, K: 0 }));
+  document.put('K', paragraphs);
+  treeRoot.put('K', document);
+  treeRoot.put('ParentTree', { Nums: [0, [paragraphs[0]], 1, [paragraphs[1]]] });
+  treeRoot.put('ParentTreeNextKey', 2);
+  pages.forEach((page, i) => page.put('StructParents', i));
+  const root = doc.getTrailer().get('Root');
+  root.put('MarkInfo', { Marked: true });
+  root.put('StructTreeRoot', treeRoot);
+  return doc;
+}
+
 export function makeFixtures(): void {
   mkdirSync(OUT, { recursive: true });
   const plainBytes = save(plain(), 'compress');
@@ -166,6 +191,7 @@ export function makeFixtures(): void {
   write('inherited-resources.pdf', save(inheritedResources(), 'compress'));
   write('leaflet-name.pdf', save(leafletName(), 'compress'));
   write('embedded-fonts.pdf', save(embeddedFonts(), 'compress'));
+  write('tagged.pdf', save(tagged(), 'compress'));
   write('user-password.pdf', save(plain(), 'encrypt=aes-256,user-password=open1,owner-password=own1'));
   write('owner-restricted.pdf', save(plain(), 'encrypt=aes-128,owner-password=own2,permissions=-3904'));
   write('signed.pdf', save(signed(), 'compress'));
