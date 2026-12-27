@@ -3,10 +3,36 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { test, expect } from '@playwright/test';
+import { PDFDocument } from 'mupdf';
 import { currentAddress, openFixture, scrollToPage } from './helpers';
 
 type Page = import('@playwright/test').Page;
 type BrowserContext = import('@playwright/test').BrowserContext;
+
+/**
+ * Saves the open document and expects `text` to be on its pages exactly once: a box that is live
+ * and also still drawn into the page content would extract twice.
+ */
+async function expectTextOnceInSave(page: Page, text: string): Promise<void> {
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save', exact: true }).click()]);
+  const doc = new PDFDocument(new Uint8Array(readFileSync(await download.path())));
+  let extracted = '';
+  try {
+    for (let i = 0; i < doc.countPages(); i++) {
+      const loaded = doc.loadPage(i);
+      const stext = loaded.toStructuredText('preserve-whitespace');
+      try {
+        stext.walk({ onChar: (c) => (extracted += c) });
+      } finally {
+        stext.destroy();
+        loaded.destroy();
+      }
+    }
+  } finally {
+    doc.destroy();
+  }
+  expect(extracted.split(text).length - 1).toBe(1);
+}
 
 const landingHeading = (page: Page) => page.getByRole('heading', { level: 1 });
 const toolbarName = (page: Page, name: string) => page.getByRole('toolbar', { name: 'Document toolbar' }).getByText(name);
@@ -1236,7 +1262,9 @@ test.describe('edits', () => {
       await page.reload();
       await expect(toolbarName(page, 'plain.pdf')).toBeVisible();
       await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
-      expect(await objects(page)).toEqual([]);
+      // No edits to draw again, and the boxes in the saved file come back from its record: once.
+      expect((await objects(page)).map((o) => o.text)).toEqual(['Drawn in']);
+      await expectTextOnceInSave(page, 'Drawn in');
     });
 
     test('opening a saved file whose edits are gone starts a new entry', async ({ page }) => {
@@ -1266,7 +1294,9 @@ test.describe('edits', () => {
       await page.locator('input[type="file"]').setInputFiles({ name: 'plain.pdf', mimeType: 'application/pdf', buffer: readFileSync(await download.path()) });
       await expect(toolbarName(page, 'plain.pdf')).toBeVisible();
       await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
-      expect(await objects(page)).toEqual([]);
+      // The saved file's own record brings its box back, once.
+      expect((await objects(page)).map((o) => o.text)).toEqual(['Drawn once']);
+      await expectTextOnceInSave(page, 'Drawn once');
       await expect.poll(async () => (await storedRecents(page)).length).toBe(2);
       expect((await currentAddress(page))?.id).not.toBe(first);
     });
@@ -1303,7 +1333,6 @@ test.describe('edits', () => {
 
     test('leaving while a save finishes still shows each box once', async ({ page }) => {
       await openStored(page, 'plain.pdf');
-      const original = (await storedRow(page)).sha256;
       await addText(page, { text: 'Once only' });
       await page.waitForTimeout(600);
       // Hashing the saved file takes a moment, so leaving lands between writing the file and storing it.
@@ -1322,11 +1351,12 @@ test.describe('edits', () => {
       await expect(toolbarName(page, 'plain.pdf')).toBeVisible();
       await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
       await page.waitForTimeout(300);
-      const row = await storedRow(page);
       const boxes = (await objects(page)).length;
-      // Either the original with the box as an edit, or the saved file with it drawn in: never both.
-      const drawnIn = row.sha256 === original ? 0 : 1;
-      expect(drawnIn + boxes).toBe(1);
+      // Either the original with the box as an edit, or the saved file with it drawn in (and then
+      // taken back out as a box by its record): one live box either way, and a save of what is
+      // shown draws it once, so the page doesn't also carry it.
+      expect(boxes).toBe(1);
+      await expectTextOnceInSave(page, 'Once only');
     });
   });
 

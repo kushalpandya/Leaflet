@@ -3,28 +3,11 @@ import { test, expect, type Locator, type Page, type TestInfo } from '@playwrigh
 import { PDFDocument } from 'mupdf';
 import type { TextObject } from '../../src/engine/types';
 import { layoutText } from '../../src/text/layout';
-import { openFixture } from './helpers';
+import { captureSaves, openFixture, savedBytes } from './helpers';
 
 // Reading the model (positions in points) goes through the test-only hook; every action is the UI.
 test.beforeEach(async ({ page }) => {
-  await page.addInitScript(() => {
-    (window as unknown as { __leafletTestHooks: boolean }).__leafletTestHooks = true;
-    // Saves become capturable on every engine: the downloaded Blob is kept instead of clicked,
-    // and the share sheet is not offered.
-    const saved: Blob[] = [];
-    (window as unknown as { __saved: Blob[] }).__saved = saved;
-    const createObjectURL = URL.createObjectURL.bind(URL);
-    URL.createObjectURL = (blob: Blob | MediaSource) => {
-      if (blob instanceof Blob && blob.type === 'application/pdf') saved.push(blob);
-      return createObjectURL(blob);
-    };
-    const click = HTMLAnchorElement.prototype.click;
-    HTMLAnchorElement.prototype.click = function (this: HTMLAnchorElement) {
-      if (this.download) return;
-      click.call(this);
-    };
-    Object.defineProperty(navigator, 'canShare', { value: undefined, configurable: true });
-  });
+  await captureSaves(page);
 });
 
 const objects = (page: Page) =>
@@ -83,18 +66,6 @@ async function addBox(page: Page, at: { x: number; y: number }, text: string, in
   await expect(editor(page)).toBeFocused();
   await page.keyboard.type(text);
   await expect(editor(page)).toHaveText(text);
-}
-
-/** Saves and returns the saved file's bytes. */
-async function save(page: Page): Promise<Uint8Array> {
-  const count = await page.evaluate(() => (window as unknown as { __saved: Blob[] }).__saved.length);
-  await page.getByRole('button', { name: 'Save' }).click();
-  await expect.poll(() => page.evaluate(() => (window as unknown as { __saved: Blob[] }).__saved.length)).toBe(count + 1);
-  const bytes = await page.evaluate(async () => {
-    const saved = (window as unknown as { __saved: Blob[] }).__saved;
-    return [...new Uint8Array(await saved[saved.length - 1].arrayBuffer())];
-  });
-  return new Uint8Array(bytes);
 }
 
 type Char = { c: string; x: number; y: number };
@@ -285,7 +256,7 @@ test('undo then save drops the box', async ({ page }, info) => {
   await addBox(page, { x: 100, y: 100 }, 'Hello', info);
   await page.getByRole('button', { name: 'Undo' }).click();
   await expect(boxes(page)).toHaveCount(0);
-  const bytes = await save(page);
+  const bytes = await savedBytes(page);
   expect(savedChars(bytes).map((c) => c.c).join('')).not.toContain('Hello');
 });
 
@@ -296,7 +267,7 @@ test('opening the saved file resumes the entry with editable boxes', async ({ pa
   await page.waitForTimeout(500);
   await addBox(page, { x: 100, y: 100 }, 'Resume', info);
   await page.keyboard.press('Escape');
-  const saved = await save(page);
+  const saved = await savedBytes(page);
   await page.getByRole('button', { name: 'Back to start' }).click();
   await page.locator('input[type="file"]').setInputFiles({ name: 'plain.pdf', mimeType: 'application/pdf', buffer: Buffer.from(saved) });
   await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
@@ -312,7 +283,7 @@ test('opening the saved file resumes the entry with editable boxes', async ({ pa
   await expect(editor(page)).toHaveText('Resume me');
   await page.keyboard.press('Escape');
   // Saving again draws it once, as it is now.
-  const text = savedChars(await save(page)).map((c) => c.c).join('');
+  const text = savedChars(await savedBytes(page)).map((c) => c.c).join('');
   expect(text).toContain('Resume me');
   expect(text.split('Resume').length - 1).toBe(1);
   // One remembered document.
@@ -326,7 +297,7 @@ test('saved PDF has the text where it was placed', async ({ page }, info) => {
   const [obj] = await objects(page);
   const px = 1 / (await scaleOf(page, 0));
   expect(obj).toMatchObject({ x: near(100, px), y: near(100, px) });
-  const bytes = await save(page);
+  const bytes = await savedBytes(page);
   const [first] = charsOf(bytes, 'Invoice 42');
   const { ascent } = layoutText(obj.text, obj.style, obj.width);
   expect(first).toMatchObject({ c: 'I', x: near(obj.x), y: near(obj.y + ascent) });
@@ -338,7 +309,7 @@ test('placing on a rotated page', async ({ page }, info) => {
   const [obj] = await objects(page);
   const px = 1 / (await scaleOf(page, 0));
   expect(obj).toMatchObject({ x: near(100, px), y: near(100, px) });
-  const bytes = await save(page);
+  const bytes = await savedBytes(page);
   const chars = charsOf(bytes, 'Turned');
   const { ascent } = layoutText(obj.text, obj.style, obj.width);
   expect(chars[0]).toMatchObject({ x: near(obj.x), y: near(obj.y + ascent) });
@@ -371,7 +342,7 @@ test('emoji shows the unsupported notice and saves', async ({ page }, info) => {
   await expect(page.getByText("Leaflet can't add text in this script yet.")).toBeVisible();
   // On screen the missing character takes the missing glyph's width, as in the PDF.
   await expect(boxes(page).locator('.missing')).toHaveCount(1);
-  const bytes = await save(page);
+  const bytes = await savedBytes(page);
   expect(savedChars(bytes).map((c) => c.c).join('')).toContain('Hi');
 });
 
@@ -723,7 +694,7 @@ test('screen and saved layout agree', async ({ page }, info) => {
   });
 
   // Saved: each line starts where the layout put it.
-  const bytes = await save(page);
+  const bytes = await savedBytes(page);
   for (const [i, line] of layout.lines.entries()) {
     const [first] = charsOf(bytes, line.text.trimEnd());
     expect(first, line.text).toMatchObject({ x: near(obj.x + line.x), y: near(obj.y + i * layout.lineHeight + layout.ascent) });
@@ -750,7 +721,7 @@ test('a box near the right edge wraps and stays on its page', async ({ page }, i
     }),
   );
   for (const l of lines) expect(l.right).toBeLessThanOrEqual(pageRect.x + pageRect.width + 1);
-  const bytes = await save(page);
+  const bytes = await savedBytes(page);
   const saved = savedChars(bytes).map((c) => c.c).join('');
   expect(saved.replace(/\s+/g, '')).toContain(sentence.replace(/\s+/g, ''));
 });
@@ -857,7 +828,7 @@ test('underline toggles from the keyboard while typing and saves', async ({ page
   expect(Math.abs(shown.y - (layout.ascent + layout.underline!.offset))).toBeLessThan(0.5);
   expect(Math.abs(shown.w - layout.lines[0].inkWidth)).toBeLessThan(0.5);
   // Saved: a filled rectangle in the box's marked content.
-  const content = pageContent(await save(page));
+  const content = pageContent(await savedBytes(page));
   const drawn = content.slice(content.indexOf('/Leaflet <<'));
   expect(drawn).toMatch(/ re\s+f/);
   // Toggled off again from the keyboard: one more step to undo.

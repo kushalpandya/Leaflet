@@ -3,6 +3,7 @@
 // open document also has an address (`#doc=<id>&page=<n>`) and, where the browser allows, a
 // stored copy, so reload and Back/Forward bring it back.
 import copy from './copy';
+import { choosePages, samePages } from './restore';
 import { editor, layoutFor, typingKey } from '../edit/editor.svelte';
 import { EditModel } from '../edit/model.svelte';
 import { createEngine, type EngineClient } from '../engine/client';
@@ -36,6 +37,7 @@ import {
   storageStale,
   updateRecent,
   type RecentMetaV2,
+  type EditsBody,
   type StoredEdits,
 } from '../recents/store';
 import { makeThumbnail } from '../recents/thumbnail';
@@ -77,6 +79,8 @@ type Pending = {
   edits: StoredEdits | null;
   /** Another tab is editing the document: show it read-only. */
   readOnly?: boolean;
+  /** The pages whose saved boxes come back as boxes, and the objects to show for them (see choosePages). */
+  restore: { pages: number[]; objects: PageObject[] | null };
 };
 
 /** Where the reader is in a document; written to the address and the stored entry. */
@@ -162,6 +166,8 @@ class Session {
   #saveRun: { docId: number; done: Promise<void> } | null = null;
   /** Opens (docIds) that became read-only: another tab owns their entry, so a save here leaves it be. */
   #handedOver = new Set<number>();
+  /** The pages of the open document whose earlier boxes were taken out as boxes; stored with its edits. */
+  #restored: number[] = [];
 
   constructor() {
     this.#edits = this.#newEdits();
@@ -337,9 +343,11 @@ class Session {
       needsThumbnail: !locked && !existing?.hasThumbnail,
       storeEdits: !locked,
       edits: locked ? null : edits,
+      restore: { pages: [], objects: null },
     };
     if (opened.status === 'ok') {
-      if (!(await this.#claimFor(pending))) return;
+      // Before the lock, so a tab that shows the document read-only shows the same pages.
+      if (!(await this.#restore(pending, opened.info)) || !(await this.#claimFor(pending, opened.info))) return;
       this.#ready(pending, opened.info);
     } else await this.#askPassword(pending);
   }
@@ -383,9 +391,10 @@ class Session {
       needsThumbnail: !meta.locked && !meta.hasThumbnail,
       storeEdits: !meta.locked,
       edits: meta.locked ? null : edits,
+      restore: { pages: [], objects: null },
     };
     if (outcome.status === 'ok') {
-      if (!(await this.#claimFor(pending))) return;
+      if (!(await this.#restore(pending, outcome.info)) || !(await this.#claimFor(pending, outcome.info))) return;
       this.#ready(pending, outcome.info);
     } else await this.#askPassword(pending);
   }
@@ -438,7 +447,7 @@ class Session {
       this.#state = { kind: 'password', name: pending.name, wrong: true, recentId: pending.recentId };
     } else {
       if (pending.recentId) this.#passwords.set(pending.recentId, password);
-      this.#unlocked(pending, info);
+      await this.#unlocked(pending, info, isCurrent);
     }
   }
 
@@ -660,7 +669,7 @@ class Session {
     const target = this.#editsTarget;
     if (hiding && this.#editsTouched && target && target.docId === this.#docCounter) {
       const at = editsStamp();
-      stashEdits(target.id, this.#edits.objects, this.dirty, at);
+      stashEdits(target.id, this.#editsBody(), at);
       this.#editsPending = true;
       this.#writeEdits(at);
     } else {
@@ -678,7 +687,7 @@ class Session {
     const target = this.#editsTarget;
     let safe = !this.dirty;
     if (target && target.docId === this.#docCounter) {
-      safe = stashEdits(target.id, this.#edits.objects, this.dirty, editsStamp()) || safe;
+      safe = stashEdits(target.id, this.#editsBody(), editsStamp()) || safe;
     }
     this.#unloadPass = safe;
     location.reload();
@@ -754,6 +763,7 @@ class Session {
     this.#savedRevision = this.#edits.revision;
     this.#readOnly = false;
     this.#takingOver = false;
+    this.#restored = [];
     this.#releaseLock();
     editor.reset();
   }
@@ -790,12 +800,17 @@ class Session {
     return this.#writeEdits();
   }
 
+  /** What a write of the open document's edits holds. */
+  #editsBody(): EditsBody {
+    return { objects: this.#edits.objects, dirty: this.dirty, restored: this.#restored };
+  }
+
   /** Writes the edits if a write is pending. Resolves whether it landed (false when nothing was written). */
   #writeEdits(at?: number): Promise<boolean> {
     const target = this.#editsTarget;
     if (!this.#editsPending || !target || target.docId !== this.#docCounter) return Promise.resolve(false);
     this.#editsPending = false;
-    const result = putEdits(target.id, this.#edits.objects, this.dirty, at);
+    const result = putEdits(target.id, this.#editsBody(), at);
     const write = result.then((ok) => {
       if (this.#editsTarget === target) this.#editsFailed = !ok;
     });
@@ -837,7 +852,7 @@ class Session {
       }
       if (pending.docId !== this.#docCounter) return;
       if (info) {
-        this.#unlocked(pending, info);
+        await this.#unlocked(pending, info, () => pending.docId === this.#docCounter);
         return;
       }
     }
@@ -845,15 +860,43 @@ class Session {
     this.#state = { kind: 'password', name: pending.name, wrong: false, recentId: pending.recentId };
   }
 
-  #unlocked(pending: Pending, info: DocInfo): void {
+  /**
+   * Shows an unlocked document. `isCurrent` says whether this open is still the one wanted, checked
+   * again after every wait: the password dialog's Cancel can land while the engine is restoring.
+   */
+  async #unlocked(pending: Pending, info: DocInfo, isCurrent: () => boolean): Promise<void> {
     if (info.xfa === 'dynamic') {
       // Only visible once decrypted: the same Adobe-only format openFile turns away.
       this.#pending = null;
       this.#state = { kind: 'error', message: copy.errorXfa };
       this.#engine?.close().catch(() => {});
     } else {
+      if (!(await this.#restore(pending, info, isCurrent))) return;
       this.#ready(pending, info);
     }
+  }
+
+  /**
+   * Chooses the pages to bring their saved boxes back on (see choosePages) and has the engine take
+   * them out of the page content, so the boxes show once. False when the engine failed or the open
+   * became stale (`isCurrent` false, by default when another document opened): then nothing is shown
+   * and no error either.
+   */
+  async #restore(pending: Pending, info: DocInfo, isCurrent: () => boolean = () => pending.docId === this.#docCounter): Promise<boolean> {
+    const engine = this.#engine;
+    if (!engine) return false;
+    const chosen = choosePages(info.restorable, pending.edits);
+    if (chosen.pages.length > 0) {
+      try {
+        await engine.restore(chosen.pages);
+      } catch {
+        if (isCurrent()) this.#engineFailed();
+        return false;
+      }
+    }
+    if (!isCurrent()) return false;
+    pending.restore = chosen;
+    return true;
   }
 
   #ready(pending: Pending, info: DocInfo): void {
@@ -861,9 +904,12 @@ class Session {
     const initialPage = Math.max(0, Math.min(pending.initialPage, info.pages.length - 1));
     this.#pending = null;
     this.#fileHandle = handle;
-    if (pending.edits) this.#edits.load(pending.edits.objects);
-    // Edits stored before a reload were unsaved if they were then.
-    this.#savedRevision = pending.edits?.dirty ? UNSAVED : this.#edits.revision;
+    this.#restored = pending.restore.pages;
+    // The boxes the pages held (restored, none stored for them), else the stored edits.
+    const shown = pending.restore.objects ?? pending.edits?.objects;
+    if (shown) this.#edits.load(shown);
+    // Edits stored before a reload were unsaved if they were then; boxes brought back from the file are saved.
+    this.#savedRevision = pending.restore.objects === null && pending.edits?.dirty ? UNSAVED : this.#edits.revision;
     // Never for a document that needed a password: its edits are its content (Goal 15).
     const storable = recentId !== null && pending.storeEdits && !info.wasEncrypted && this.#notRemembered !== docId;
     // A read-only tab stores nothing: the tab editing the document does.
@@ -917,8 +963,15 @@ class Session {
       // What the other tab stored as it let go (it may have stashed them).
       const stored = await getEdits(id);
       if (!isCurrent()) return;
+      // Stored edits name the pages they were made on. If those aren't the pages this tab took the
+      // boxes out of, the pages can't be put right in memory: reopen the address, which restores them.
+      const chosen = choosePages(state.info.restorable, stored);
+      if (!samePages(chosen.pages, this.#restored)) {
+        location.reload();
+        return;
+      }
       editor.reset();
-      this.#edits.load(stored?.objects ?? []);
+      this.#edits.load(stored?.objects ?? chosen.objects ?? []);
       this.#savedRevision = stored?.dirty ? UNSAVED : this.#edits.revision;
       this.#editsFailed = false;
       this.#editsTouched = false;
@@ -936,7 +989,7 @@ class Session {
    * holds the lock past CLAIM_WAIT_MS, `pending` becomes read-only; when it lets go sooner, the
    * edits it stored are read again.
    */
-  async #claimFor(pending: Pending): Promise<boolean> {
+  async #claimFor(pending: Pending, info: DocInfo): Promise<boolean> {
     const { recentId: id, docId } = pending;
     if (!id || !pending.storeEdits) return true;
     if (await this.#claim(id, docId, 'now')) return docId === this.#docCounter;
@@ -945,7 +998,14 @@ class Session {
       // Let go by a tab that just stored its edits (a reload, or another tab leaving the document).
       const edits = await getEdits(id);
       if (docId !== this.#docCounter) return false;
+      // Stored for other pages than the ones taken out here: reopen, which restores the right ones.
+      const chosen = choosePages(info.restorable, edits);
+      if (!samePages(chosen.pages, pending.restore.pages)) {
+        location.reload();
+        return false;
+      }
       pending.edits = edits;
+      pending.restore = chosen;
       return true;
     }
     if (docId !== this.#docCounter) return false;

@@ -14,7 +14,7 @@ Leaflet never uploads your files. Everything happens on your own computer, phone
 
 You can also drag a PDF onto the page, or press Cmd+O (Ctrl+O on Windows and Linux) to choose one.
 
-To add text, select **Text**, then click or tap where it should go and start typing. Use the row of controls under the toolbar (above the bottom toolbar on a phone) to change the font, size, style, alignment and colour. Drag a box to move it, double-click it to change its text, and use **Undo** and **Redo** (Cmd+Z and Shift+Cmd+Z, or Ctrl+Z and Ctrl+Y) to step back and forward. Your text is added to the pages when you save, and stays editable in Leaflet afterwards.
+To add text, select **Text**, then click or tap where it should go and start typing. Use the row of controls under the toolbar (above the bottom toolbar on a phone) to change the font, size, style, alignment and colour. Drag a box to move it, double-click it to change its text, and use **Undo** and **Redo** (Cmd+Z and Shift+Cmd+Z, or Ctrl+Z and Ctrl+Y) to step back and forward. Your text is added to the pages when you save, and stays editable in Leaflet afterwards: PDFs saved by Leaflet open with their text boxes still editable, in any browser.
 
 Changes you haven't saved yet are kept in this browser, so they're still there after a reload or when you come back later. PDFs with a password are the exception: their changes are kept only until you close the tab, and Leaflet warns you before you leave. Once you save an unlocked copy, changes to it are kept like any other. If you open the same document in a second tab, it opens read-only there; select **Edit here instead** to move editing to that tab.
 

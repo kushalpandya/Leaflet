@@ -46,7 +46,17 @@ export type RecentListing = RecentMetaV2 & { unsaved: boolean };
  * that needs no read first. `dirty` is true when they differ from what was last saved. `at` orders
  * writes, so the newer of the stored copy and the stash (see stashEdits) wins.
  */
-export type StoredEdits = { v: 2; objects: PageObject[]; dirty: boolean; at: number };
+export type StoredEdits = {
+  v: 2;
+  objects: PageObject[];
+  dirty: boolean;
+  at: number;
+  /** The pages whose saved boxes were brought back as boxes when these edits began. Absent: none. */
+  restored?: number[];
+};
+
+/** What a write of edits carries, besides the write order stamp. */
+export type EditsBody = { objects: PageObject[]; dirty: boolean; restored: number[] };
 
 /** An entry of any version as the current version. Older rows are upgraded when they are next written. */
 export function toCurrent(meta: RecentMeta): RecentMetaV2 {
@@ -385,7 +395,8 @@ async function unsavedFlags(): Promise<Map<string, boolean>> {
       cursor.onsuccess = () => {
         const at = cursor.result;
         if (!at) return;
-        if (isEdits(at.value)) latest.set(String(at.key), { dirty: at.value.dirty, at: at.value.at });
+        const edits = asEdits(at.value);
+        if (edits) latest.set(String(at.key), { dirty: edits.dirty, at: edits.at });
         at.continue();
       };
     });
@@ -438,7 +449,7 @@ export async function getEdits(id: string): Promise<StoredEdits | null> {
   let stored: StoredEdits | null = null;
   try {
     const row = await transact<StoredEdits | undefined>(EDITS, 'readonly', (tx) => tx.objectStore(EDITS).get(id));
-    if (isEdits(row)) stored = row;
+    stored = asEdits(row);
   } catch {
     // Perhaps the stash has them.
   }
@@ -447,7 +458,7 @@ export async function getEdits(id: string): Promise<StoredEdits | null> {
   lastStamp = Math.max(lastStamp, stored?.at ?? 0, stash?.at ?? 0);
   if (stash && (!stored || stash.at > stored.at)) {
     // Moved into IndexedDB; putEdits removes the stash only once that has landed.
-    void putEdits(id, stash.objects, stash.dirty, stash.at);
+    void putEdits(id, { objects: stash.objects, dirty: stash.dirty, restored: stash.restored ?? [] }, stash.at);
     return stash;
   }
   return stored;
@@ -467,15 +478,16 @@ export function editsStamp(): number {
  * removed. Edits written for a document that is removed meanwhile are swept away on a later start.
  * False when the browser refused.
  */
-export async function putEdits(id: string, objects: PageObject[], dirty: boolean, at = editsStamp()): Promise<boolean> {
+export async function putEdits(id: string, body: EditsBody, at = editsStamp()): Promise<boolean> {
   try {
-    const stored: StoredEdits = { v: 2, objects, dirty, at };
+    const stored: StoredEdits = { v: 2, ...body, at };
     await transact(EDITS, 'readwrite', (tx) => {
       const store = tx.objectStore(EDITS);
       const existing = store.get(id);
       existing.onsuccess = () => {
         const row: unknown = existing.result;
-        if (!(isEdits(row) && row.at > at)) store.put(stored, id);
+        const newer = asEdits(row);
+        if (!(newer && newer.at > at)) store.put(stored, id);
         tx.commit?.();
       };
     });
@@ -507,9 +519,9 @@ const STASH_PREFIX = 'leaflet.edits.';
  * The key and JSON format (StoredEdits) are a contract: newer versions must keep reading them, since
  * a tab reloading onto a newer Leaflet hands its edits over this way. True when stashed.
  */
-export function stashEdits(id: string, objects: PageObject[], dirty: boolean, at: number): boolean {
+export function stashEdits(id: string, body: EditsBody, at: number): boolean {
   try {
-    const stash: StoredEdits = { v: 2, objects, dirty, at };
+    const stash: StoredEdits = { v: 2, ...body, at };
     localStorage.setItem(STASH_PREFIX + id, JSON.stringify(stash));
     return true;
   } catch {
@@ -522,7 +534,7 @@ function readStash(id: string): StoredEdits | null {
   try {
     const text = localStorage.getItem(STASH_PREFIX + id);
     const stash: unknown = text === null ? null : JSON.parse(text);
-    return isEdits(stash) ? stash : null;
+    return asEdits(stash);
   } catch {
     return null;
   }
@@ -547,13 +559,15 @@ function stashedIds(): string[] {
   }
 }
 
-function isEdits(value: unknown): value is StoredEdits {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    Array.isArray((value as StoredEdits).objects) &&
-    typeof (value as StoredEdits).at === 'number'
-  );
+/** The stored edits `value` holds, or null if it isn't one. A `restored` that isn't a list of page numbers counts as absent. */
+function asEdits(value: unknown): StoredEdits | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const edits = value as StoredEdits;
+  if (!Array.isArray(edits.objects) || typeof edits.at !== 'number') return null;
+  const ok = Array.isArray(edits.restored) && edits.restored.every((p) => Number.isInteger(p) && p >= 0);
+  if (edits.restored === undefined || ok) return edits;
+  const { restored: _, ...rest } = edits;
+  return rest;
 }
 
 /** Whether a document is remembered. False when storage fails too. */
@@ -783,7 +797,7 @@ async function sweepOrphansNow(): Promise<void> {
   const writtenAt: Record<string, (value: unknown) => number | null> = {
     [FILES]: (value) => unwrapBytes(value as AnyStoredBytes).at,
     [THUMBNAILS]: () => null,
-    [EDITS]: (value) => (isEdits(value) ? value.at : null),
+    [EDITS]: (value) => asEdits(value)?.at ?? null,
   };
   for (const store of [FILES, THUMBNAILS, EDITS]) {
     try {

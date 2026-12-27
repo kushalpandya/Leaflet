@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import type { Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 
 const OUT = fileURLToPath(new URL('../fixtures/out/', import.meta.url));
 
@@ -51,6 +51,48 @@ export async function leaveDrag(page: Page): Promise<void> {
     data.items.add(new File([], 'leaving.pdf', { type: 'application/pdf' }));
     document.querySelector('.app')?.dispatchEvent(new DragEvent('dragleave', { bubbles: true, dataTransfer: data }));
   });
+}
+
+/**
+ * Makes saves capturable on every engine (call before the page loads): the downloaded Blob is kept
+ * instead of clicked and the share sheet isn't offered. Also turns on the test hooks that read the
+ * edit model (`window.__leafletTest`).
+ */
+export async function captureSaves(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    (window as unknown as { __leafletTestHooks: boolean }).__leafletTestHooks = true;
+    const saved: Blob[] = [];
+    (window as unknown as { __saved: Blob[] }).__saved = saved;
+    const createObjectURL = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = (blob: Blob | MediaSource) => {
+      if (blob instanceof Blob && blob.type === 'application/pdf') saved.push(blob);
+      return createObjectURL(blob);
+    };
+    const click = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function (this: HTMLAnchorElement) {
+      if (this.download) return;
+      click.call(this);
+    };
+    Object.defineProperty(navigator, 'canShare', { value: undefined, configurable: true });
+  });
+}
+
+/** Presses Save and returns the saved file's bytes (needs captureSaves). */
+export async function savedBytes(page: Page): Promise<Uint8Array> {
+  const count = await page.evaluate(() => (window as unknown as { __saved: Blob[] }).__saved.length);
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __saved: Blob[] }).__saved.length)).toBe(count + 1);
+  const bytes = await page.evaluate(async () => {
+    const saved = (window as unknown as { __saved: Blob[] }).__saved;
+    return [...new Uint8Array(await saved[saved.length - 1].arrayBuffer())];
+  });
+  return new Uint8Array(bytes);
+}
+
+/** Loads the app if needed, then opens `bytes` as a file called `name` through the app's file input. */
+export async function openBytes(page: Page, name: string, bytes: Uint8Array): Promise<void> {
+  if (page.url() === 'about:blank') await page.goto('/');
+  await page.locator('input[type="file"]').setInputFiles({ name, mimeType: 'application/pdf', buffer: Buffer.from(bytes) });
 }
 
 /** The document address in the current URL's fragment, or null on the landing page. */
