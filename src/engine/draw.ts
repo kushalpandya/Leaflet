@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Draws page objects (added text) into a document's pages as ordinary page content. Runs in the
-// worker on a fresh copy for every save.
-import { PDFDocument, type Font, type Matrix, type PDFObject } from 'mupdf';
+// Draws page objects (added text, pictures and ink) into a document's pages as ordinary page
+// content. Runs in the worker on a fresh copy for every save.
+import { Image, PDFDocument, type Font, type Matrix, type PDFObject } from 'mupdf';
 import { fontKey } from '../text/fonts';
 import { advance, drawableText, hasGlyphs, type Layout } from '../text/layout';
+import { itemMatrix } from './geometry';
+import { inkOutlines } from './ink';
 import { layoutOf } from './objects';
 import { pageGeometry, writeRecord } from './record';
 import { sha256Hex } from './sha256';
-import { isTagged, tagPage } from './structure';
-import type { PageObject, TextObject } from './types';
+import { isTagged, tagPage, type TagItem } from './structure';
+import type { ImageObject, InkObject, PageObject, TextObject } from './types';
 
 /** `one` then `two`, as MuPDF's Matrix.concat. */
 function concat(one: Matrix, two: Matrix): Matrix {
@@ -157,20 +159,24 @@ function embedFonts(doc: PDFDocument, used: Map<string, { font: Font; gids: Set<
   }
 }
 
-/**
- * The page's own resources with a font dictionary of its own, so adding fonts never changes
- * resources shared with (or inherited by) other pages.
- */
-function ownFonts(doc: PDFDocument, page: PDFObject): PDFObject {
+/** The page's own resources dictionary: a shallow copy of the inherited one, so adding to it never changes resources shared with (or inherited by) other pages. */
+function ownResources(doc: PDFDocument, page: PDFObject): PDFObject {
   const inherited = page.getInheritable('Resources').resolve();
   const resources = doc.newDictionary();
   if (inherited.isDictionary()) inherited.forEach((v, k) => resources.put(k, v));
-  const fonts = doc.newDictionary();
-  const old = resources.get('Font').resolve();
-  if (old.isDictionary()) old.forEach((v, k) => fonts.put(k, v));
-  resources.put('Font', fonts);
   page.put('Resources', resources);
-  return fonts;
+  return resources;
+}
+
+/** `resources`' own copy of its sub-dictionary `key` (/Font or /XObject), for the same reason. */
+function ownDictionary(doc: PDFDocument, resources: PDFObject, key: string): PDFObject {
+  const dict = doc.newDictionary();
+  const entry = resources.get(key);
+  // A missing entry is null, which can't be resolved.
+  const old = entry.isNull() ? entry : entry.resolve();
+  if (old.isDictionary()) old.forEach((v, k) => dict.put(k, v));
+  resources.put(key, dict);
+  return dict;
 }
 
 const isSpace = (c: number) => c === 0 || c === 9 || c === 10 || c === 12 || c === 13 || c === 32;
@@ -289,27 +295,106 @@ export function postScriptName(ttf: Uint8Array): string | null {
   }
 }
 
+/** What a tagged PDF's reading structure calls each kind of object. */
+const ALT_IMAGE = 'Image';
+const ALT_SIGNATURE = 'Signature';
+
+function tagItemOf(obj: PageObject): TagItem {
+  if (obj.type === 'text') return { id: obj.id, role: 'P' };
+  return { id: obj.id, role: 'Figure', alt: obj.type === 'ink' || obj.signature ? ALT_SIGNATURE : ALT_IMAGE };
+}
+
+/** `n` to `digits` decimals, as `num`. */
+function fixed(n: number, digits: number): string {
+  const k = 10 ** digits;
+  const r = Math.round(n * k) / k;
+  return r === 0 ? '0' : String(r);
+}
+
+/**
+ * Adds each picture in `hashes` to `doc` once, as an image XObject, and returns the references by
+ * hash. A JPEG's own bytes are embedded (DCTDecode); a PNG becomes raw samples (compressed when
+ * saved) with its transparency as a soft mask. The MuPDF images are destroyed here; only the
+ * references stay.
+ */
+function embedImages(doc: PDFDocument, hashes: Set<string>, images: Map<string, Uint8Array>): Map<string, PDFObject> {
+  const out = new Map<string, PDFObject>();
+  try {
+    for (const hash of hashes) {
+      const bytes = images.get(hash);
+      if (!bytes) throw new Error(`missing-image:${hash}`);
+      const image = new Image(bytes);
+      try {
+        out.set(hash, doc.addImage(image));
+      } finally {
+        image.destroy();
+      }
+    }
+  } catch (e) {
+    // The caller never gets the references made so far, so they are released here.
+    for (const ref of out.values()) ref.destroy();
+    throw e;
+  }
+  return out;
+}
+
+/** `cm` for an image: the unit square (y up, as image space is) to user space through the item's place on the page. */
+function imageMatrix(o: ImageObject, toUser: Matrix): Matrix {
+  // Image space has y up and its top-left at (0, 1); the item's unit square has y down.
+  return concat(concat([1, 0, 0, -1, 0, 1], itemMatrix(o)), toUser);
+}
+
+/** Ink as `q <cm> <colour> <polygons> f Q`: the shared outlines, in item points, turned into user space by `cm`. */
+function inkOps(o: InkObject, toUser: Matrix): string[] {
+  const local: Matrix = [1 / o.width, 0, 0, 1 / o.height, 0, 0];
+  const cm = concat(concat(local, itemMatrix(o)), toUser);
+  const paths = inkOutlines(o)
+    .filter((poly) => poly.length > 0)
+    .map((poly) => poly.map(([x, y], i) => `${fixed(x, 2)} ${fixed(y, 2)} ${i === 0 ? 'm' : 'l'}`).join(' ') + ' h');
+  return ['q', `${cm.map((n) => fixed(n, 6)).join(' ')} cm`, fill(o.color), ...paths, 'f', 'Q'];
+}
+
+type Entry = { obj: PageObject; text: Planned | null };
+
 /**
  * Draws `objects` into `doc`'s pages. Each page that has objects keeps its content streams
  * untouched; its /Contents becomes an array: a stream of `q`s, the original streams, then a stream
  * that first restores the graphics state to the page's initial state (balancing any `q` the original
  * leaves open, and with one extra `q` for every unmatched `Q`) and then draws, itself in `q ... Q`,
- * each object as `/Leaflet <</Id (id)>> BDC ... EMC` around its text and, when underlined, its
- * underline rectangles (in a tagged PDF also inside `/P <</MCID n>> BDC ... EMC`, one paragraph of
- * the reading structure per object, see structure.ts). `fonts` holds a MuPDF Font
- * per `fontKey` (see fontsFor); they are added once each, subset to the glyphs used. Each page also
- * gets a record of its objects and of the two added streams (see record.ts), so a later open can
- * take the drawing out again. `tag` false draws untagged even in a tagged PDF (see saveWithObjects).
+ * each object as `/Leaflet <</Id (id)>> BDC ... EMC` around its text (and, when underlined, its
+ * underline rectangles), its picture (`q <cm> /LeafletImg<n> Do Q`) or its ink (filled outlines);
+ * in a tagged PDF also inside `/P <</MCID n>> BDC ... EMC` (`/Figure` for pictures and ink), one
+ * element of the reading structure per object, see structure.ts. `fonts` holds a MuPDF Font per
+ * `fontKey` (see fontsFor); they are added once each, subset to the glyphs used. `images` holds the
+ * encoded bytes of every picture by hash (a missing one throws `missing-image:<hash>`); each is
+ * added once as an image XObject, however often it is placed. Each page also gets a record of its
+ * objects, of the XObject names it added and of the two added streams (see record.ts), so a later
+ * open can take the drawing out again. `tag` false draws untagged even in a tagged PDF (see
+ * saveWithObjects).
  */
-export function drawObjects(doc: PDFDocument, objects: PageObject[], fonts: Map<string, Font>, tag = true): void {
-  const byPage = new Map<number, Planned[]>();
+export function drawObjects(
+  doc: PDFDocument,
+  objects: PageObject[],
+  fonts: Map<string, Font>,
+  images: Map<string, Uint8Array>,
+  tag = true,
+): void {
+  const byPage = new Map<number, Entry[]>();
   const used = new Map<string, { font: Font; gids: Set<number> }>();
+  const hashes = new Set<string>();
   const count = doc.countPages();
   for (const obj of objects) {
-    const planned = plan(obj, fonts);
-    if (!planned) continue;
+    let planned: Planned | null = null;
+    if (obj.type === 'text') {
+      planned = plan(obj, fonts);
+      if (!planned) continue;
+    } else if (obj.type === 'image') {
+      if (!images.has(obj.image)) throw new Error(`missing-image:${obj.image}`);
+      hashes.add(obj.image);
+    }
     if (!Number.isInteger(obj.page) || obj.page < 0 || obj.page >= count) throw new Error(`No page ${obj.page + 1}`);
-    byPage.set(obj.page, [...(byPage.get(obj.page) ?? []), planned]);
+    byPage.set(obj.page, [...(byPage.get(obj.page) ?? []), { obj, text: planned }]);
+    if (!planned) continue;
     let u = used.get(planned.key);
     if (!u) {
       u = { font: fonts.get(planned.key)!, gids: new Set() };
@@ -318,88 +403,133 @@ export function drawObjects(doc: PDFDocument, objects: PageObject[], fonts: Map<
     for (const line of planned.lines) for (const g of line.glyphs) u.gids.add(g.gid);
   }
   const docFonts = embedFonts(doc, used);
+  const docImages = embedImages(doc, hashes, images);
   const tagged = tag && isTagged(doc);
 
-  for (const [index, items] of byPage) {
-    const page = doc.loadPage(index);
-    try {
-      // View space to user space: MuPDF's page transform maps user space to the page as shown.
-      const toUser = invert(page.getTransform());
-      const pageObj = page.getObject();
-      const pageFonts = ownFonts(doc, pageObj);
-      const names = new Map<string, string>();
-      const ops: string[] = ['q', '0 Tc 0 Tw 100 Tz 0 TL 0 Tr 0 Ts'];
-      // In a tagged PDF each box is a paragraph of the reading structure, so its marked content names the element.
-      const mcids = tagged
-        ? tagPage(doc, doc.findPage(index), items.map(({ obj }) => obj.id))
-        : null;
-
-      for (const [n, { obj, layout, key, lines }] of items.entries()) {
-        const f = docFonts.get(key)!;
-        let name = names.get(key);
-        if (!name) {
-          let n = 0;
-          while (!pageFonts.get(`Leaflet${n}`).isNull()) n++;
-          name = `Leaflet${n}`;
-          pageFonts.put(name, f.ref);
-          names.set(key, name);
-        }
-        ops.push(`/Leaflet <</Id ${pdfString(obj.id)}>> BDC`);
-        if (mcids) ops.push(`/P <</MCID ${mcids[n]}>> BDC`);
-        ops.push('BT', fill(obj.color), `/${name} ${num(obj.style.size)} Tf`);
-        for (const line of lines) {
-          // Text space at the baseline: x along the line, y up, in view space, then to user space.
-          const baseline = obj.y + line.index * layout.lineHeight + layout.ascent;
-          const tm = concat([1, 0, 0, -1, obj.x + line.x, baseline], toUser);
-          ops.push(`${tm.map(num).join(' ')} Tm`, showLine(line.glyphs, obj.style.size, f));
-        }
-        ops.push('ET');
-        // Underlines: filled rectangles in view space (mapped by cm), under each line's drawn text.
-        const u = layout.underline;
-        const rects = u
-          ? lines
-              .map(({ index, x }) => ({ index, x, ink: layout.lines[index].inkWidth }))
-              .filter(({ ink }) => ink > 0)
-              .map(({ index, x, ink }) => {
-                const top = obj.y + index * layout.lineHeight + layout.ascent + u.offset;
-                return `${num(obj.x + x)} ${num(top)} ${num(ink)} ${num(u.thickness)} re`;
-              })
-          : [];
-        if (u && rects.length > 0) ops.push('q', `${toUser.map(num).join(' ')} cm`, fill(obj.color), ...rects, 'f', 'Q');
-        ops.push('EMC');
-        if (mcids) ops.push('EMC');
-      }
-      ops.push('Q', '');
-
-      const old = pageObj.get('Contents');
-      const streams: PDFObject[] = [];
-      if (old.isArray()) old.forEach((s) => streams.push(s));
-      else if (!old.isNull()) streams.push(old);
-      const bytes = contentBytes(streams);
-      const { excess, open } = bytes ? stackBalance(bytes) : { excess: 0, open: 0 };
-
-      // The record fingerprints exactly the bytes the two streams are given.
-      const encoder = new TextEncoder();
-      const before = encoder.encode('q\n'.repeat(1 + excess));
-      const after = encoder.encode(`\n${'Q\n'.repeat(open + 1)}${ops.join('\n')}`);
-      const contents = doc.newArray();
-      contents.push(doc.addStream(before, {}));
-      for (const s of streams) contents.push(s);
-      contents.push(doc.addStream(after, {}));
-      pageObj.put('Contents', contents);
-
-      const { rotate, box } = pageGeometry(page);
-      writeRecord(doc, pageObj, {
-        v: 1,
-        objects: items.map(({ obj: { page: _page, ...rest } }) => rest),
-        page: { rotate, box },
-        before: sha256Hex(before),
-        after: sha256Hex(after),
-        fonts: [...names.values()],
-        struct: tagged,
-      });
-    } finally {
-      page.destroy();
-    }
+  try {
+    for (const [index, entries] of byPage) drawPage(doc, index, entries, docFonts, docImages, tagged);
+  } finally {
+    for (const ref of docImages.values()) ref.destroy();
   }
+}
+
+function drawPage(
+  doc: PDFDocument,
+  index: number,
+  entries: Entry[],
+  docFonts: Map<string, DocFont>,
+  docImages: Map<string, PDFObject>,
+  tagged: boolean,
+): void {
+  const page = doc.loadPage(index);
+  try {
+    // View space to user space: MuPDF's page transform maps user space to the page as shown.
+    const toUser = invert(page.getTransform());
+    const pageObj = page.getObject();
+    const resources = ownResources(doc, pageObj);
+    const pageFonts = ownDictionary(doc, resources, 'Font');
+    const pageImages = entries.some(({ obj }) => obj.type === 'image') ? ownDictionary(doc, resources, 'XObject') : null;
+    const names = new Map<string, string>();
+    const imageNames = new Map<string, string>();
+    const xobjects: Record<string, string> = {};
+    const ops: string[] = ['q', '0 Tc 0 Tw 100 Tz 0 TL 0 Tr 0 Ts'];
+    // In a tagged PDF each object is an element of the reading structure, so its marked content names the element.
+    const mcids = tagged ? tagPage(doc, doc.findPage(index), entries.map(({ obj }) => tagItemOf(obj))) : null;
+
+    for (const [n, { obj, text }] of entries.entries()) {
+      ops.push(`/Leaflet <</Id ${pdfString(obj.id)}>> BDC`);
+      if (mcids) ops.push(`/${obj.type === 'text' ? 'P' : 'Figure'} <</MCID ${mcids[n]}>> BDC`);
+      if (text) {
+        ops.push(...textOps(text, toUser, docFonts, pageFonts, names));
+      } else if (obj.type === 'image') {
+        let name = imageNames.get(obj.image);
+        if (!name) {
+          let k = 1;
+          while (!pageImages!.get(`LeafletImg${k}`).isNull()) k++;
+          name = `LeafletImg${k}`;
+          pageImages!.put(name, docImages.get(obj.image)!);
+          imageNames.set(obj.image, name);
+        }
+        xobjects[obj.id] = name;
+        ops.push('q', `${imageMatrix(obj, toUser).map(num).join(' ')} cm`, `/${name} Do`, 'Q');
+      } else if (obj.type === 'ink') {
+        ops.push(...inkOps(obj, toUser));
+      }
+      ops.push('EMC');
+      if (mcids) ops.push('EMC');
+    }
+    ops.push('Q', '');
+
+    const old = pageObj.get('Contents');
+    const streams: PDFObject[] = [];
+    if (old.isArray()) old.forEach((s) => streams.push(s));
+    else if (!old.isNull()) streams.push(old);
+    const bytes = contentBytes(streams);
+    const { excess, open } = bytes ? stackBalance(bytes) : { excess: 0, open: 0 };
+
+    // The record fingerprints exactly the bytes the two streams are given.
+    const encoder = new TextEncoder();
+    const before = encoder.encode('q\n'.repeat(1 + excess));
+    const after = encoder.encode(`\n${'Q\n'.repeat(open + 1)}${ops.join('\n')}`);
+    const contents = doc.newArray();
+    contents.push(doc.addStream(before, {}));
+    for (const s of streams) contents.push(s);
+    contents.push(doc.addStream(after, {}));
+    pageObj.put('Contents', contents);
+
+    const { rotate, box } = pageGeometry(page);
+    writeRecord(doc, pageObj, {
+      v: 1,
+      objects: entries.map(({ obj: { page: _page, ...rest } }) => rest),
+      page: { rotate, box },
+      before: sha256Hex(before),
+      after: sha256Hex(after),
+      fonts: [...names.values()],
+      xobjects,
+      struct: tagged,
+    });
+  } finally {
+    page.destroy();
+  }
+}
+
+/** The operators for one text box (inside its marked content): the text, and its underline rectangles when underlined. */
+function textOps(
+  { obj, layout, key, lines }: Planned,
+  toUser: Matrix,
+  docFonts: Map<string, DocFont>,
+  pageFonts: PDFObject,
+  names: Map<string, string>,
+): string[] {
+  const ops: string[] = [];
+  const f = docFonts.get(key)!;
+  let name = names.get(key);
+  if (!name) {
+    let n = 0;
+    while (!pageFonts.get(`Leaflet${n}`).isNull()) n++;
+    name = `Leaflet${n}`;
+    pageFonts.put(name, f.ref);
+    names.set(key, name);
+  }
+  ops.push('BT', fill(obj.color), `/${name} ${num(obj.style.size)} Tf`);
+  for (const line of lines) {
+    // Text space at the baseline: x along the line, y up, in view space, then to user space.
+    const baseline = obj.y + line.index * layout.lineHeight + layout.ascent;
+    const tm = concat([1, 0, 0, -1, obj.x + line.x, baseline], toUser);
+    ops.push(`${tm.map(num).join(' ')} Tm`, showLine(line.glyphs, obj.style.size, f));
+  }
+  ops.push('ET');
+  // Underlines: filled rectangles in view space (mapped by cm), under each line's drawn text.
+  const u = layout.underline;
+  const rects = u
+    ? lines
+        .map(({ index, x }) => ({ index, x, ink: layout.lines[index].inkWidth }))
+        .filter(({ ink }) => ink > 0)
+        .map(({ index, x, ink }) => {
+          const top = obj.y + index * layout.lineHeight + layout.ascent + u.offset;
+          return `${num(obj.x + x)} ${num(top)} ${num(ink)} ${num(u.thickness)} re`;
+        })
+    : [];
+  if (u && rects.length > 0) ops.push('q', `${toUser.map(num).join(' ')} cm`, fill(obj.color), ...rects, 'f', 'Q');
+  return ops;
 }

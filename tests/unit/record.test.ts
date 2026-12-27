@@ -7,11 +7,12 @@ import { savePdf } from '../../src/engine/document';
 import { createDispatcher, type Dispatcher } from '../../src/engine/dispatch';
 import { fontsFor } from '../../src/engine/objects';
 import type { Response } from '../../src/engine/protocol';
-import { stripPages } from '../../src/engine/record';
+import { jpegSize, stripPages } from '../../src/engine/record';
 import type { DocInfo, OpenOutcome, PageObject, RenderedPage, TextObject } from '../../src/engine/types';
 import { FONT_MENU } from '../../src/text/fonts';
 import type { TextStyle } from '../../src/text/layout';
-import { fixture, pageText } from './helpers';
+import { decodedPixels, decompressed, fixture, imageObject, inkObject, JPEG, JPEG_HASH, pageText, PNG, PNG_HASH, rampPngFixture, sendImages } from './helpers';
+import { sha256Hex } from '../../src/engine/sha256';
 
 const PUBLIC = fileURLToPath(new URL('../../public/', import.meta.url));
 const STYLE: TextStyle = { font: FONT_MENU[0].id, bold: false, italic: false, size: 12, align: 'left', underline: false };
@@ -34,6 +35,7 @@ function loadFonts(handle: Dispatcher, objects: PageObject[]): void {
 
 function save(handle: Dispatcher, objects: PageObject[]): Uint8Array {
   loadFonts(handle, objects);
+  if (objects.some((o) => o.type === 'image')) sendImages(handle);
   return value<Uint8Array>(handle({ id: 91, op: 'save', objects }));
 }
 
@@ -147,8 +149,8 @@ function savedPlain(): Uint8Array {
 test('a saved page carries a record that restores its boxes', () => {
   const { info } = open(savedPlain());
   expect(info.restorable).toEqual([
-    { page: 0, objects: [ALPHA] },
-    { page: 1, objects: [BRAVO] },
+    { page: 0, objects: [ALPHA], images: [] },
+    { page: 1, objects: [BRAVO], images: [] },
   ]);
 });
 
@@ -160,7 +162,7 @@ test('restorable pages are found on rotated and offset pages', () => {
   for (const name of ['rotated.pdf', 'offset-rotated.pdf', 'offset-rotated-90.pdf', 'rotated-180.pdf', 'offset.pdf']) {
     const obj = box({ id: 'r', page: 0, x: 30, y: 40, text: 'Turned' });
     const { info } = open(save(open(fixture(name)).handle, [obj]));
-    expect(info.restorable, name).toEqual([{ page: 0, objects: [obj] }]);
+    expect(info.restorable, name).toEqual([{ page: 0, objects: [obj], images: [] }]);
   }
 });
 
@@ -241,8 +243,8 @@ test('five open-save cycles leave one record and one set of fonts', () => {
   expect(records(bytes)).toEqual([0, 1]);
   expect(occurrences(textOf(bytes, 0), 'Alpha box')).toBe(1);
   expect(open(bytes).info.restorable).toEqual([
-    { page: 0, objects: [ALPHA] },
-    { page: 1, objects: [BRAVO] },
+    { page: 0, objects: [ALPHA], images: [] },
+    { page: 1, objects: [BRAVO], images: [] },
   ]);
 });
 
@@ -360,7 +362,7 @@ test('an incremental save by another app still restores', () => {
     doc.destroy();
   }
   expect(incremental.length).toBeGreaterThan(saved.length);
-  expect(open(incremental).info.restorable).toEqual([{ page: 0, objects: [ALPHA] }]);
+  expect(open(incremental).info.restorable).toEqual([{ page: 0, objects: [ALPHA], images: [] }]);
 });
 
 test('records on pages not restored are removed on save', () => {
@@ -399,8 +401,8 @@ test('restorable pages are reported after unlock', () => {
   }
   const { handle, info } = open(encrypted, 'pw');
   expect(info.restorable).toEqual([
-    { page: 0, objects: [ALPHA] },
-    { page: 1, objects: [BRAVO] },
+    { page: 0, objects: [ALPHA], images: [] },
+    { page: 1, objects: [BRAVO], images: [] },
   ]);
   restore(handle, [0, 1]);
   const result = save(handle, [ALPHA, BRAVO]);
@@ -419,4 +421,222 @@ test('restore is additive and idempotent', () => {
   const result = save(handle, [ALPHA, BRAVO]);
   expect(occurrences(textOf(result, 0), 'Alpha box')).toBe(1);
   expect(occurrences(textOf(result, 1), 'Bravo')).toBe(1);
+});
+
+const RAMP = rampPngFixture();
+const RAMP_HASH = sha256Hex(RAMP);
+
+/** An image of each kind and an ink object, with the bytes of the pictures. */
+function pictures(): { objects: PageObject[]; files: Record<string, Uint8Array> } {
+  return {
+    objects: [
+      imageObject({ id: 'png', image: PNG_HASH, x: 20, y: 20, width: 80, height: 40 }),
+      imageObject({ id: 'jpeg', image: JPEG_HASH, x: 120, y: 20, width: 80, height: 40, rotation: 30 }),
+      imageObject({ id: 'ramp', image: RAMP_HASH, x: 20, y: 120, width: 64, height: 32, signature: true }),
+      inkObject({ id: 'pen', x: 20, y: 220 }),
+    ],
+    files: { [PNG_HASH]: PNG.slice(), [JPEG_HASH]: JPEG.slice(), [RAMP_HASH]: RAMP.slice() },
+  };
+}
+
+function savedPictures(): Uint8Array {
+  const { objects, files } = pictures();
+  const { handle } = open(fixture('plain.pdf'));
+  sendImages(handle, files);
+  return save(handle, objects);
+}
+
+test('image objects round trip', () => {
+  const { objects } = pictures();
+  const { info } = open(savedPictures());
+  expect(info.restorable).toHaveLength(1);
+  const [page] = info.restorable;
+  expect(page.objects).toEqual(objects);
+  expect(page.images.map((i) => i.hash).sort()).toEqual([JPEG_HASH, PNG_HASH, RAMP_HASH].sort());
+  const byHash = new Map(page.images.map((i) => [i.hash, i]));
+  // The JPEG comes back byte for byte.
+  expect(byHash.get(JPEG_HASH)!.type).toBe('image/jpeg');
+  expect(Buffer.from(byHash.get(JPEG_HASH)!.bytes).equals(Buffer.from(JPEG))).toBe(true);
+  // PNGs come back as PNG with the same pixels, alpha included, still keyed by the recorded hash.
+  const back = byHash.get(PNG_HASH)!;
+  expect(back.type).toBe('image/png');
+  expect(decodedPixels(back.bytes)).toEqual(decodedPixels(PNG));
+  // With partly transparent pixels the file holds colour apart from alpha (unmultiplied, in 8 bits),
+  // so a premultiplied sample can come back one off; alpha and size are exact.
+  const ramp = decodedPixels(byHash.get(RAMP_HASH)!.bytes);
+  const wanted = decodedPixels(RAMP);
+  expect(byHash.get(RAMP_HASH)!.type).toBe('image/png');
+  expect([ramp.width, ramp.height, ramp.n]).toEqual([wanted.width, wanted.height, wanted.n]);
+  ramp.samples.forEach((v, i) => {
+    if (i % 4 === 3) expect(v).toBe(wanted.samples[i]);
+    else expect(Math.abs(v - wanted.samples[i])).toBeLessThanOrEqual(1);
+  });
+  expect(decodedPixels(byHash.get(PNG_HASH)!.bytes).n).toBe(4);
+});
+
+test('one hash used twice is read back once', () => {
+  const { handle } = open(fixture('plain.pdf'));
+  sendImages(handle);
+  const saved = save(handle, [imageObject({ id: 'a' }), imageObject({ id: 'b', x: 200 })]);
+  const { info } = open(saved);
+  expect(info.restorable[0].objects.map((o) => o.id)).toEqual(['a', 'b']);
+  expect(info.restorable[0].images.map((i) => i.hash)).toEqual([JPEG_HASH]);
+});
+
+test('the record names each picture\'s XObject', () => {
+  const doc = new PDFDocument(savedPictures());
+  try {
+    const stream = doc.findPage(0).get('PieceInfo', 'Leaflet', 'Private');
+    const buf = stream.readStream();
+    let record: { v: number; xobjects: Record<string, string> };
+    try {
+      record = JSON.parse(new TextDecoder().decode(buf.asUint8Array()));
+    } finally {
+      buf.destroy();
+    }
+    expect(record.v).toBe(1);
+    expect(Object.keys(record.xobjects).sort()).toEqual(['jpeg', 'png', 'ramp']);
+    expect(new Set(Object.values(record.xobjects)).size).toBe(3);
+  } finally {
+    doc.destroy();
+  }
+});
+
+test('a record naming a missing or non-image XObject leaves the page as it is', () => {
+  const saved = savedPictures();
+  expect(open(saved).info.restorable).toHaveLength(1);
+  const bad: Record<string, Uint8Array> = {
+    'a name that is not on the page': patchRecord(saved, 0, (r) => (r.xobjects.png = 'LeafletImg9')),
+    'a picture with no name': patchRecord(saved, 0, (r) => delete r.xobjects.jpeg),
+    'a name that is not Leaflet\u2019s': patchRecord(saved, 0, (r) => (r.xobjects.png = 'Im0')),
+    'an XObject that is a form': edited(saved, (doc) => {
+      const x = doc.findPage(0).getInheritable('Resources').get('XObject').get('LeafletImg1');
+      x.put('Subtype', doc.newName('Form'));
+    }),
+    'an image larger than 2400 pixels': edited(saved, (doc) => {
+      doc.findPage(0).getInheritable('Resources').get('XObject').get('LeafletImg1').put('Width', doc.newInteger(2401));
+    }),
+    'an XObject entry that is not a stream': edited(saved, (doc) => {
+      const resources = doc.findPage(0).getInheritable('Resources');
+      resources.get('XObject').put('LeafletImg1', doc.newInteger(3));
+    }),
+  };
+  for (const [what, bytes] of Object.entries(bad)) {
+    const { handle, info } = open(bytes);
+    expect(info.restorable, what).toEqual([]);
+    expect(render(handle, 0).width, what).toBeGreaterThan(0);
+  }
+});
+
+test('a record from before pictures (no xobjects) still restores its text', () => {
+  const one = save(open(fixture('plain.pdf')).handle, [ALPHA]);
+  const old = patchRecord(one, 0, (r) => delete r.xobjects);
+  expect(open(old).info.restorable).toEqual([{ page: 0, objects: [ALPHA], images: [] }]);
+});
+
+/** plain.pdf with an XObject of its own on page 1. */
+function withOtherXObject(): Uint8Array {
+  return edited(fixture('plain.pdf'), (doc) => {
+    const page = doc.findPage(0);
+    const resources = doc.newDictionary();
+    page.getInheritable('Resources').resolve().forEach((v, k) => resources.put(k, v));
+    const xobjects = doc.newDictionary();
+    xobjects.put('Other', doc.addStream(new Uint8Array([0x20]), { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 1, 1] }));
+    resources.put('XObject', xobjects);
+    page.put('Resources', resources);
+  });
+}
+
+function xobjectNames(doc: PDFDocument, index: number): string[] {
+  const names: string[] = [];
+  const x = doc.findPage(index).getInheritable('Resources').get('XObject');
+  if (x.isDictionary()) x.forEach((_, k) => names.push(String(k)));
+  return names.sort();
+}
+
+test('stripPages removes the drawn XObject names and nothing else\'s', () => {
+  const { handle } = open(withOtherXObject());
+  sendImages(handle);
+  const saved = save(handle, [imageObject({ id: 'a' }), imageObject({ id: 'b', image: PNG_HASH, x: 200 }), imageObject({ id: 'c', page: 1 })]);
+  const doc = new PDFDocument(saved);
+  try {
+    expect(xobjectNames(doc, 0)).toEqual(['LeafletImg1', 'LeafletImg2', 'Other']);
+    expect(xobjectNames(doc, 1)).toEqual(['LeafletImg1']);
+    stripPages(doc, [0, 1]);
+    expect(xobjectNames(doc, 0)).toEqual(['Other']);
+    expect(xobjectNames(doc, 1)).toEqual([]);
+  } finally {
+    doc.destroy();
+  }
+});
+
+test('a restored page saves without its old picture', () => {
+  const { handle } = open(savedPictures());
+  restore(handle, [0]);
+  const again = save(handle, []);
+  expect(open(again).info.restorable).toEqual([]);
+  expect(samePixels(render(handle, 0), render(open(fixture('plain.pdf')).handle, 0))).toBe(true);
+  expect(decompressed(again)).not.toContain('LeafletImg');
+});
+
+test('restoring and saving again, twice over, brings the same objects and pictures back', () => {
+  const { objects } = pictures();
+  let bytes = savedPictures();
+  const first = new Map<string, ReturnType<typeof decodedPixels>>();
+  for (let cycle = 0; cycle < 3; cycle++) {
+    const { handle, info } = open(bytes);
+    const [page] = info.restorable;
+    expect(page.objects).toEqual(objects);
+    expect(page.images.map((i) => i.hash).sort()).toEqual([JPEG_HASH, PNG_HASH, RAMP_HASH].sort());
+    // What this cycle read back is what the first one did: nothing drifts from one save to the next.
+    for (const image of page.images) {
+      const pixels = decodedPixels(image.bytes);
+      if (cycle === 0) first.set(image.hash, pixels);
+      else expect(pixels, image.hash).toEqual(first.get(image.hash));
+    }
+    restore(handle, [0]);
+    sendImages(handle, Object.fromEntries(page.images.map((i) => [i.hash, i.bytes])));
+    bytes = save(handle, page.objects);
+    expect(open(bytes).info.restorable).toHaveLength(1);
+  }
+});
+
+test('hostile picture sizes and filters leave the page as it is, and opening still succeeds', () => {
+  const saved = savedPictures();
+  // LeafletImg1 is the PNG (with a soft mask), LeafletImg2 the JPEG.
+  const xobject = (doc: PDFDocument, name: string) => doc.findPage(0).getInheritable('Resources').get('XObject').get(name);
+  const bad: Record<string, Uint8Array> = {
+    'a soft mask larger than 2400 pixels': edited(saved, (doc) => xobject(doc, 'LeafletImg1').get('SMask').put('Width', doc.newInteger(5000))),
+    'a soft mask with no size': edited(saved, (doc) => xobject(doc, 'LeafletImg1').get('SMask').delete('Height')),
+    'a JPEG that is smaller than it says': edited(saved, (doc) => xobject(doc, 'LeafletImg2').put('Width', doc.newInteger(2400))),
+    'a JPEG that is larger than it says': edited(saved, (doc) => xobject(doc, 'LeafletImg2').put('Width', doc.newInteger(20))),
+    'a soft mask with a filter that carries its own size': edited(saved, (doc) =>
+      xobject(doc, 'LeafletImg1').get('SMask').put('Filter', doc.newName('JPXDecode')),
+    ),
+    'a soft mask with a fax row of a million columns': edited(saved, (doc) => {
+      const parms = doc.newDictionary();
+      parms.put('Columns', doc.newInteger(1_000_000));
+      xobject(doc, 'LeafletImg1').get('SMask').put('DecodeParms', parms);
+    }),
+    'a predictor with a row of a million columns': edited(saved, (doc) => {
+      const parms = doc.newDictionary();
+      parms.put('Predictor', doc.newInteger(15));
+      parms.put('Columns', doc.newInteger(1_000_000));
+      xobject(doc, 'LeafletImg1').put('DecodeParms', parms);
+    }),
+    'a filter that carries its own size': edited(saved, (doc) => xobject(doc, 'LeafletImg1').put('Filter', doc.newName('JPXDecode'))),
+    'a JPEG that is not a JPEG': edited(saved, (doc) => xobject(doc, 'LeafletImg2').writeRawStream(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]))),
+  };
+  for (const [what, bytes] of Object.entries(bad)) {
+    const { handle, info } = open(bytes);
+    expect(info.restorable, what).toEqual([]);
+    expect(render(handle, 0).width, what).toBeGreaterThan(0);
+  }
+});
+
+test('jpegSize reads the frame header', () => {
+  expect(jpegSize(JPEG)).toEqual({ width: 40, height: 20 });
+  expect(jpegSize(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]))).toBeNull();
+  expect(jpegSize(PNG)).toBeNull();
+  expect(jpegSize(new Uint8Array())).toBeNull();
 });

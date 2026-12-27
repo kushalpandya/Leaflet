@@ -6,9 +6,9 @@ import { PDFDocument } from 'mupdf';
 import { createDispatcher, type Dispatcher } from '../../src/engine/dispatch';
 import { fontsFor } from '../../src/engine/objects';
 import type { Response } from '../../src/engine/protocol';
-import type { DocInfo, OpenOutcome, PageObject } from '../../src/engine/types';
+import type { DocInfo, OpenOutcome, PageObject, RenderedPage } from '../../src/engine/types';
 import { FONT_MENU } from '../../src/text/fonts';
-import { fixture, pageText } from './helpers';
+import { fixture, imageObject, PNG, PNG_HASH, pageText, redPage, sendImages } from './helpers';
 
 // Stripping page 2 (index 1) fails, as it would if MuPDF threw halfway through a document.
 vi.mock('../../src/engine/record', async (original) => {
@@ -67,4 +67,57 @@ test('pages stripped before a restore fails are still stripped by later saves', 
   } finally {
     doc.destroy();
   }
+});
+
+/** How many image XObjects (colour images and soft masks alike) the file has, and how many have a soft mask. */
+function imageObjects(bytes: Uint8Array): { images: number; masked: number } {
+  const doc = new PDFDocument(bytes);
+  try {
+    let images = 0;
+    let masked = 0;
+    for (let n = 1; n < doc.countObjects(); n++) {
+      const o = doc.newIndirect(n).resolve();
+      if (!o.isDictionary()) continue;
+      const subtype = o.get('Subtype');
+      if (!subtype.isName() || subtype.asName() !== 'Image') continue;
+      images++;
+      if (!o.get('SMask').isNull()) masked++;
+    }
+    return { images, masked };
+  } finally {
+    doc.destroy();
+  }
+}
+
+test('a restored image saves once with its transparency', () => {
+  const objects: PageObject[] = [imageObject({ image: PNG_HASH, x: 0, y: 0, width: 200, height: 100 })];
+  const first = createDispatcher();
+  first({ id: 1, op: 'open', bytes: redPage() });
+  sendImages(first, { [PNG_HASH]: PNG.slice() });
+  const saved = value<Uint8Array>(first({ id: 2, op: 'save', objects }));
+  expect(imageObjects(saved)).toEqual({ images: 2, masked: 1 }); // the colours and their soft mask
+
+  // A fresh worker: it has no bytes but those the page gives back.
+  const handle = createDispatcher();
+  const { info } = value<Extract<OpenOutcome, { status: 'ok' }>>(handle({ id: 1, op: 'open', bytes: saved }));
+  const [page] = (info as DocInfo).restorable;
+  expect(page.objects).toEqual(objects);
+  expect(page.images.map((i) => i.hash)).toEqual([PNG_HASH]);
+  value(handle({ id: 2, op: 'restore', pages: [0] }));
+  sendImages(handle, Object.fromEntries(page.images.map((i) => [i.hash, i.bytes])));
+  const again = value<Uint8Array>(handle({ id: 3, op: 'save', objects: page.objects }));
+
+  expect(imageObjects(again)).toEqual({ images: 2, masked: 1 });
+  expect(Math.abs(again.length - saved.length) / saved.length).toBeLessThan(0.05);
+  const draw = (bytes: Uint8Array): RenderedPage => {
+    const d = createDispatcher();
+    d({ id: 1, op: 'open', bytes });
+    return value<RenderedPage>(d({ id: 2, op: 'render', index: 0, scale: 1 }));
+  };
+  const [a, b] = [draw(saved), draw(again)];
+  expect(Buffer.from(a.data.buffer).equals(Buffer.from(b.data.buffer))).toBe(true);
+  // The transparent half still shows the red page through it.
+  const at = (r: RenderedPage, x: number, y: number) => Array.from(r.data.subarray((y * r.width + x) * 4, (y * r.width + x) * 4 + 3));
+  expect(at(b, 50, 50)).toEqual([0, 0, 255]);
+  expect(at(b, 150, 50)).toEqual([255, 0, 0]);
 });

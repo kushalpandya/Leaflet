@@ -10,8 +10,10 @@ export const MAX_PIXELS = 16_777_216;
  * `box` the shown page box (the crop box) in PDF user space, `[x0, y0, x1, y1]`.
  */
 export type PageSize = { width: number; height: number; rotate: 0 | 90 | 180 | 270; box: [number, number, number, number] };
-/** A page Leaflet saved boxes into earlier and can take them back out of: its objects, `page` set. */
-export type RestorablePage = { page: number; objects: PageObject[] };
+/** An image read back out of a saved page: its hash (SHA-256 hex of `bytes`), type and encoded bytes. */
+export type RestoredImage = { hash: string; type: 'image/jpeg' | 'image/png'; bytes: Uint8Array };
+/** A page Leaflet saved boxes into earlier and can take them back out of: its objects (`page` set) and their images. */
+export type RestorablePage = { page: number; objects: PageObject[]; images: RestoredImage[] };
 export type XfaKind = 'none' | 'hybrid' | 'dynamic';
 export type DocInfo = {
   pageCount: number;
@@ -46,5 +48,43 @@ export type TextObject = {
   style: TextStyle;
   color: string;
 };
-/** Anything Leaflet draws into a page on save. Later tools extend the union. */
-export type PageObject = TextObject;
+/**
+ * A picture or a signature photo. `x, y` is the top-left of the unrotated item in page view space,
+ * `rotation` degrees clockwise about its centre, in [0, 360). `image` is the SHA-256 (64 lowercase
+ * hex) of its encoded bytes, which live in storage and never in the object.
+ */
+export type ImageObject = {
+  id: string;
+  type: 'image';
+  page: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotation: number;
+  image: string;
+  signature: boolean;
+};
+/** One pen stroke: `[x, y, pressure]` points in the item's unit square (0 to 1 on each axis, before rotation). */
+export type Stroke = { points: [number, number, number][] };
+/** Drawn ink (a signature). The pen width is a fixed fraction of `width`, so resizing scales it like a picture. */
+export type InkObject = {
+  id: string;
+  type: 'ink';
+  page: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotation: number;
+  color: string;
+  strokes: Stroke[];
+};
+/** Objects placed like a picture: moved, resized and rotated as a whole. */
+export type ItemObject = ImageObject | InkObject;
+/** Anything Leaflet draws into a page on save. */
+export type PageObject = TextObject | ItemObject;
+
+export function isItem(o: PageObject): o is ItemObject {
+  return o.type === 'image' || o.type === 'ink';
+}

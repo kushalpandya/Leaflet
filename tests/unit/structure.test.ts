@@ -11,7 +11,7 @@ import { isTagged } from '../../src/engine/structure';
 import type { DocInfo, OpenOutcome, PageObject, TextObject } from '../../src/engine/types';
 import { FONT_MENU } from '../../src/text/fonts';
 import type { TextStyle } from '../../src/text/layout';
-import { fixture, pageText } from './helpers';
+import { fixture, imageObject, inkObject, pageText, sendImages } from './helpers';
 
 const PUBLIC = fileURLToPath(new URL('../../public/', import.meta.url));
 const STYLE: TextStyle = { font: FONT_MENU[0].id, bold: false, italic: false, size: 12, align: 'left', underline: false };
@@ -26,6 +26,7 @@ function box(o: Partial<TextObject> & { page: number; x: number; y: number; text
 }
 
 function save(handle: Dispatcher, objects: PageObject[]): Uint8Array {
+  if (objects.some((o) => o.type === 'image')) sendImages(handle);
   const files: Record<string, Uint8Array> = {};
   for (const f of fontsFor(objects)) files[f.key] = new Uint8Array(readFileSync(PUBLIC + f.url));
   value(handle({ id: 90, op: 'fonts', files }));
@@ -361,4 +362,82 @@ test('a damaged structure tree never stops a save', () => {
       expect(text.split('Alpha box').length - 1, name).toBe(1);
     });
   }
+});
+
+type Figure = { id: string; role: string; alt: string | null; mcid: number; page: number };
+
+/** Every structure element Leaflet added (those with a /LeafletId), in reading order. */
+function leafletElements(doc: PDFDocument): Figure[] {
+  const pages = new Map<number, number>();
+  for (let i = 0; i < doc.countPages(); i++) pages.set(doc.findPage(i).asIndirect(), i);
+  const out: Figure[] = [];
+  const walk = (node: PDFObject) => {
+    if (node.isArray()) {
+      for (let i = 0; i < node.length; i++) walk(node.get(i));
+      return;
+    }
+    const elem = node.resolve();
+    if (!elem.isDictionary()) return;
+    const id = elem.get('LeafletId');
+    if (id.isString()) {
+      const alt = elem.get('Alt');
+      const pg = elem.get('Pg');
+      out.push({
+        id: id.asString(),
+        role: elem.get('S').asName(),
+        alt: alt.isString() ? alt.asString() : null,
+        mcid: elem.get('K').asNumber(),
+        page: pg.isIndirect() ? (pages.get(pg.asIndirect()) ?? -1) : -1,
+      });
+    }
+    walk(elem.get('K'));
+  };
+  walk(treeRoot(doc).get('K'));
+  return out;
+}
+
+const PICTURES = (): PageObject[] => [
+  ALPHA,
+  imageObject({ id: 'pic', y: 200 }),
+  imageObject({ id: 'sig', signature: true, y: 300 }),
+  inkObject({ id: 'pen', y: 400 }),
+];
+
+test('pictures are figures with alternate text, signatures and ink are signatures', () => {
+  const bytes = save(open(fixture('tagged.pdf')).handle, PICTURES());
+  withDoc(bytes, (doc) => {
+    const found = leafletElements(doc);
+    expect(found.map(({ id, role, alt }) => [id, role, alt])).toEqual([
+      ['alpha', 'P', null],
+      ['pic', 'Figure', 'Image'],
+      ['sig', 'Figure', 'Signature'],
+      ['pen', 'Figure', 'Signature'],
+    ]);
+    // Each element has its own MCID, named by its marked content, and the parent tree reaches it.
+    expect(new Set(found.map((f) => f.mcid)).size).toBe(4);
+    const content = contentOf(doc, 0);
+    for (const f of found) expect(content).toContain(`/${f.role} <</MCID ${f.mcid}>> BDC`);
+    expect(content).toMatch(/\/Leaflet <<\/Id \(pic\)>> BDC\n\/Figure <<\/MCID \d+>> BDC\nq\n[^\n]* cm\n\/LeafletImg1 Do\nQ\nEMC\nEMC/);
+    const tree = parentTree(doc);
+    expect([...tree.values()].flat().filter((n) => n !== 0)).toHaveLength(found.length + 2);
+  });
+});
+
+test('restoring a tagged page takes its figures out', () => {
+  const saved = save(open(fixture('tagged.pdf')).handle, PICTURES());
+  const { handle, info } = open(saved);
+  expect(info.restorable.map((r) => r.page)).toEqual([0]);
+  restore(handle, [0]);
+  sendImages(handle, Object.fromEntries(info.restorable.flatMap((r) => r.images).map((i) => [i.hash, i.bytes])));
+  const bytes = save(handle, []);
+  withDoc(bytes, (doc) => {
+    expect(leafletElements(doc)).toEqual([]);
+    // Only the document's own two elements are left in the parent tree.
+    expect([...parentTree(doc).values()].flat().filter((n) => n !== 0)).toHaveLength(2);
+  });
+  // And with the objects put back there is one element each again, not two.
+  const again = save(handle, info.restorable.flatMap((r) => r.objects));
+  withDoc(again, (doc) => {
+    expect(leafletElements(doc).map((f) => f.id)).toEqual(['alpha', 'pic', 'sig', 'pen']);
+  });
 });

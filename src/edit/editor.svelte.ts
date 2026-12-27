@@ -68,7 +68,7 @@ const layouts = new WeakMap<TextObject, Layout>();
  * The layout of a text box, shared by the overlay and the notices. Objects are never mutated (a
  * change replaces them), so the layout is kept per object.
  */
-export function layoutFor(obj: PageObject): Layout {
+export function layoutFor(obj: TextObject): Layout {
   let layout = layouts.get(obj);
   if (!layout) {
     layout = layoutText(obj.text, obj.style, obj.width);

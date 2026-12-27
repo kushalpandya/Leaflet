@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { describe, expect, it } from 'vitest';
+import {
+  ITEM_MIN,
+  clampItem,
+  fitItemSize,
+  itemMatrix,
+  normalizeRotation,
+  resizeFromCorner,
+  rotatedBounds,
+  snapRotation,
+  type Matrix,
+} from '../../src/engine/geometry';
+import { parseObject } from '../../src/engine/objects';
+
+const PAGE = { width: 612, height: 792 };
+const apply = (m: Matrix, u: number, v: number): [number, number] => [m[0] * u + m[2] * v + m[4], m[1] * u + m[3] * v + m[5]];
+const near = (a: number, b: number, eps = 1e-6) => expect(Math.abs(a - b)).toBeLessThan(eps);
+
+describe('rotation helpers', () => {
+  it('normalizes into [0, 360)', () => {
+    expect(normalizeRotation(-90)).toBe(270);
+    expect(normalizeRotation(360)).toBe(0);
+    expect(normalizeRotation(725)).toBe(5);
+    expect(normalizeRotation(0)).toBe(0);
+  });
+
+  it('snaps to the step', () => {
+    expect(snapRotation(52)).toBe(45);
+    expect(snapRotation(53)).toBe(60);
+    expect(snapRotation(358)).toBe(0);
+  });
+});
+
+describe('itemMatrix', () => {
+  it('maps the unit square to the box when not rotated', () => {
+    const m = itemMatrix({ x: 30, y: 40, width: 100, height: 50, rotation: 0 });
+    const [x0, y0] = apply(m, 0, 0);
+    const [x1, y1] = apply(m, 1, 1);
+    near(x0, 30);
+    near(y0, 40);
+    near(x1, 130);
+    near(y1, 90);
+  });
+
+  it('rotates about the centre', () => {
+    // A square: at 90 degrees clockwise its top-left corner goes to where the top-right was.
+    const sq = itemMatrix({ x: 30, y: 40, width: 100, height: 100, rotation: 90 });
+    const [x0, y0] = apply(sq, 0, 0);
+    near(x0, 130);
+    near(y0, 40);
+    const [cx, cy] = apply(sq, 0.5, 0.5);
+    near(cx, 80);
+    near(cy, 90);
+    // A wide item keeps its centre.
+    const wide = itemMatrix({ x: 30, y: 40, width: 100, height: 20, rotation: 90 });
+    const [wx, wy] = apply(wide, 0.5, 0.5);
+    near(wx, 80);
+    near(wy, 50);
+  });
+});
+
+describe('rotatedBounds', () => {
+  it('swaps width and height at 90 degrees, same centre', () => {
+    const b = rotatedBounds({ x: 10, y: 20, width: 100, height: 20, rotation: 90 });
+    near(b.x1 - b.x0, 20);
+    near(b.y1 - b.y0, 100);
+    near((b.x0 + b.x1) / 2, 60);
+    near((b.y0 + b.y1) / 2, 30);
+  });
+});
+
+describe('clampItem', () => {
+  const inside = (b: { x0: number; y0: number; x1: number; y1: number }) => {
+    expect(b.x0).toBeGreaterThanOrEqual(-1e-6);
+    expect(b.y0).toBeGreaterThanOrEqual(-1e-6);
+    expect(b.x1).toBeLessThanOrEqual(PAGE.width + 1e-6);
+    expect(b.y1).toBeLessThanOrEqual(PAGE.height + 1e-6);
+  };
+
+  it('keeps rotated bounds on the page', () => {
+    const item = { x: -50, y: -50, width: 100, height: 100, rotation: 45 };
+    inside(rotatedBounds({ ...item, ...clampItem(item, PAGE) }));
+    const far = { x: 600, y: 790, width: 100, height: 100, rotation: 45 };
+    inside(rotatedBounds({ ...far, ...clampItem(far, PAGE) }));
+  });
+
+  it('leaves an item that is already on the page alone', () => {
+    const item = { x: 100, y: 100, width: 50, height: 50, rotation: 30 };
+    expect(clampItem(item, PAGE)).toEqual({ x: 100, y: 100 });
+  });
+
+  it('centres an item whose rotated bounds exceed the page', () => {
+    const big = { x: 0, y: 0, width: 900, height: 900, rotation: 45 };
+    const at = clampItem(big, PAGE);
+    const b = rotatedBounds({ ...big, ...at });
+    near((b.x0 + b.x1) / 2, PAGE.width / 2);
+    near((b.y0 + b.y1) / 2, PAGE.height / 2);
+  });
+});
+
+describe('resizeFromCorner', () => {
+  it('grows from the south-east corner, keeping the aspect ratio', () => {
+    const o = { x: 20, y: 30, width: 100, height: 50, rotation: 0 };
+    const r = resizeFromCorner(o, 'se', 50, 0);
+    near(r.width, 150);
+    near(r.height, 75);
+    near(r.x, 20);
+    near(r.y, 30);
+  });
+
+  it('keeps the opposite corner fixed from the north-west, also rotated', () => {
+    for (const rotation of [0, 30, 200]) {
+      const o = { x: 200, y: 300, width: 100, height: 50, rotation };
+      const before = apply(itemMatrix(o), 1, 1);
+      const r = resizeFromCorner(o, 'nw', -20, -10);
+      const after = apply(itemMatrix({ ...o, ...r, rotation }), 1, 1);
+      near(after[0], before[0]);
+      near(after[1], before[1]);
+      near(r.width / r.height, 2);
+    }
+  });
+
+  it('keeps every other corner fixed too', () => {
+    const o = { x: 200, y: 300, width: 100, height: 50, rotation: 30 };
+    const cases = [
+      ['ne', 0, 1],
+      ['sw', 1, 0],
+      ['se', 0, 0],
+    ] as const;
+    for (const [corner, u, v] of cases) {
+      const before = apply(itemMatrix(o), u, v);
+      const r = resizeFromCorner(o, corner, 12, -7);
+      const after = apply(itemMatrix({ ...o, ...r }), u, v);
+      near(after[0], before[0]);
+      near(after[1], before[1]);
+    }
+  });
+
+  it('stops at the minimum on the shorter side', () => {
+    const o = { x: 20, y: 30, width: 100, height: 50, rotation: 0 };
+    const r = resizeFromCorner(o, 'se', -500, -500);
+    near(r.height, ITEM_MIN);
+    near(r.width, ITEM_MIN * 2);
+    expect(ITEM_MIN).toBe(12);
+  });
+});
+
+describe('resizeFromCorner at the minimum', () => {
+  it('never leaves the shorter side under ITEM_MIN, and the result stays a valid object', () => {
+    let seed = 12345;
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) % 4294967296;
+      return seed / 4294967296;
+    };
+    const corners = ['nw', 'ne', 'sw', 'se'] as const;
+    for (let i = 0; i < 5000; i++) {
+      const o = {
+        x: rand() * 500,
+        y: rand() * 700,
+        width: ITEM_MIN + rand() * 400,
+        height: ITEM_MIN + rand() * 400,
+        rotation: rand() * 360,
+      };
+      const r = resizeFromCorner(o, corners[i % 4], -1000 - rand() * 1000, -1000 - rand() * 1000);
+      expect(Math.min(r.width, r.height)).toBeGreaterThanOrEqual(ITEM_MIN);
+      const parsed = parseObject({ id: 'a', type: 'image', ...o, ...r, image: 'a'.repeat(64), signature: false });
+      expect(parsed).not.toBeNull();
+      // Also a plain shrink that lands near, not at, the floor.
+      const near = resizeFromCorner(o, corners[i % 4], -(o.width - ITEM_MIN * 1.01) * rand(), -(o.height - ITEM_MIN * 1.01) * rand());
+      expect(Math.min(near.width, near.height)).toBeGreaterThanOrEqual(ITEM_MIN);
+    }
+  });
+
+  it('sets the shorter side to exactly ITEM_MIN at the floor, keeping the aspect ratio', () => {
+    const r = resizeFromCorner({ x: 0, y: 0, width: 137.3, height: 61.9, rotation: 17 }, 'se', -900, -900);
+    expect(r.height).toBe(ITEM_MIN);
+    expect(r.width).toBeCloseTo((ITEM_MIN * 137.3) / 61.9, 9);
+  });
+});
+
+describe('fitItemSize', () => {
+  it('keeps the aspect ratio and fits within the maximum', () => {
+    const r = fitItemSize(1200, 600, 306, 396);
+    near(r.width, 306);
+    near(r.height, 153);
+    const tall = fitItemSize(600, 1200, 306, 396);
+    near(tall.height, 396);
+    near(tall.width, 198);
+  });
+
+  it('does not enlarge a small image', () => {
+    expect(fitItemSize(100, 50, 306, 396)).toEqual({ width: 100, height: 50 });
+  });
+
+  it('raises the shorter side to ITEM_MIN when fitting would go below it', () => {
+    const r = fitItemSize(1000, 5, 306, 396);
+    expect(r.height).toBe(ITEM_MIN);
+    near(r.width, 2400);
+    const tiny = fitItemSize(5, 5, 306, 396);
+    expect(tiny).toEqual({ width: ITEM_MIN, height: ITEM_MIN });
+  });
+});

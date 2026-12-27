@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Leaflet's text in the reading structure of tagged PDFs. Each box is one /P structure element
-// (marked /LeafletId) placed after the page's own content in the structure tree, and the box's
-// marked content carries the element's MCID. Saving a restored page takes its elements out again.
+// Leaflet's objects in the reading structure of tagged PDFs. Each text box is one /P structure
+// element, each picture or signature one /Figure with alternate text (all marked /LeafletId),
+// placed after the page's own content in the structure tree, and the object's marked content
+// carries the element's MCID. Saving a restored page takes its elements out again.
 import type { PDFDocument, PDFObject } from 'mupdf';
 
 /** The deepest structure or parent tree level walked. */
@@ -175,24 +176,27 @@ function insertKids(doc: PDFDocument, holder: PDFObject, after: PDFObject | null
   holder.put('K', array);
 }
 
+/** What to tag: a text box is a `P`, a picture or signature a `Figure` with `alt` as its alternate text. */
+export type TagItem = { id: string; role: 'P' | 'Figure'; alt?: string };
+
 /**
- * Adds one /P structure element per id (with /Pg the page, /K its MCID and /LeafletId the id) to the
- * structure tree, after the page's own elements, and returns the MCIDs in the same order. The parent
+ * Adds one structure element per item (`/S` its role, with /Pg the page, /K its MCID, /LeafletId the
+ * id and, when given, /Alt) to the structure tree, after the page's own elements, and returns the MCIDs in the same order. The parent
  * tree maps each MCID to its element, under the page's /StructParents (a page without one gets the
  * next free key). `page` must be a reference to the page (`doc.findPage`), and the document tagged.
  * MCIDs start past those the page's content already uses. Any failure is thrown as a
  * `TaggingError`; the structure may then be half changed, so the caller drops that copy of the document.
  */
-export function tagPage(doc: PDFDocument, page: PDFObject, ids: string[]): number[] {
+export function tagPage(doc: PDFDocument, page: PDFObject, tagItems: TagItem[]): number[] {
   try {
-    return addElements(doc, page, ids);
+    return addElements(doc, page, tagItems);
   } catch (e) {
     throw new TaggingError(e);
   }
 }
 
-function addElements(doc: PDFDocument, page: PDFObject, ids: string[]): number[] {
-  if (ids.length === 0) return [];
+function addElements(doc: PDFDocument, page: PDFObject, tagItems: TagItem[]): number[] {
+  if (tagItems.length === 0) return [];
   const ref = rootRef(doc);
   const root = direct(ref);
   if (!root.isDictionary()) throw new Error('The document has no structure tree');
@@ -231,14 +235,15 @@ function addElements(doc: PDFDocument, page: PDFObject, ids: string[]): number[]
   const first = Math.max(old.length, highestMcid(page) + 1);
 
   const slot = slotFor(root, ref, last);
-  const elements = ids.map((id, i) => {
+  const elements = tagItems.map(({ id, role, alt }, i) => {
     const element = doc.newDictionary();
     element.put('Type', doc.newName('StructElem'));
-    element.put('S', doc.newName('P'));
+    element.put('S', doc.newName(role));
     element.put('P', slot.parent);
     element.put('Pg', page);
     element.put('K', doc.newInteger(first + i));
     element.put('LeafletId', doc.newString(id));
+    if (alt !== undefined) element.put('Alt', doc.newString(alt));
     return doc.addObject(element);
   });
   insertKids(doc, slot.holder, slot.after, elements);

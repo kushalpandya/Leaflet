@@ -4,9 +4,19 @@
 // Reads resolve null or an empty list and writes resolve false when the browser refuses.
 import type { PageObject } from '../engine/types';
 import { sha256 } from './hash';
-import { fitsAfter, oldEnoughToSweep, pickEvictions, writeThenEvict } from './policy';
+import {
+  fitsAfter,
+  imagesInUse,
+  imagesToSweep,
+  oldEnoughToSweep,
+  pickEvictions,
+  signaturesToDrop,
+  writeThenEvict,
+  type RememberedSignature,
+} from './policy';
 
 export { sha256 };
+export type { RememberedSignature };
 
 /** One remembered document, as version 1 (plan 1c) stored it. `page` is the 1-based page last read. */
 export type RecentMetaV1 = {
@@ -70,13 +80,17 @@ type CurrentRow = RecentMetaV2 & { handle: FileSystemFileHandle | null };
 type Patch = Partial<Omit<RecentMetaV2, 'v' | 'id'>>;
 
 const DB_NAME = 'leaflet';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const RECENTS = 'recents';
 const THUMBNAILS = 'thumbnails';
 /** Edits per document (StoredEdits). New in version 2. */
 const EDITS = 'edits';
 /** Bytes for browsers whose Origin Private File System can't write (Safari before 26, some private modes). */
 const FILES = 'files';
+/** Pictures placed on pages, by the SHA-256 of their bytes (StoredImage). New in version 3. */
+const IMAGES = 'images';
+/** Remembered signatures, key `id` (RememberedSignature). New in version 3. Not tied to any document. */
+const SIGNATURES = 'signatures';
 const DIRECTORY = 'recents';
 
 /** Ids whose bytes are being written before their row exists, so the orphan sweep leaves them alone. */
@@ -202,6 +216,10 @@ function database(): Promise<IDBDatabase> {
           // Rows are upgraded lazily (toCurrent); rows without a saved hash are simply not in the index.
           request.transaction!.objectStore(RECENTS).createIndex('savedSha256', 'savedSha256');
           db.createObjectStore(EDITS);
+        }
+        if (event.oldVersion < 3) {
+          db.createObjectStore(IMAGES);
+          db.createObjectStore(SIGNATURES, { keyPath: 'id' });
         }
       };
       request.onsuccess = () => {
@@ -693,12 +711,12 @@ export async function replaceBytes(
 }
 
 /** Stored as raw bytes and a type, since some browsers' IndexedDB can't hold a Blob. */
-type StoredImage = { type: string; data: ArrayBuffer };
+type StoredThumbnail = { type: string; data: ArrayBuffer };
 
 /** Stores a document's thumbnail. False when the browser refused. */
 export async function putThumbnail(id: string, image: Blob): Promise<boolean> {
   try {
-    const stored: StoredImage = { type: image.type, data: await image.arrayBuffer() };
+    const stored: StoredThumbnail = { type: image.type, data: await image.arrayBuffer() };
     await transact(THUMBNAILS, 'readwrite', (tx) => void tx.objectStore(THUMBNAILS).put(stored, id));
     return true;
   } catch {
@@ -708,12 +726,107 @@ export async function putThumbnail(id: string, image: Blob): Promise<boolean> {
 
 export async function getThumbnail(id: string): Promise<Blob | null> {
   try {
-    const stored = await transact<StoredImage | undefined>(THUMBNAILS, 'readonly', (tx) =>
+    const stored = await transact<StoredThumbnail | undefined>(THUMBNAILS, 'readonly', (tx) =>
       tx.objectStore(THUMBNAILS).get(id),
     );
     return stored ? new Blob([stored.data], { type: stored.type }) : null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * A picture placed on a page, in the `images` store under the hash of its encoded bytes. `data` is
+ * the Blob itself first (Safari keeps it on disk); an ArrayBuffer where the browser refuses Blobs.
+ * `at` is when it was last placed, so the sweep leaves any picture just placed, new or stored before.
+ */
+export type StoredImage = { type: 'image/jpeg' | 'image/png'; data: Blob | ArrayBuffer; at: number };
+
+/**
+ * Stores a picture under its hash. Content-addressed: a hash that is already stored keeps its bytes
+ * and only has `at` refreshed to now (get and put in one transaction), so one picture placed many
+ * times, or restored from a saved file under its recorded hash, is kept once, and the sweep's grace
+ * period protects it from the moment it is placed again. True when it is stored; false when the
+ * browser refused.
+ */
+export async function putImage(hash: string, type: StoredImage['type'], data: Blob): Promise<boolean> {
+  try {
+    try {
+      await writeImage(hash, type, data);
+    } catch (err) {
+      if (isQuotaError(err)) throw err;
+      // Playwright's WebKit refuses Blobs: the bytes themselves.
+      await writeImage(hash, type, await data.arrayBuffer());
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Refreshes the time of a stored picture, else stores `data`, in one transaction. */
+async function writeImage(hash: string, type: StoredImage['type'], data: Blob | ArrayBuffer): Promise<void> {
+  await transact(IMAGES, 'readwrite', (tx) => {
+    const store = tx.objectStore(IMAGES);
+    const existing = store.get(hash);
+    existing.onsuccess = () => {
+      const row = existing.result as StoredImage | undefined;
+      const stored: StoredImage = row ? { ...row, at: Date.now() } : { type, data, at: Date.now() };
+      store.put(stored, hash);
+      tx.commit?.();
+    };
+  });
+}
+
+/** The stored picture with this hash, as a Blob of its type. Null when it isn't stored (or storage fails). */
+export async function getImage(hash: string): Promise<Blob | null> {
+  try {
+    const stored = await transact<StoredImage | undefined>(IMAGES, 'readonly', (tx) => tx.objectStore(IMAGES).get(hash));
+    if (!stored) return null;
+    return new Blob([stored.data], { type: stored.type });
+  } catch {
+    return null;
+  }
+}
+
+/** Remembered signatures, newest first. Empty when there are none (or storage fails). */
+export async function listSignatures(): Promise<RememberedSignature[]> {
+  try {
+    const rows = await transact<RememberedSignature[]>(SIGNATURES, 'readonly', (tx) => tx.objectStore(SIGNATURES).getAll());
+    return rows.sort((a, b) => b.at - a.at);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Remembers a signature (replacing one with the same id) with a fresh time, then forgets the oldest
+ * beyond MAX_SIGNATURES, in one transaction. Signatures belong to no document: removing or clearing
+ * recent documents leaves them. False when the browser refused.
+ */
+export async function rememberSignature(sig: Omit<RememberedSignature, 'at'>): Promise<boolean> {
+  try {
+    await transact(SIGNATURES, 'readwrite', (tx) => {
+      const store = tx.objectStore(SIGNATURES);
+      store.put({ ...sig, at: Date.now() } as RememberedSignature);
+      const all = store.getAll();
+      all.onsuccess = () => {
+        for (const id of signaturesToDrop(all.result as RememberedSignature[])) store.delete(id);
+        tx.commit?.();
+      };
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Forgets one remembered signature. Its picture goes with the next sweep, once nothing else uses it. */
+export async function forgetSignature(id: string): Promise<void> {
+  try {
+    await transact(SIGNATURES, 'readwrite', (tx) => void tx.objectStore(SIGNATURES).delete(id));
+  } catch {
+    // Best effort.
   }
 }
 
@@ -811,6 +924,7 @@ async function sweepOrphansNow(): Promise<void> {
       // Best effort.
     }
   }
+  await sweepImages(now);
   try {
     // Async iteration of directories is missing from TypeScript's DOM types.
     const dir = (await directory()) as FileSystemDirectoryHandle & { keys(): AsyncIterable<string> };
@@ -824,6 +938,59 @@ async function sweepOrphansNow(): Promise<void> {
         .catch(() => null);
       if (!oldEnoughToSweep(modified, now)) continue;
       if (await stillOrphan(name)) await removeFile(name);
+    }
+  } catch {
+    // Best effort.
+  }
+}
+
+/** Hashes every stored edits row, stash and remembered signature refers to. Throws when storage can't be read. */
+async function imagesReferenced(): Promise<Set<string>> {
+  const objects: PageObject[][] = [];
+  await transact(EDITS, 'readonly', (tx) => {
+    const cursor = tx.objectStore(EDITS).openCursor();
+    cursor.onsuccess = () => {
+      const at = cursor.result;
+      if (!at) return;
+      const edits = asEdits(at.value);
+      if (edits) objects.push(edits.objects);
+      at.continue();
+    };
+  });
+  for (const id of stashedIds()) {
+    const stash = readStash(id);
+    if (stash) objects.push(stash.objects);
+  }
+  const signatures = await transact<RememberedSignature[]>(SIGNATURES, 'readonly', (tx) => tx.objectStore(SIGNATURES).getAll());
+  return imagesInUse(objects, signatures);
+}
+
+/**
+ * Deletes stored pictures that no stored edits (any document's, or a stash), and no remembered
+ * signature, refer to, and that are old enough (SWEEP_GRACE_MS) for another tab not to be about to
+ * add an object that does. Placing a picture refreshes its `at` (putImage), so a picture placed
+ * again is protected by the grace period; what is referenced is still read again just before
+ * deleting, for edits another tab wrote meanwhile. When storage can't be read the sweep does
+ * nothing: deleting a picture a document needs is the one mistake it must not make.
+ */
+async function sweepImages(now: number): Promise<void> {
+  try {
+    const rows: { hash: string; at: number | null }[] = [];
+    await transact(IMAGES, 'readonly', (tx) => {
+      const cursor = tx.objectStore(IMAGES).openCursor();
+      cursor.onsuccess = () => {
+        const at = cursor.result;
+        if (!at) return;
+        const value = at.value as StoredImage | undefined;
+        rows.push({ hash: String(at.key), at: typeof value?.at === 'number' ? value.at : null });
+        at.continue();
+      };
+    });
+    const candidates = imagesToSweep(rows, await imagesReferenced(), now);
+    if (candidates.length === 0) return;
+    const referenced = await imagesReferenced();
+    for (const hash of candidates.filter((hash) => !referenced.has(hash))) {
+      await transact(IMAGES, 'readwrite', (tx) => void tx.objectStore(IMAGES).delete(hash));
     }
   } catch {
     // Best effort.

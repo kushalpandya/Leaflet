@@ -2,7 +2,7 @@
 import { expect, test } from 'vitest';
 import { EngineClient, EngineError, type WorkerLike } from '../../src/engine/client';
 import type { Request, Response } from '../../src/engine/protocol';
-import type { RenderedPage, TextObject } from '../../src/engine/types';
+import type { ImageObject, RenderedPage, TextObject } from '../../src/engine/types';
 import { FONT_MENU, fontFileUrl, fontKey } from '../../src/text/fonts';
 
 /** Records posted messages and lets the test reply as the worker would. */
@@ -219,4 +219,134 @@ test('a font that fails to load is fetched again on the next save', async () => 
   await expect(client.save([textBox])).rejects.toThrow('offline');
   expect(calls).toBe(2);
   expect(worker.posted).toHaveLength(0);
+});
+
+const HASH_A = 'a'.repeat(64);
+const HASH_B = 'b'.repeat(64);
+function picture(image: string, id = 'p'): ImageObject {
+  return { id, type: 'image', page: 0, x: 0, y: 0, width: 50, height: 20, rotation: 0, image, signature: false };
+}
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+test('save sends each image once', async () => {
+  const worker = new FakeWorker();
+  const client = new EngineClient(worker);
+  const asked: string[] = [];
+  const bytes = async (hash: string) => {
+    asked.push(hash);
+    return new Uint8Array([hash === HASH_A ? 1 : 2]);
+  };
+  const first = client.save([picture(HASH_A, 'one'), picture(HASH_A, 'two')], bytes);
+  await tick();
+  expect(asked).toEqual([HASH_A]);
+  const images = worker.posted[0];
+  expect(images.message).toMatchObject({ op: 'images', files: { [HASH_A]: new Uint8Array([1]) } });
+  expect(images.transfer).toHaveLength(1);
+  worker.reply({ id: images.message.id, ok: true, value: undefined });
+  await tick();
+  expect(worker.posted[1].message).toMatchObject({ op: 'save' });
+  worker.reply({ id: worker.posted[1].message.id, ok: true, value: new Uint8Array([1]) });
+  await first;
+
+  // A second save needing that hash and a new one sends only the new one.
+  void client.save([picture(HASH_A), picture(HASH_B, 'q')], bytes);
+  await tick();
+  expect(asked).toEqual([HASH_A, HASH_B]);
+  expect(worker.posted.map((p) => p.message.op)).toEqual(['images', 'save', 'images']);
+  expect(worker.posted[2].message).toMatchObject({ op: 'images', files: { [HASH_B]: new Uint8Array([2]) } });
+});
+
+test('a save waits for an image another save is still loading', async () => {
+  const worker = new FakeWorker();
+  const client = new EngineClient(worker);
+  let release!: (bytes: Uint8Array) => void;
+  let reads = 0;
+  const bytes = () => {
+    reads++;
+    return new Promise<Uint8Array>((resolve) => (release = resolve));
+  };
+  void client.save([picture(HASH_A)], bytes);
+  void client.save([picture(HASH_A)], bytes);
+  await tick();
+  expect(worker.posted).toHaveLength(0);
+  release(new Uint8Array([1]));
+  await tick();
+  expect(worker.posted.map((p) => p.message.op)).toEqual(['images']);
+  worker.reply({ id: worker.posted[0].message.id, ok: true, value: undefined });
+  await tick();
+  expect(worker.posted.map((p) => p.message.op)).toEqual(['images', 'save', 'save']);
+  expect(reads).toBe(1);
+});
+
+test('an image whose bytes are missing rejects with its code and does not save', async () => {
+  const worker = new FakeWorker();
+  const client = new EngineClient(worker);
+  const result = client.save([picture(HASH_A)], async () => null);
+  await expect(result).rejects.toMatchObject({ name: 'EngineError', code: 'missing-image' });
+  expect(worker.posted).toHaveLength(0);
+  // Asked for again by the next save, which can succeed once the bytes exist.
+  let found = false;
+  const again = client.save([picture(HASH_A)], async () => (found ? new Uint8Array([1]) : null));
+  await expect(again).rejects.toMatchObject({ code: 'missing-image' });
+  found = true;
+  void client.save([picture(HASH_A)], async () => new Uint8Array([1]));
+  await tick();
+  expect(worker.posted.map((p) => p.message.op)).toEqual(['images']);
+});
+
+test('a save the worker fails for a missing image has the same code', async () => {
+  const worker = new FakeWorker();
+  const client = new EngineClient(worker);
+  const result = client.render(0, 1);
+  worker.reply({ id: worker.posted[0].message.id, ok: false, error: `missing-image:${HASH_A}` });
+  await expect(result).rejects.toMatchObject({ code: 'missing-image' });
+});
+
+test('an imageBytes that throws rejects the save, and is asked again next time', async () => {
+  const worker = new FakeWorker();
+  const client = new EngineClient(worker);
+  const broken = () => {
+    throw new Error('storage is gone');
+  };
+  await expect(client.save([picture(HASH_A)], broken)).rejects.toMatchObject({ name: 'EngineError', message: 'storage is gone' });
+  expect(worker.posted).toHaveLength(0);
+  void client.save([picture(HASH_A)], async () => new Uint8Array([1]));
+  await tick();
+  expect(worker.posted.map((p) => p.message.op)).toEqual(['images']);
+});
+
+test('the caller keeps the bytes it handed over', async () => {
+  const worker = new FakeWorker();
+  const client = new EngineClient(worker);
+  const cached = new Uint8Array([1, 2, 3]);
+  void client.save([picture(HASH_A)], async () => cached);
+  await tick();
+  const sent = worker.posted[0];
+  // A copy goes to the worker, so transferring it leaves the caller's cache alone.
+  const files = (sent.message as Extract<Request, { op: 'images' }>).files;
+  expect(files[HASH_A]).toEqual(cached);
+  expect(files[HASH_A].buffer).not.toBe(cached.buffer);
+  expect(sent.transfer).toEqual([files[HASH_A].buffer]);
+});
+
+test('opening or closing a document makes the next save send its images again', async () => {
+  for (const forget of ['open', 'close'] as const) {
+    const worker = new FakeWorker();
+    const client = new EngineClient(worker);
+    let reads = 0;
+    const bytes = async () => {
+      reads++;
+      return new Uint8Array([1]);
+    };
+    void client.save([picture(HASH_A)], bytes);
+    await tick();
+    worker.reply({ id: worker.posted[0].message.id, ok: true, value: undefined });
+    await tick();
+    expect(reads).toBe(1);
+    void (forget === 'open' ? client.open(new Uint8Array([1])) : client.close());
+    void client.save([picture(HASH_A)], bytes);
+    await tick();
+    expect(reads, forget).toBe(2);
+    expect(worker.posted.map((p) => p.message.op).filter((op) => op === 'images')).toHaveLength(2);
+  }
 });

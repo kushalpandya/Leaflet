@@ -44,10 +44,12 @@
 <!-- Inert while another tab edits the document: the boxes show, but can't be selected or changed. -->
 <div class={['layer', { placing: editor.tool === 'text' }]} data-scale={scale} inert={session.readOnly} {onclick}>
   {#each objects as obj (obj.id)}
-    <TextBox {obj} {scale} pageWidth={page.width} pageHeight={page.height} bind:box={elements[obj.id]} />
-    <!-- Right after its box, so Tab goes from the box to its bar. It floats (fixed), so the layer never clips it. -->
-    {#if editor.selected === obj.id && !session.readOnly}
-      <FormatBar {obj} {scale} anchor={elements[obj.id] ?? null} />
+    {#if obj.type === 'text'}
+      <TextBox {obj} {scale} pageWidth={page.width} pageHeight={page.height} bind:box={elements[obj.id]} />
+      <!-- Right after its box, so Tab goes from the box to its bar. It floats (fixed), so the layer never clips it. -->
+      {#if editor.selected === obj.id && !session.readOnly}
+        <FormatBar {obj} {scale} anchor={elements[obj.id] ?? null} />
+      {/if}
     {/if}
   {/each}
 </div>

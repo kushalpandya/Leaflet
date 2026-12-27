@@ -2,9 +2,11 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { expect } from 'vitest';
-import { PDFDocument } from 'mupdf';
+import { ColorSpace, Image, PDFDocument, Pixmap } from 'mupdf';
+import type { Dispatcher } from '../../src/engine/dispatch';
 import { openPdf } from '../../src/engine/document';
-import type { DocInfo, OpenOutcome, RenderedPage } from '../../src/engine/types';
+import { sha256Hex } from '../../src/engine/sha256';
+import type { DocInfo, ImageObject, InkObject, OpenOutcome, RenderedPage } from '../../src/engine/types';
 
 const OUT = fileURLToPath(new URL('../fixtures/out/', import.meta.url));
 
@@ -66,5 +68,120 @@ export function decompressed(bytes: Uint8Array): string {
   } finally {
     buf.destroy();
     doc.destroy();
+  }
+}
+
+/** A 40 by 20 PNG: the left half opaque blue, the right half fully transparent. */
+export function pngFixture(): Uint8Array {
+  const pixmap = new Pixmap(ColorSpace.DeviceRGB, [0, 0, 40, 20], true);
+  try {
+    const px = pixmap.getPixels();
+    // (clear() leaves the alpha opaque, so every sample is set here.)
+    for (let y = 0; y < 20; y++) {
+      for (let x = 0; x < 40; x++) {
+        const i = (y * 40 + x) * 4;
+        px[i] = 0;
+        px[i + 1] = 0;
+        px[i + 2] = x < 20 ? 255 : 0;
+        px[i + 3] = x < 20 ? 255 : 0;
+      }
+    }
+    return pixmap.asPNG();
+  } finally {
+    pixmap.destroy();
+  }
+}
+
+/** A 40 by 20 JPEG, opaque mid grey. */
+export function jpegFixture(): Uint8Array {
+  const pixmap = new Pixmap(ColorSpace.DeviceRGB, [0, 0, 40, 20], false);
+  try {
+    pixmap.clear(100);
+    return pixmap.asJPEG(90);
+  } finally {
+    pixmap.destroy();
+  }
+}
+
+/** A 200 by 100 pt page filled red. */
+export function redPage(): Uint8Array {
+  const doc = new PDFDocument();
+  try {
+    doc.insertPage(-1, doc.addPage([0, 0, 200, 100], 0, {}, '1 0 0 rg 0 0 200 100 re f'));
+    const buf = doc.saveToBuffer('compress');
+    try {
+      return buf.asUint8Array().slice();
+    } finally {
+      buf.destroy();
+    }
+  } finally {
+    doc.destroy();
+  }
+}
+
+export const PNG = pngFixture();
+export const JPEG = jpegFixture();
+export const PNG_HASH = sha256Hex(PNG);
+export const JPEG_HASH = sha256Hex(JPEG);
+/** The two fixture images by hash, as the client hands them to the worker. */
+export const IMAGE_FILES = (): Record<string, Uint8Array> => ({ [PNG_HASH]: PNG.slice(), [JPEG_HASH]: JPEG.slice() });
+
+export function imageObject(o: Partial<ImageObject> = {}): ImageObject {
+  return { id: 'img1', type: 'image', page: 0, x: 50, y: 60, width: 100, height: 50, rotation: 0, image: JPEG_HASH, signature: false, ...o };
+}
+
+export function inkObject(o: Partial<InkObject> = {}): InkObject {
+  return {
+    id: 'ink1',
+    type: 'ink',
+    page: 0,
+    x: 50,
+    y: 60,
+    width: 100,
+    height: 40,
+    rotation: 0,
+    color: '#2A1E17',
+    strokes: [{ points: [[0.1, 0.5, 0.5], [0.5, 0.5, 0.5], [0.9, 0.5, 0.5]] }],
+    ...o,
+  };
+}
+
+/** Hands the dispatcher image bytes by hash, as the client would. */
+export function sendImages(handle: Dispatcher, files: Record<string, Uint8Array> = IMAGE_FILES()): void {
+  const r = handle({ id: 94, op: 'images', files });
+  if (!r.response.ok) throw new Error(r.response.error);
+}
+
+/** A 16 by 8 PNG whose alpha rises across its width and whose colour varies, so partly transparent pixels are tested too. */
+export function rampPngFixture(): Uint8Array {
+  const pixmap = new Pixmap(ColorSpace.DeviceRGB, [0, 0, 16, 8], true);
+  try {
+    const px = pixmap.getPixels();
+    for (let y = 0; y < 8; y++) {
+      for (let x = 0; x < 16; x++) {
+        const i = (y * 16 + x) * 4;
+        const a = Math.round((x / 15) * 255);
+        // Colour is stored premultiplied by alpha in a MuPDF pixmap.
+        px[i] = Math.round((x * 16 * a) / 255);
+        px[i + 1] = Math.round((y * 32 * a) / 255);
+        px[i + 2] = Math.round((200 * a) / 255);
+        px[i + 3] = a;
+      }
+    }
+    return pixmap.asPNG();
+  } finally {
+    pixmap.destroy();
+  }
+}
+
+/** The samples of a PNG or JPEG as MuPDF decodes it: size, samples per pixel and every sample. */
+export function decodedPixels(bytes: Uint8Array): { width: number; height: number; n: number; samples: number[] } {
+  const image = new Image(bytes);
+  const pixmap = image.toPixmap();
+  try {
+    return { width: pixmap.getWidth(), height: pixmap.getHeight(), n: pixmap.getNumberOfComponents(), samples: Array.from(pixmap.getPixels()) };
+  } finally {
+    pixmap.destroy();
+    image.destroy();
   }
 }

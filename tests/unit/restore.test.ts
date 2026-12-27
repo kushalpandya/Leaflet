@@ -20,8 +20,8 @@ function box(id: string, page: number): PageObject {
 }
 
 const restorable: RestorablePage[] = [
-  { page: 0, objects: [box('a', 0), box('b', 0)] },
-  { page: 1, objects: [box('c', 1)] },
+  { page: 0, objects: [box('a', 0), box('b', 0)], images: [] },
+  { page: 1, objects: [box('c', 1)], images: [] },
 ];
 
 const stored = (objects: PageObject[], restored?: number[]): StoredEdits => ({ v: 2, objects, dirty: false, at: 1, ...(restored ? { restored } : {}) });

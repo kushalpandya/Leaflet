@@ -2,15 +2,28 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
-import { PDFDocument, type PDFObject } from 'mupdf';
+import { ColorSpace, PDFDocument, Pixmap, type PDFObject } from 'mupdf';
 import { createDispatcher, type Dispatcher } from '../../src/engine/dispatch';
 import { postScriptName, stackBalance } from '../../src/engine/draw';
 import { fontsFor } from '../../src/engine/objects';
+import { sha256Hex } from '../../src/engine/sha256';
 import type { Response } from '../../src/engine/protocol';
 import type { DocInfo, OpenOutcome, PageObject, RenderedPage, TextObject } from '../../src/engine/types';
 import { FONT_MENU, fontFileUrl } from '../../src/text/fonts';
 import { layoutText, type TextStyle } from '../../src/text/layout';
-import { decompressed, fixture, pageText } from './helpers';
+import {
+  decompressed,
+  fixture,
+  imageObject,
+  inkObject,
+  JPEG,
+  JPEG_HASH,
+  pageText,
+  PNG,
+  PNG_HASH,
+  redPage,
+  sendImages,
+} from './helpers';
 
 const PUBLIC = fileURLToPath(new URL('../../public/', import.meta.url));
 const STYLE: TextStyle = { font: FONT_MENU[0].id, bold: false, italic: false, size: 12, align: 'left', underline: false };
@@ -41,6 +54,7 @@ function opened(name: string, password?: string): Dispatcher {
 
 function save(handle: Dispatcher, objects: PageObject[]): Uint8Array {
   loadFonts(handle, objects);
+  if (objects.some((o) => o.type === 'image')) sendImages(handle);
   return value<Uint8Array>(handle({ id: 91, op: 'save', objects }));
 }
 
@@ -495,4 +509,320 @@ test('objects stored without underline save as not underlined', () => {
   const bytes = saveWith('plain.pdf', [obj]);
   expect(extractText(bytes, 0)).toContain('Old box');
   expect(underlines(bytes).rects).toEqual([]);
+});
+
+// ---- images and ink ----
+
+const render = (handle: Dispatcher, scale: number) => value<RenderedPage>(handle({ id: 93, op: 'render', index: 0, scale }));
+
+/** The saved file opened in a dispatcher. */
+function reopened(bytes: Uint8Array): Dispatcher {
+  const handle = createDispatcher();
+  value(handle({ id: 1, op: 'open', bytes }));
+  return handle;
+}
+
+/** The box (in points) of the pixels that differ between two renders of one page at `scale`, or null when none do. */
+function changedBox(a: RenderedPage, b: RenderedPage, scale: number, threshold = 8) {
+  let x0 = Infinity;
+  let y0 = Infinity;
+  let x1 = -Infinity;
+  let y1 = -Infinity;
+  for (let y = 0; y < a.height; y++) {
+    for (let x = 0; x < a.width; x++) {
+      const i = (y * a.width + x) * 4;
+      const d = Math.abs(a.data[i] - b.data[i]) + Math.abs(a.data[i + 1] - b.data[i + 1]) + Math.abs(a.data[i + 2] - b.data[i + 2]);
+      if (d < threshold) continue;
+      x0 = Math.min(x0, x);
+      y0 = Math.min(y0, y);
+      x1 = Math.max(x1, x + 1);
+      y1 = Math.max(y1, y + 1);
+    }
+  }
+  return x0 === Infinity ? null : { x0: x0 / scale, y0: y0 / scale, x1: x1 / scale, y1: y1 / scale };
+}
+
+/** Where the objects show on `name`'s first page: the changed pixels of a render at scale 4. */
+function drawnBox(name: string, objects: PageObject[]) {
+  const before = render(opened(name), 4);
+  const after = render(reopened(save(opened(name), objects)), 4);
+  return changedBox(before, after, 4);
+}
+
+function imageXObject(bytes: Uint8Array, index = 0, name = 'LeafletImg1'): { doc: PDFDocument; image: PDFObject } {
+  const doc = new PDFDocument(bytes);
+  return { doc, image: doc.findPage(index).getInheritable('Resources').get('XObject').get(name) };
+}
+
+test('an image is drawn at its place', () => {
+  const objects = [imageObject({ x: 50, y: 60, width: 100, height: 50 })];
+  const box = drawnBox('plain.pdf', objects)!;
+  expect(Math.abs(box.x0 - 50)).toBeLessThan(0.5);
+  expect(Math.abs(box.y0 - 60)).toBeLessThan(0.5);
+  expect(Math.abs(box.x1 - 150)).toBeLessThan(0.5);
+  expect(Math.abs(box.y1 - 110)).toBeLessThan(0.5);
+  const text = decompressed(saveWith('plain.pdf', objects));
+  expect(text).toMatch(/\/Leaflet <<\/Id \(img1\)>> BDC[\s\S]*?\/LeafletImg1 Do/);
+});
+
+test('an image is upright, not mirrored', () => {
+  // Opaque blue in the top-left quarter only, over a red page.
+  const pixmap = new Pixmap(ColorSpace.DeviceRGB, [0, 0, 40, 20], true);
+  const px = pixmap.getPixels();
+  for (let y = 0; y < 20; y++) {
+    for (let x = 0; x < 40; x++) {
+      const i = (y * 40 + x) * 4;
+      const on = x < 20 && y < 10;
+      px[i] = px[i + 1] = 0;
+      px[i + 2] = on ? 255 : 0;
+      px[i + 3] = on ? 255 : 0;
+    }
+  }
+  const quarter = pixmap.asPNG();
+  pixmap.destroy();
+  const hash = sha256Hex(quarter);
+  const handle = createDispatcher();
+  value(handle({ id: 1, op: 'open', bytes: redPage() }));
+  sendImages(handle, { [hash]: quarter });
+  const bytes = value<Uint8Array>(handle({ id: 2, op: 'save', objects: [imageObject({ image: hash, x: 0, y: 0, width: 200, height: 100 })] }));
+  const r = render(reopened(bytes), 1);
+  const at = (x: number, y: number) => Array.from(r.data.subarray((y * r.width + x) * 4, (y * r.width + x) * 4 + 3));
+  expect(at(50, 25)).toEqual([0, 0, 255]);
+  expect(at(150, 25)).toEqual([255, 0, 0]);
+  expect(at(50, 75)).toEqual([255, 0, 0]);
+  expect(at(150, 75)).toEqual([255, 0, 0]);
+});
+
+test('a rotated image keeps its centre', () => {
+  const rotated = [imageObject({ x: 50, y: 60, width: 100, height: 50, rotation: 90 })];
+  const box = drawnBox('plain.pdf', rotated)!;
+  expect(Math.abs((box.x0 + box.x1) / 2 - 100)).toBeLessThan(0.5);
+  expect(Math.abs((box.y0 + box.y1) / 2 - 85)).toBeLessThan(0.5);
+  expect(Math.abs(box.x1 - box.x0 - 50)).toBeLessThan(0.5);
+  expect(Math.abs(box.y1 - box.y0 - 100)).toBeLessThan(0.5);
+});
+
+test('an image on a rotated page is where it shows', () => {
+  // rotated.pdf is A4 with /Rotate 90: 842 by 595 as shown.
+  const box = drawnBox('rotated.pdf', [imageObject({ x: 300, y: 200, width: 100, height: 50 })])!;
+  expect(Math.abs(box.x0 - 300)).toBeLessThan(0.5);
+  expect(Math.abs(box.y0 - 200)).toBeLessThan(0.5);
+  expect(Math.abs(box.x1 - 400)).toBeLessThan(0.5);
+  expect(Math.abs(box.y1 - 250)).toBeLessThan(0.5);
+  const turned = drawnBox('rotated.pdf', [imageObject({ x: 300, y: 200, width: 100, height: 50, rotation: 90 })])!;
+  expect(Math.abs((turned.x0 + turned.x1) / 2 - 350)).toBeLessThan(0.5);
+  expect(Math.abs((turned.y0 + turned.y1) / 2 - 225)).toBeLessThan(0.5);
+  expect(Math.abs(turned.x1 - turned.x0 - 50)).toBeLessThan(0.5);
+});
+
+test('JPEG is embedded as is', () => {
+  const { doc, image } = imageXObject(saveWith('plain.pdf', [imageObject({ image: JPEG_HASH })]));
+  try {
+    expect(image.get('Subtype').asName()).toBe('Image');
+    expect(image.get('Filter').asName()).toBe('DCTDecode');
+    const raw = image.readRawStream();
+    try {
+      expect(Buffer.from(raw.asUint8Array()).equals(Buffer.from(JPEG))).toBe(true);
+    } finally {
+      raw.destroy();
+    }
+  } finally {
+    doc.destroy();
+  }
+});
+
+test('PNG keeps its transparency', () => {
+  const handle = createDispatcher();
+  value(handle({ id: 1, op: 'open', bytes: redPage() }));
+  sendImages(handle);
+  const bytes = value<Uint8Array>(handle({ id: 2, op: 'save', objects: [imageObject({ image: PNG_HASH, x: 0, y: 0, width: 200, height: 100 })] }));
+  const { doc, image } = imageXObject(bytes);
+  try {
+    expect(image.get('SMask').isNull()).toBe(false);
+  } finally {
+    doc.destroy();
+  }
+  const r = render(reopened(bytes), 1);
+  const at = (x: number, y: number) => Array.from(r.data.subarray((y * r.width + x) * 4, (y * r.width + x) * 4 + 3));
+  expect(at(50, 50)).toEqual([0, 0, 255]); // the opaque half
+  expect(at(150, 50)).toEqual([255, 0, 0]); // red shows through the transparent half
+});
+
+test('the same image twice is embedded once', () => {
+  const bytes = saveWith('plain.pdf', [imageObject({ id: 'a' }), imageObject({ id: 'b', x: 200, y: 200 }), imageObject({ id: 'c', page: 1 })]);
+  const doc = new PDFDocument(bytes);
+  try {
+    const refs = [0, 1].map((p) => doc.findPage(p).getInheritable('Resources').get('XObject').get('LeafletImg1'));
+    expect(refs[0].asIndirect()).toBe(refs[1].asIndirect());
+    let images = 0;
+    for (let n = 1; n < doc.countObjects(); n++) {
+      const o = doc.newIndirect(n);
+      if (o.resolve().isDictionary() && !o.get('Subtype').isNull() && o.get('Subtype').isName() && o.get('Subtype').asName() === 'Image') images++;
+    }
+    expect(images).toBe(1);
+    // Two objects on a page share its one resource name.
+    expect(decompressed(bytes).match(/\/LeafletImg1 Do/g)).toHaveLength(3);
+    expect(decompressed(bytes)).not.toContain('/LeafletImg2');
+  } finally {
+    doc.destroy();
+  }
+});
+
+test('different images get different names on a page', () => {
+  const bytes = saveWith('plain.pdf', [imageObject({ id: 'a', image: JPEG_HASH }), imageObject({ id: 'b', image: PNG_HASH, x: 200 })]);
+  const doc = new PDFDocument(bytes);
+  try {
+    const names: string[] = [];
+    doc.findPage(0).getInheritable('Resources').get('XObject').forEach((_, k) => names.push(String(k)));
+    expect(names.filter((n) => n.startsWith('LeafletImg')).sort()).toEqual(['LeafletImg1', 'LeafletImg2']);
+  } finally {
+    doc.destroy();
+  }
+});
+
+test('an XObject name already on the page is not reused', () => {
+  const taken = (() => {
+    const doc = new PDFDocument(fixture('plain.pdf'));
+    try {
+      const page = doc.findPage(0);
+      const resources = doc.newDictionary();
+      const old = page.getInheritable('Resources').resolve();
+      old.forEach((v, k) => resources.put(k, v));
+      const xobjects = doc.newDictionary();
+      xobjects.put('LeafletImg1', doc.addStream(new Uint8Array([0]), { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 1, 1] }));
+      resources.put('XObject', xobjects);
+      page.put('Resources', resources);
+      const buf = doc.saveToBuffer('compress');
+      try {
+        return buf.asUint8Array().slice();
+      } finally {
+        buf.destroy();
+      }
+    } finally {
+      doc.destroy();
+    }
+  })();
+  const handle = createDispatcher();
+  value(handle({ id: 1, op: 'open', bytes: taken }));
+  const bytes = save(handle, [imageObject()]);
+  const { doc, image } = imageXObject(bytes, 0, 'LeafletImg2');
+  try {
+    expect(image.get('Subtype').asName()).toBe('Image');
+    expect(doc.findPage(0).getInheritable('Resources').get('XObject').get('LeafletImg1').get('Subtype').asName()).toBe('Form');
+  } finally {
+    doc.destroy();
+  }
+});
+
+test('ink is filled outlines', () => {
+  const bytes = saveWith('plain.pdf', [inkObject()]);
+  const text = decompressed(bytes);
+  const rg = /([\d.]+) ([\d.]+) ([\d.]+) rg/.exec(text.slice(text.indexOf('/Leaflet <<')))!;
+  expect(Number(rg[1])).toBeCloseTo(0.165, 2);
+  expect(Number(rg[2])).toBeCloseTo(0.118, 2);
+  expect(Number(rg[3])).toBeCloseTo(0.09, 2);
+  expect(text).toMatch(/\d m \d[\d. -]* l/);
+  expect(text).toMatch(/ h\nf\nQ/);
+  const before = render(opened('plain.pdf'), 4);
+  const after = render(reopened(bytes), 4);
+  // The stroke runs along y = 60 + 20 = 80 from x = 60 to x = 140.
+  const dark = (r: RenderedPage, x: number, y: number) => r.data[(Math.round(y * 4) * r.width + Math.round(x * 4)) * 4] < 120;
+  expect(dark(after, 100, 80)).toBe(true);
+  expect(dark(before, 100, 80)).toBe(false);
+  expect(dark(after, 100, 85)).toBe(false);
+  expect(dark(after, 100, 75)).toBe(false);
+  const changed = changedBox(before, after, 4)!;
+  expect(changed.x0).toBeGreaterThan(59);
+  expect(changed.x1).toBeLessThan(141);
+  expect(changed.y0).toBeGreaterThan(78);
+  expect(changed.y1).toBeLessThan(82);
+});
+
+test('a rotated ink object is drawn rotated about its centre', () => {
+  const box = drawnBox('plain.pdf', [inkObject({ rotation: 90 })])!;
+  // 100 by 40 at (50, 60): centre (100, 80). Turned a quarter, the stroke is vertical.
+  expect(Math.abs((box.x0 + box.x1) / 2 - 100)).toBeLessThan(1);
+  expect(Math.abs((box.y0 + box.y1) / 2 - 80)).toBeLessThan(1);
+  expect(box.x1 - box.x0).toBeLessThan(4);
+  expect(box.y1 - box.y0).toBeGreaterThan(70);
+});
+
+test('a realistic signature keeps its content stream small', () => {
+  // 10 strokes of 150 points each: a wobbling line, across a 200 by 80 pt signature.
+  const strokes = Array.from({ length: 10 }, (_, s) => ({
+    points: Array.from({ length: 150 }, (_, i): [number, number, number] => [
+      (i / 149) * 0.9 + 0.05,
+      0.1 + (s / 10) * 0.8 + 0.05 * Math.sin(i / 5),
+      0.3 + 0.4 * Math.abs(Math.sin(i / 20)),
+    ]),
+  }));
+  const bytes = saveWith('plain.pdf', [inkObject({ width: 200, height: 80, strokes })]);
+  const doc = new PDFDocument(bytes);
+  try {
+    const contents = doc.findPage(0).get('Contents');
+    const last = contents.get(contents.length - 1);
+    const buf = last.readStream();
+    try {
+      expect(buf.getLength()).toBeLessThan(200_000);
+    } finally {
+      buf.destroy();
+    }
+  } finally {
+    doc.destroy();
+  }
+});
+
+test('the most points an ink object may have still save to a bounded stream', () => {
+  // One stroke of 20,000 points: the legal maximum, wobbling over a 144 by 48 pt signature.
+  const points = Array.from({ length: 20_000 }, (_, i): [number, number, number] => [
+    (i / 19_999) * 0.9 + 0.05 + 0.02 * Math.sin(i / 3),
+    0.5 + 0.3 * Math.sin(i / 40) + 0.05 * Math.sin(i / 5),
+    0.3 + 0.4 * Math.abs(Math.sin(i / 20)),
+  ]);
+  const bytes = saveWith('plain.pdf', [inkObject({ width: 144, height: 48, strokes: [{ points }] })]);
+  expect(bytes.length).toBeLessThan(700_000);
+});
+
+test('a save without an image\'s bytes fails', () => {
+  const handle = opened('plain.pdf');
+  const result = handle({ id: 91, op: 'save', objects: [imageObject()] });
+  expect(result.response).toMatchObject({ ok: false });
+  expect((result.response as { error: string }).error).toContain(`missing-image:${JPEG_HASH}`);
+  sendImages(handle, { [PNG_HASH]: PNG.slice() });
+  expect(handle({ id: 92, op: 'save', objects: [imageObject()] }).response).toMatchObject({ ok: false });
+  sendImages(handle, { [JPEG_HASH]: JPEG.slice() });
+  expect(handle({ id: 93, op: 'save', objects: [imageObject()] }).response).toMatchObject({ ok: true });
+});
+
+test('images and ink save with text, and the text stays text', () => {
+  const objects = [box({ id: 't', page: 0, x: 72, y: 300, text: 'Hello images' }), imageObject(), inkObject({ x: 200, y: 400 })];
+  const bytes = saveWith('plain.pdf', objects);
+  expect(extractText(bytes, 0)).toContain('Hello images');
+  expect(decompressed(bytes)).toContain('/Leaflet <</Id (ink1)>> BDC');
+});
+
+test('the open document is unchanged by saving images', () => {
+  const handle = opened('plain.pdf');
+  const before = render(handle, 1);
+  save(handle, [imageObject(), inkObject()]);
+  const after = render(handle, 1);
+  expect(Buffer.from(after.data.buffer).equals(Buffer.from(before.data.buffer))).toBe(true);
+});
+
+test('closing the document forgets the image bytes', () => {
+  const handle = opened('plain.pdf');
+  sendImages(handle);
+  expect(handle({ id: 91, op: 'save', objects: [imageObject()] }).response).toMatchObject({ ok: true });
+  value(handle({ id: 92, op: 'close' }));
+  value(handle({ id: 93, op: 'open', bytes: fixture('plain.pdf') }));
+  const result = handle({ id: 94, op: 'save', objects: [imageObject()] });
+  expect(result.response).toMatchObject({ ok: false });
+  expect((result.response as { error: string }).error).toContain('missing-image:');
+});
+
+test('opening another document forgets the image bytes too', () => {
+  const handle = opened('plain.pdf');
+  sendImages(handle);
+  value(handle({ id: 93, op: 'open', bytes: fixture('plain.pdf') }));
+  expect(handle({ id: 94, op: 'save', objects: [imageObject()] }).response).toMatchObject({ ok: false });
 });

@@ -13,7 +13,8 @@ export type Dispatcher = (request: Request) => Handled;
 /**
  * A handler holding the one open document. It never throws: failures become `{ ok: false }` responses.
  * It also keeps the document's original bytes (decrypted once it is unlocked, in memory only), which
- * every save starts from, and the fonts the client has sent, by `fontKey`, for as long as it lives.
+ * every save starts from, and the fonts (by `fontKey`) and image bytes (by hash) the client has sent,
+ * for as long as it lives. Only bytes are kept, never MuPDF images: each save makes its own.
  */
 export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDocument) => Uint8Array } = {}): Dispatcher {
   let doc: PDFDocument | null = null;
@@ -23,6 +24,7 @@ export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDoc
   /** Pages stripped of Leaflet's earlier drawing in the open document; every save strips them from its copy. */
   let restored: number[] = [];
   const fonts = new Map<string, Font>();
+  const images = new Map<string, Uint8Array>();
 
   function current(): PDFDocument {
     if (!doc) throw new Error('No document is open');
@@ -35,6 +37,8 @@ export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDoc
     original = null;
     notSavable = null;
     restored = [];
+    // A picture's bytes belong to the document that needed them: the next one asks for its own.
+    images.clear();
     old?.destroy();
   }
 
@@ -69,7 +73,7 @@ export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDoc
         current();
         if (notSavable !== null) throw new Error(`This document can't be saved: ${notSavable}`);
         if (!original) throw new Error('No document is open');
-        const bytes = saveWithObjects(original, request.objects, fonts, restored);
+        const bytes = saveWithObjects(original, request.objects, fonts, restored, images);
         return { value: bytes, transfer: [bytes.buffer] };
       }
       case 'restore': {
@@ -96,6 +100,9 @@ export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDoc
           // Named by its PostScript name, which becomes its BaseFont in saved PDFs.
           if (!fonts.has(key)) fonts.set(key, new Font(postScriptName(bytes) ?? key, bytes));
         }
+        return { value: undefined, transfer: [] };
+      case 'images':
+        for (const [hash, bytes] of Object.entries(request.files)) if (!images.has(hash)) images.set(hash, bytes);
         return { value: undefined, transfer: [] };
       case 'close':
         closeDoc();

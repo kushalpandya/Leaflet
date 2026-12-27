@@ -91,5 +91,53 @@ test('stored boxes without underline load as not underlined', () => {
   const old = newTextObject(0, 5, 5);
   const { underline: _, ...style } = old.style;
   model.load([{ ...old, style } as unknown as typeof old]);
-  expect(model.objects[0].style.underline).toBe(false);
+  expect(model.objects[0]).toMatchObject({ style: { underline: false } });
+});
+
+test('rotating an ink object is one undo step', () => {
+  const model = new EditModel();
+  const ink = {
+    id: 'ink1',
+    type: 'ink' as const,
+    page: 0,
+    x: 10,
+    y: 10,
+    width: 144,
+    height: 48,
+    rotation: 0,
+    color: '#2A1E17',
+    strokes: [{ points: [[0.1, 0.5, 0.5] as [number, number, number], [0.9, 0.5, 0.5] as [number, number, number]] }],
+  };
+  model.add(ink);
+  model.update('ink1', { rotation: 90 });
+  expect(model.objects[0]).toMatchObject({ type: 'ink', rotation: 90 });
+  model.undo();
+  expect(model.objects[0]).toMatchObject({ rotation: 0 });
+  model.redo();
+  expect(model.objects[0]).toMatchObject({ rotation: 90 });
+});
+
+test('an item that is not finite is not taken in', () => {
+  const model = new EditModel();
+  const added = model.add({
+    id: 'img1',
+    type: 'image',
+    page: 0,
+    x: 0,
+    y: 0,
+    width: 50,
+    height: 50,
+    rotation: 450,
+    image: 'b'.repeat(64),
+    signature: false,
+  });
+  expect(model.objects[0]).toMatchObject({ rotation: 90, page: 0 });
+  expect(added).toBe(true);
+  expect(model.update('img1', { width: Number.NaN })).toBe(false);
+  expect(model.objects[0]).toMatchObject({ width: 50 });
+  expect(model.update('img1', { width: 60 })).toBe(true);
+  expect(model.update('img1', { width: 60 })).toBe(true); // no change is not a rejection
+  expect(model.update('nope', { width: 60 })).toBe(false);
+  expect(model.add({ id: 'img2', type: 'image', page: 0, x: 0, y: 0, width: 5, height: 50, rotation: 0, image: 'b'.repeat(64), signature: false })).toBe(false);
+  expect(model.objects).toHaveLength(1);
 });

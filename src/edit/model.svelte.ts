@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The open document's edits: the objects placed on its pages, with undo and redo. Lives in the
 // main thread; the engine only sees the objects when saving.
-import type { PageObject, TextObject } from '../engine/types';
+import { isItem, type ImageObject, type InkObject, type PageObject, type TextObject } from '../engine/types';
+import { parseObject } from '../engine/objects';
 import { newDocId } from '../recents/address';
 import { FONT_MENU } from '../text/fonts';
 import { inputText } from '../text/layout';
@@ -16,15 +17,24 @@ export const DEFAULT_TEXT: Pick<TextObject, 'style' | 'color'> = {
 };
 
 /** What an object's fields may be changed to. Its id and type never change. */
-export type ObjectPatch = Partial<Omit<TextObject, 'id' | 'type'>>;
+type Fields<T> = Omit<T, 'id' | 'type' | 'width'>;
+export type ObjectPatch = Partial<Fields<TextObject> & Fields<ImageObject> & Fields<InkObject>> & { width?: number | null };
 
 /** An empty text box in the default style, its top-left at `x, y` (page view space) on `page` (0-based). */
 export function newTextObject(page: number, x: number, y: number): TextObject {
   return { id: newDocId(), type: 'text', page, x, y, width: null, text: '', ...structuredClone(DEFAULT_TEXT) };
 }
 
-/** An object as the model keeps it: text through inputText, and a style with every field (stored ones may predate underline). */
-function clean(o: PageObject): PageObject {
+/**
+ * An object as the model keeps it: text through inputText, and a style with every field (stored ones
+ * may predate underline). An image or ink object goes through `parseObject`'s rules (finite numbers,
+ * sizes, rotation in [0, 360)), keeping its page; null when it breaks them.
+ */
+function clean(o: PageObject): PageObject | null {
+  if (isItem(o)) {
+    const parsed = parseObject(o);
+    return parsed && { ...parsed, page: o.page };
+  }
   return { ...o, style: { ...o.style, underline: o.style.underline === true }, text: inputText(o.text) };
 }
 
@@ -48,17 +58,25 @@ export class EditModel {
     this.#sync();
   }
 
-  add(o: PageObject, mergeKey?: string): void {
+  /** False when an image or ink object breaks `parseObject`'s rules and was not added. */
+  add(o: PageObject, mergeKey?: string): boolean {
     const after = clean(o);
+    if (!after) return false;
     this.#record([{ kind: 'add', before: null, after, index: this.objects.length }], mergeKey);
+    return true;
   }
 
-  update(id: string, patch: ObjectPatch, mergeKey?: string): void {
+  /**
+   * False when there is no object `id`, or the patched image or ink object breaks `parseObject`'s
+   * rules and nothing changed. A change that leaves the object as it was is not a step, and is true.
+   */
+  update(id: string, patch: ObjectPatch, mergeKey?: string): boolean {
     const before = this.objects.find((o) => o.id === id);
-    if (!before) return;
-    const after = clean({ ...before, ...patch, id, type: before.type });
-    if (same(before, after)) return;
-    this.#record([{ kind: 'update', before, after }], mergeKey);
+    if (!before) return false;
+    const after = clean({ ...before, ...patch, id, type: before.type } as PageObject);
+    if (!after) return false;
+    if (!same(before, after)) this.#record([{ kind: 'update', before, after }], mergeKey);
+    return true;
   }
 
   /** With the merge key of the box's typing, removing a box left empty cancels out its creation. */
@@ -85,7 +103,7 @@ export class EditModel {
 
   /** Replaces the objects with stored ones, with no history. */
   load(objects: PageObject[]): void {
-    this.objects = objects.map(clean);
+    this.objects = objects.flatMap((o) => clean(o) ?? []);
     this.#history.clear();
     this.#sync();
   }

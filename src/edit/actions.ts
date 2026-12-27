@@ -16,6 +16,12 @@ export function objectById(id: string | null): PageObject | undefined {
   return id === null ? undefined : session.edits.objects.find((o) => o.id === id);
 }
 
+/** The text box with `id` in the open document, or undefined (also for an object of another type). */
+function textById(id: string | null): TextObject | undefined {
+  const obj = objectById(id);
+  return obj?.type === 'text' ? obj : undefined;
+}
+
 /** The shown size of page `index` (0-based) in points, or null without a document. */
 function pageSize(index: number): { width: number; height: number } | null {
   const state = session.state;
@@ -94,7 +100,7 @@ export function endEditing(): void {
   if (id === null) return;
   editor.commit();
   editor.editing = null;
-  const obj = objectById(id);
+  const obj = textById(id);
   if (obj && obj.text.trim() === '') {
     session.edits.remove(id, typingKey(id));
     if (editor.selected === id) editor.selected = null;
@@ -104,7 +110,7 @@ export function endEditing(): void {
 
 /** Replaces the typed text of `id` (one step per editing session). */
 export function setText(id: string, text: string): void {
-  const obj = objectById(id);
+  const obj = textById(id);
   if (!obj) return;
   session.edits.update(id, { text, ...fitOnPage({ ...obj, text: inputText(text) }) }, typingKey(id));
 }
@@ -114,7 +120,7 @@ export function setText(id: string, text: string): void {
  * from then on. `mergeKey` groups a run of changes (typing a size, dragging the colour picker).
  */
 export function setStyle(patch: Partial<TextStyle>, mergeKey?: string): void {
-  const obj = objectById(editor.selected);
+  const obj = textById(editor.selected);
   if (!obj) return;
   const style = { ...obj.style, ...patch };
   if (style.size < SIZE_MIN || style.size > SIZE_MAX || !Number.isFinite(style.size)) return;
@@ -124,7 +130,7 @@ export function setStyle(patch: Partial<TextStyle>, mergeKey?: string): void {
 
 /** Underlines the selected box, or stops underlining it (Cmd+U or Ctrl+U, also while typing). */
 export function toggleUnderline(): boolean {
-  const obj = objectById(editor.selected);
+  const obj = textById(editor.selected);
   if (!obj) return false;
   setStyle({ underline: !obj.style.underline });
   return true;
@@ -132,7 +138,7 @@ export function toggleUnderline(): boolean {
 
 /** Colours the selected box (nothing selected: nothing happens), and new boxes take that colour. */
 export function setColor(color: string, mergeKey?: string): void {
-  const obj = objectById(editor.selected);
+  const obj = textById(editor.selected);
   if (!obj) return;
   session.edits.update(obj.id, { color }, mergeKey && `${mergeKey}:${obj.id}`);
   editor.lastStyle = { style: { ...obj.style }, color };
@@ -140,21 +146,21 @@ export function setColor(color: string, mergeKey?: string): void {
 
 /** Moves the selected box by `dx, dy` points, staying on its page. Consecutive nudges are one step. */
 export function nudge(dx: number, dy: number): void {
-  const obj = objectById(editor.selected);
+  const obj = textById(editor.selected);
   if (!obj) return;
   session.edits.update(obj.id, clampToPage(obj, obj.x + dx, obj.y + dy), `nudge:${obj.id}`);
 }
 
 /** Moves `id` to `x, y` (clamped to its page). `mergeKey` names one drag. */
 export function moveTo(id: string, x: number, y: number, mergeKey: string): void {
-  const obj = objectById(id);
+  const obj = textById(id);
   if (!obj) return;
   session.edits.update(id, clampToPage(obj, x, y), mergeKey);
 }
 
 /** Sets `id`'s left edge and fixed width (both in points), kept on its page. `mergeKey` names one drag. */
 export function resize(id: string, x: number, width: number, mergeKey: string): void {
-  const obj = objectById(id);
+  const obj = textById(id);
   if (!obj) return;
   session.edits.update(id, fitOnPage({ ...obj, x, width }), mergeKey);
 }

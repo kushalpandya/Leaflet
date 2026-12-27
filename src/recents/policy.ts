@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Which remembered documents make way for a new one.
+// Which remembered documents make way for a new one, and which remembered signatures and images
+// are kept.
+import type { PageObject, Stroke } from '../engine/types';
 
 export const MAX_RECENTS = 5;
 
@@ -42,6 +44,42 @@ export const SWEEP_GRACE_MS = 60_000;
 /** True when something written at `at` (ms since the epoch; null when unknown) is old enough to sweep. */
 export function oldEnoughToSweep(at: number | null, now: number): boolean {
   return at === null || now - at > SWEEP_GRACE_MS;
+}
+
+/** Signatures remembered across documents; the oldest makes way for a fourth. */
+export const MAX_SIGNATURES = 3;
+
+/**
+ * A signature kept for reuse, in either form. `aspect` is width / height. An `ink` signature holds
+ * its strokes; an `image` one points at its picture (stored by hash, see putImage) and `image` is the
+ * SHA-256 hex of the picture's bytes.
+ */
+export type RememberedSignature =
+  | { id: string; kind: 'ink'; strokes: Stroke[]; aspect: number; at: number }
+  | { id: string; kind: 'image'; image: string; aspect: number; at: number };
+
+/** Ids of the remembered signatures to forget so that at most MAX_SIGNATURES stay, oldest `at` first. */
+export function signaturesToDrop(rows: { id: string; at: number }[]): string[] {
+  return [...rows]
+    .sort((a, b) => b.at - a.at)
+    .slice(MAX_SIGNATURES)
+    .map((row) => row.id);
+}
+
+/** Hashes of every picture that stored edits (`objects`, one list per document) or a remembered signature refers to. */
+export function imagesInUse(objects: PageObject[][], signatures: RememberedSignature[]): Set<string> {
+  const used = new Set<string>();
+  for (const list of objects) for (const o of list) if (o.type === 'image') used.add(o.image);
+  for (const sig of signatures) if (sig.kind === 'image') used.add(sig.image);
+  return used;
+}
+
+/**
+ * Hashes of stored pictures to delete: those nothing refers to (`inUse`) and that are old enough
+ * that another tab can't be about to add the object that refers to them (an unknown time counts as old).
+ */
+export function imagesToSweep(rows: { hash: string; at: number | null }[], inUse: Set<string>, now: number): string[] {
+  return rows.filter((row) => !inUse.has(row.hash) && oldEnoughToSweep(row.at, now)).map((row) => row.hash);
 }
 
 /** How a new document is written and old ones removed, passed in so the order can be tested. */

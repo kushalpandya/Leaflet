@@ -1635,3 +1635,211 @@ test.describe('edits', () => {
     await expect.poll(async () => (await storedRecents(page)).map((r) => r.name).sort()).toEqual(['old.pdf', 'revised.pdf']);
   });
 });
+
+test.describe('images and signatures', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => {
+      (window as unknown as { __leafletTestHooks: boolean }).__leafletTestHooks = true;
+    });
+  });
+
+  type Sig = { id: string; kind: 'ink' | 'image'; aspect: number; at: number; image?: string };
+  type Store = {
+    putImage(hash: string, type: 'image/jpeg' | 'image/png', data: Blob): Promise<boolean>;
+    getImage(hash: string): Promise<Blob | null>;
+    rememberSignature(sig: object): Promise<boolean>;
+    listSignatures(): Promise<Sig[]>;
+    forgetSignature(id: string): Promise<void>;
+    sweep(): Promise<void>;
+  };
+  const hashOf = (c: string) => c.repeat(64);
+
+  /** The landing page with the app's database open (the hook's store opens it on first use). */
+  async function ready(page: Page): Promise<void> {
+    await page.goto('/');
+    await expect(landingHeading(page)).toBeVisible();
+    await expect.poll(() => page.evaluate(() => typeof (window as unknown as { __leafletTest?: unknown }).__leafletTest)).toBe('object');
+  }
+
+  /** Keys of one store, read straight from IndexedDB. */
+  const keysOf = (page: Page, store: string) =>
+    page.evaluate(
+      (store) =>
+        new Promise<string[]>((resolve, reject) => {
+          const request = indexedDB.open('leaflet');
+          request.onerror = () => reject(request.error);
+          request.onsuccess = () => {
+            const db = request.result;
+            const keys = db.transaction(store).objectStore(store).getAllKeys();
+            keys.onsuccess = () => {
+              db.close();
+              resolve(keys.result.map(String).sort());
+            };
+            keys.onerror = () => reject(keys.error);
+          };
+        }),
+      store,
+    );
+
+  test('images are stored once by hash, and placing one again refreshes its time', async ({ page }) => {
+    await ready(page);
+    const result = await page.evaluate(async (hash) => {
+      const store = (window as unknown as { __leafletTest: { store: Store } }).__leafletTest.store;
+      const first = await store.putImage(hash, 'image/png', new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' }));
+      const between = Date.now();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const second = await store.putImage(hash, 'image/png', new Blob([new Uint8Array([9, 9, 9, 9])], { type: 'image/png' }));
+      const blob = await store.getImage(hash);
+      const missing = await store.getImage('f'.repeat(64));
+      const at = await new Promise<number>((resolve, reject) => {
+        const request = indexedDB.open('leaflet');
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+          const get = request.result.transaction('images').objectStore('images').get(hash);
+          get.onsuccess = () => {
+            request.result.close();
+            resolve(get.result.at);
+          };
+        };
+      });
+      return { first, second, bytes: blob ? [...new Uint8Array(await blob.arrayBuffer())] : null, type: blob?.type, missing, laterAt: at > between };
+    }, hashOf('a'));
+    expect(result).toEqual({ first: true, second: true, bytes: [1, 2, 3], type: 'image/png', missing: null, laterAt: true });
+  });
+
+  test('at most three signatures are remembered', async ({ page }) => {
+    await ready(page);
+    const listed = await page.evaluate(async () => {
+      const store = (window as unknown as { __leafletTest: { store: Store } }).__leafletTest.store;
+      for (const id of ['a', 'b', 'c', 'd']) {
+        await store.rememberSignature({ id, kind: 'ink', strokes: [{ points: [[0.5, 0.5, 0.5]] }], aspect: 3 });
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      return (await store.listSignatures()).map((s) => s.id);
+    });
+    expect(listed).toEqual(['d', 'c', 'b']);
+    await page.reload();
+    await ready(page);
+    const after = await page.evaluate(async () => {
+      const store = (window as unknown as { __leafletTest: { store: Store } }).__leafletTest.store;
+      await store.forgetSignature('c');
+      return (await store.listSignatures()).map((s) => s.id);
+    });
+    expect(after).toEqual(['d', 'b']);
+  });
+
+  test('signatures survive Clear all', async ({ page }) => {
+    await openFixture(page, 'plain.pdf');
+    await expect(toolbarName(page, 'plain.pdf')).toBeVisible();
+    await expect.poll(async () => (await storedRecents(page)).length).toBe(1);
+    await page.getByRole('button', { name: 'Back to start' }).click();
+    await page.evaluate(async () => {
+      const store = (window as unknown as { __leafletTest: { store: Store } }).__leafletTest.store;
+      await store.putImage('b'.repeat(64), 'image/png', new Blob([new Uint8Array([1])], { type: 'image/png' }));
+      await store.rememberSignature({ id: 'keep', kind: 'image', image: 'b'.repeat(64), aspect: 2 });
+    });
+    page.once('dialog', (dialog) => void dialog.accept());
+    await page.getByRole('button', { name: 'Clear all' }).click();
+    await expect.poll(async () => (await storedRecents(page)).length).toBe(0);
+    const listed = await page.evaluate(async () => {
+      const store = (window as unknown as { __leafletTest: { store: Store } }).__leafletTest.store;
+      return (await store.listSignatures()).map((s) => s.id);
+    });
+    expect(listed).toEqual(['keep']);
+  });
+
+  test('the sweep keeps images in use', async ({ page }) => {
+    await ready(page);
+    const [inEdits, inStash, inSignature, unused, fresh, replaced] = [hashOf('1'), hashOf('2'), hashOf('3'), hashOf('4'), hashOf('5'), hashOf('6')];
+    await page.evaluate(
+      async ({ hashes, edits }) => {
+        const store = (window as unknown as { __leafletTest: { store: Store } }).__leafletTest.store;
+        for (const hash of hashes.slice(0, 4).concat(hashes[5])) await store.putImage(hash, 'image/png', new Blob([new Uint8Array([1])], { type: 'image/png' }));
+        await store.rememberSignature({ id: 'sig', kind: 'image', image: hashes[2], aspect: 2 });
+        // Two minutes later, so the pictures are old enough to be swept; the edits and the stash
+        // are written then, so they are recent (the sweep leaves those alone, whatever has a row or not).
+        const now = Date.now;
+        Date.now = () => now() + 120_000;
+        // A picture stored just now and used by nothing yet (about to be placed) is not swept either.
+        await store.putImage(hashes[4], 'image/png', new Blob([new Uint8Array([1])], { type: 'image/png' }));
+        // An old picture placed again just now: its time is refreshed, so it stays too.
+        await store.putImage(hashes[5], 'image/png', new Blob([new Uint8Array([1])], { type: 'image/png' }));
+        const item = { page: 0, x: 0, y: 0, width: 50, height: 50, rotation: 0, signature: false };
+        const row = { v: 2, dirty: true, at: Date.now(), objects: [{ id: 'i1', type: 'image', image: hashes[0], ...item }] };
+        await new Promise<void>((resolve, reject) => {
+          const request = indexedDB.open('leaflet');
+          request.onerror = () => reject(request.error);
+          request.onsuccess = () => {
+            const db = request.result;
+            const tx = db.transaction('edits', 'readwrite');
+            tx.objectStore('edits').put(row, edits);
+            tx.oncomplete = () => {
+              db.close();
+              resolve();
+            };
+            tx.onerror = () => reject(tx.error);
+          };
+        });
+        const stash = { v: 2, dirty: true, at: Date.now(), objects: [{ id: 'i2', type: 'image', image: hashes[1], ...item }] };
+        localStorage.setItem('leaflet.edits.stashed', JSON.stringify(stash));
+      },
+      { hashes: [inEdits, inStash, inSignature, unused, fresh, replaced], edits: 'editsdoc' },
+    );
+    await page.evaluate(() => (window as unknown as { __leafletTest: { store: Store } }).__leafletTest.store.sweep());
+    expect(await keysOf(page, 'images')).toEqual([inEdits, inStash, inSignature, fresh, replaced].sort());
+  });
+
+  test('a database from version 2 upgrades', async ({ page }) => {
+    // A document stored by an earlier Leaflet: raw version 2 database, written before the app loads.
+    await page.goto('/favicon.svg');
+    const bytes = [...readFileSync(fileURLToPath(new URL('../fixtures/out/plain.pdf', import.meta.url)))];
+    await page.evaluate(
+      (bytes) =>
+        new Promise<void>((resolve, reject) => {
+          const request = indexedDB.open('leaflet', 2);
+          request.onupgradeneeded = () => {
+            const db = request.result;
+            const recents = db.createObjectStore('recents', { keyPath: 'id' });
+            recents.createIndex('sha256', 'sha256');
+            recents.createIndex('savedSha256', 'savedSha256');
+            db.createObjectStore('thumbnails');
+            db.createObjectStore('files');
+            db.createObjectStore('edits');
+          };
+          request.onerror = () => reject(request.error);
+          request.onsuccess = () => {
+            const db = request.result;
+            const tx = db.transaction(['recents', 'files', 'edits'], 'readwrite');
+            const data = new Uint8Array(bytes);
+            tx.objectStore('files').put({ at: 0, data: data.buffer }, 'seedv2entry');
+            tx.objectStore('recents').put({
+              v: 2, id: 'seedv2entry', name: 'older.pdf', size: data.byteLength, sha256: 'feed', locked: false, pageCount: 1,
+              openedAt: Date.now(), page: 1, zoom: null, hasThumbnail: false, savedSha256: null, savedSize: null, handle: null,
+            });
+            tx.objectStore('edits').put(
+              {
+                v: 2, dirty: true, at: Date.now(),
+                objects: [{ id: 'old1', type: 'text', page: 0, x: 72, y: 72, width: null, text: 'from version two', color: '#2A1E17',
+                  style: { font: 'arimo', size: 12, bold: false, italic: false, underline: false, align: 'left' } }],
+              },
+              'seedv2entry',
+            );
+            tx.oncomplete = () => {
+              db.close();
+              resolve();
+            };
+            tx.onerror = () => reject(tx.error);
+          };
+        }),
+      bytes,
+    );
+    await page.goto('/');
+    await page.getByRole('button', { name: /^older\.pdf Opened/ }).click();
+    await expect(toolbarName(page, 'older.pdf')).toBeVisible();
+    await expect
+      .poll(() => page.evaluate(() => (window as unknown as { __leafletTest: { objects(): { text?: string }[] } }).__leafletTest.objects().map((o) => o.text)))
+      .toEqual(['from version two']);
+    expect(await keysOf(page, 'images')).toEqual([]);
+    expect(await keysOf(page, 'signatures')).toEqual([]);
+  });
+});

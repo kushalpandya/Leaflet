@@ -1112,7 +1112,7 @@ class Session {
     const id = editor.editing;
     if (id !== null) {
       const obj = this.#edits.objects.find((o) => o.id === id);
-      if (obj && obj.text.trim() === '') this.#edits.remove(id, typingKey(id));
+      if (obj && obj.type === 'text' && obj.text.trim() === '') this.#edits.remove(id, typingKey(id));
     }
     this.#edits.seal();
     editor.reset();
@@ -1250,6 +1250,7 @@ function textNotices(objects: readonly PageObject[]): string[] {
   const out = new Set<string>();
   let unsupported = false;
   for (const obj of objects) {
+    if (obj.type !== 'text') continue;
     const layout = layoutFor(obj);
     if (layout.missing.length > 0) unsupported = true;
     if (layout.font !== obj.style.font) out.add(copy.noticeFallbackFont(fontInfo(obj.style.font).name, fontInfo(layout.font).name));

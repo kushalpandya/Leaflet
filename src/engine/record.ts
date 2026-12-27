@@ -3,20 +3,24 @@
 // It lives in the page's /PieceInfo /Leaflet /Private, a stream of JSON. A page is restorable only
 // while its record still describes it: the two streams Leaflet added are still the first and last
 // of /Contents (checked by fingerprint) and the page's rotation and box are as they were.
-import { Matrix, Rect, type PDFDocument, type PDFObject, type PDFPage } from 'mupdf';
+import { ColorSpace, Matrix, Pixmap, Rect, type PDFDocument, type PDFObject, type PDFPage } from 'mupdf';
 import { parseObject } from './objects';
 import { sha256Hex } from './sha256';
 import { TaggingError, untagPage } from './structure';
-import type { PageObject, PageSize, RestorablePage } from './types';
+import type { PageObject, PageSize, RestorablePage, RestoredImage } from './types';
 
 export const RECORD_VERSION = 1;
 /** The longest record (decoded) that is read; a longer one is ignored. */
 export const RECORD_MAX_BYTES = 1_000_000;
+/** The longest side, in pixels, of a picture that is read back (the most the editor ever stores). */
+export const IMAGE_MAX_SIDE = 2400;
 
 /**
  * What a page's record holds. `before` and `after` are the SHA-256 (lowercase hex) of the decoded
  * bytes of the first and last /Contents streams Leaflet added, `fonts` the names it added to the
- * page's /Font dictionary, and `struct` whether it also added structure elements for the objects.
+ * page's /Font dictionary, `xobjects` the resource name (`LeafletImg<n>`, in /XObject) of each image
+ * object's picture by object id, and `struct` whether it also added structure elements for the
+ * objects. Records written before pictures existed have no `xobjects`: they read as none.
  */
 export type PageRecord = {
   v: 1;
@@ -25,6 +29,7 @@ export type PageRecord = {
   before: string;
   after: string;
   fonts: string[];
+  xobjects: Record<string, string>;
   struct: boolean;
 };
 
@@ -109,6 +114,9 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 function checked(value: unknown): { record: PageRecord; objects: PageObject[] } | null {
   if (!isRecord(value) || value.v !== RECORD_VERSION) return null;
   const { objects, page, before, after, fonts, struct } = value;
+  // Only names Leaflet gives its pictures are ever removed from a page, and every picture object needs one.
+  const xobjects = value.xobjects ?? {};
+  if (!isRecord(xobjects) || !Object.values(xobjects).every((n) => typeof n === 'string' && /^LeafletImg\d+$/.test(n))) return null;
   if (!Array.isArray(objects) || !isRecord(page)) return null;
   if (typeof before !== 'string' || typeof after !== 'string' || typeof struct !== 'boolean') return null;
   // Only names Leaflet gives its fonts are ever removed from a page.
@@ -117,6 +125,7 @@ function checked(value: unknown): { record: PageRecord; objects: PageObject[] } 
   for (const o of objects) {
     const p = parseObject(o);
     if (!p) return null;
+    if (p.type === 'image' && !Object.hasOwn(xobjects, p.id)) return null;
     parsed.push(p);
   }
   const { rotate, box } = page;
@@ -129,6 +138,7 @@ function checked(value: unknown): { record: PageRecord; objects: PageObject[] } 
     before,
     after,
     fonts: fonts as string[],
+    xobjects: xobjects as Record<string, string>,
     struct,
   };
   return { record, objects: parsed };
@@ -164,10 +174,228 @@ function readRecord(doc: PDFDocument, index: number): { record: PageRecord; obje
     } finally {
       loaded.destroy();
     }
+    // Every picture the record names must still be an image XObject of a size the editor could have stored.
+    for (const o of found.objects) {
+      if (o.type !== 'image') continue;
+      const image = xobjectOf(page, found.record.xobjects[o.id]);
+      if (!image || !isImage(image)) return null;
+    }
     return { record: found.record, objects: found.objects.map((o) => ({ ...o, page: index })) };
   } catch {
     return null;
   }
+}
+
+/** The page's /Resources /XObject entry `name` (a reference, so a stream stays one), or null. */
+function xobjectOf(page: PDFObject, name: string): PDFObject | null {
+  const resources = direct(page.getInheritable('Resources'));
+  if (!resources.isDictionary()) return null;
+  const xobjects = direct(resources.get('XObject'));
+  if (!xobjects.isDictionary()) return null;
+  const entry = xobjects.get(name);
+  return entry.isStream() ? entry : null;
+}
+
+/** A whole number of pixels from 1 to `IMAGE_MAX_SIDE`, or null. */
+function side(v: PDFObject): number | null {
+  if (!v.isNumber()) return null;
+  const n = v.asNumber();
+  return Number.isInteger(n) && n >= 1 && n <= IMAGE_MAX_SIDE ? n : null;
+}
+
+/** An image dictionary's `/Width` and `/Height` when both are within the limit, else null. */
+function sizeOf(x: PDFObject): { width: number; height: number } | null {
+  const width = side(x.get('Width'));
+  const height = side(x.get('Height'));
+  return width === null || height === null ? null : { width, height };
+}
+
+/** True when the stream is an image XObject no larger than `IMAGE_MAX_SIDE` on a side, and so is its soft mask (the size MuPDF will decode them at). */
+function isImage(x: PDFObject): boolean {
+  const subtype = x.get('Subtype');
+  if (!subtype.isName() || subtype.asName() !== 'Image') return false;
+  if (!sizeOf(x)) return false;
+  const mask = x.get('SMask');
+  return mask.isNull() || (mask.isStream() && sizeOf(mask) !== null);
+}
+
+/** Filters that only compress samples: the image's size is the dictionary's, so the decode is bounded by it. */
+const SAMPLE_FILTERS = new Set([
+  'FlateDecode',
+  'Fl',
+  'LZWDecode',
+  'LZW',
+  'RunLengthDecode',
+  'RL',
+  'ASCIIHexDecode',
+  'AHx',
+  'ASCII85Decode',
+  'A85',
+  // MuPDF writes a soft mask with only fully opaque and fully transparent pixels as 1-bit fax data.
+  'CCITTFaxDecode',
+  'CCF',
+]);
+
+/** Decode parameters (predictor and fax row sizes) that make a filter allocate rows: each kept within what a picture of at most `IMAGE_MAX_SIDE` needs. */
+const PARAM_LIMITS: Record<string, number> = { Columns: IMAGE_MAX_SIDE, Rows: IMAGE_MAX_SIDE, Colors: 4, BitsPerComponent: 16 };
+
+/** True when the stream's /DecodeParms (a dictionary, or one per filter) set no row size, colour count or depth beyond the limits. */
+function boundedParams(x: PDFObject): boolean {
+  const parms = direct(x.get('DecodeParms'));
+  if (parms.isNull()) return true;
+  const entries = parms.isArray() ? Array.from({ length: parms.length }, (_, i) => direct(parms.get(i))) : [parms];
+  return entries.every((e) => {
+    if (e.isNull()) return true;
+    if (!e.isDictionary()) return false;
+    return Object.entries(PARAM_LIMITS).every(([key, max]) => {
+      const v = direct(e.get(key));
+      return v.isNull() || (v.isNumber() && Number.isInteger(v.asNumber()) && v.asNumber() >= 1 && v.asNumber() <= max);
+    });
+  });
+}
+
+/** The names in a stream's /Filter (a name or an array of names); null when it has an entry that isn't a name. */
+function filtersOf(x: PDFObject): string[] | null {
+  const filter = direct(x.get('Filter'));
+  if (filter.isNull()) return [];
+  const entries = filter.isArray() ? Array.from({ length: filter.length }, (_, i) => direct(filter.get(i))) : [filter];
+  return entries.every((e) => e.isName()) ? entries.map((e) => e.asName()) : null;
+}
+
+/** True when every filter of the stream only compresses samples, within bounded parameters (an image with none is raw samples). */
+function boundedFilters(x: PDFObject): boolean {
+  const filters = filtersOf(x);
+  return filters !== null && filters.every((f) => SAMPLE_FILTERS.has(f)) && boundedParams(x);
+}
+
+/** True when the image's only filter is DCTDecode (its raw stream is then a JPEG file). */
+function isJpeg(x: PDFObject): boolean {
+  const filters = filtersOf(x);
+  return filters !== null && filters.length === 1 && filters[0] === 'DCTDecode' && direct(x.get('SMask')).isNull();
+}
+
+/** The pixel size a JPEG file declares in its first start-of-frame marker, or null when there is none. */
+export function jpegSize(b: Uint8Array): { width: number; height: number } | null {
+  if (b[0] !== 0xff || b[1] !== 0xd8) return null;
+  let i = 2;
+  while (i + 3 < b.length) {
+    if (b[i] !== 0xff) return null;
+    const marker = b[i + 1];
+    if (marker === 0xff) {
+      i++; // fill byte
+    } else if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
+      i += 2; // markers with no length
+    } else {
+      const length = (b[i + 2] << 8) | b[i + 3];
+      const sof = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
+      if (sof) {
+        if (i + 8 >= b.length) return null;
+        return { height: (b[i + 5] << 8) | b[i + 6], width: (b[i + 7] << 8) | b[i + 8] };
+      }
+      if (marker === 0xd9 || marker === 0xda || length < 2) return null; // end of image, or the scan: no frame header came
+      i += 2 + length;
+    }
+  }
+  return null;
+}
+
+/**
+ * The picture's bytes: the JPEG as embedded (only when the frame header says what the dictionary
+ * does, so the size is the bounded one), or a sample image decoded (with its /SMask as alpha) and
+ * encoded as PNG. Anything whose decoded size isn't set by the dictionary (a filter with its own
+ * size, a JPEG that disagrees) throws, as does a picture that can't be read.
+ */
+function readImage(doc: PDFDocument, x: PDFObject): Omit<RestoredImage, 'hash'> {
+  const size = sizeOf(x);
+  if (!size) throw new Error('The picture has no usable size');
+  if (isJpeg(x)) {
+    const raw = x.readRawStream();
+    try {
+      const bytes = raw.asUint8Array().slice();
+      const frame = jpegSize(bytes);
+      if (!frame || frame.width !== size.width || frame.height !== size.height) throw new Error('The JPEG is not the size it says');
+      return { type: 'image/jpeg', bytes };
+    } finally {
+      raw.destroy();
+    }
+  }
+  const mask = x.get('SMask'); // as stored: a stream is only a stream through its reference
+  if (!boundedFilters(x) || (mask.isStream() && !boundedFilters(mask))) throw new Error('The picture is not stored as plain samples');
+  const image = doc.loadImage(x);
+  try {
+    const colour = image.toPixmap();
+    try {
+      const maskImage = image.getMask();
+      try {
+        const maskPixels = maskImage ? maskImage.toPixmap() : null;
+        try {
+          return { type: 'image/png', bytes: pngOf(colour, maskPixels) };
+        } finally {
+          maskPixels?.destroy();
+        }
+      } finally {
+        maskImage?.destroy();
+      }
+    } finally {
+      colour.destroy();
+    }
+  } finally {
+    image.destroy();
+  }
+}
+
+/** `colour` (any colour space) with `mask` (grey, any size) as alpha, as PNG bytes. */
+function pngOf(colour: Pixmap, mask: Pixmap | null): Uint8Array {
+  const rgb = colour.convertToColorSpace(ColorSpace.DeviceRGB, false);
+  try {
+    const width = rgb.getWidth();
+    const height = rgb.getHeight();
+    const out = new Pixmap(ColorSpace.DeviceRGB, [0, 0, width, height], mask !== null);
+    try {
+      const src = rgb.getPixels();
+      // Samples per pixel (colour and alpha) and bytes per row.
+      const n = rgb.getNumberOfComponents();
+      const stride = rgb.getStride();
+      const dst = out.getPixels();
+      const dn = out.getNumberOfComponents();
+      const dstride = out.getStride();
+      const m = mask?.getPixels();
+      const mw = mask?.getWidth() ?? 0;
+      const mh = mask?.getHeight() ?? 0;
+      const mn = mask?.getNumberOfComponents() ?? 0;
+      const mstride = mask?.getStride() ?? 0;
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const s = y * stride + x * n;
+          const d = y * dstride + x * dn;
+          // MuPDF pixmaps hold colour premultiplied by alpha, while the PDF's colour and soft mask are
+          // separate. Rounding up keeps the colour MuPDF unmultiplies when writing the PNG at the one
+          // the PDF holds (rounding to nearest would lose a step to each of its truncations).
+          const a = m ? m[Math.min(mh - 1, Math.floor((y * mh) / height)) * mstride + Math.min(mw - 1, Math.floor((x * mw) / width)) * mn] : 255;
+          for (let c = 0; c < 3; c++) dst[d + c] = a === 255 ? src[s + c] : Math.ceil((src[s + c] * a) / 255);
+          if (m) dst[d + 3] = a;
+        }
+      }
+      return out.asPNG();
+    } finally {
+      out.destroy();
+    }
+  } finally {
+    rgb.destroy();
+  }
+}
+
+/** The pictures of the page's image objects, each hash once, read from the XObjects the record names. */
+function readImages(doc: PDFDocument, index: number, found: { record: PageRecord; objects: PageObject[] }): RestoredImage[] {
+  const page = doc.findPage(index);
+  const out = new Map<string, RestoredImage>();
+  for (const o of found.objects) {
+    if (o.type !== 'image' || out.has(o.image)) continue;
+    const x = xobjectOf(page, found.record.xobjects[o.id]);
+    if (!x) throw new Error('The picture is missing');
+    out.set(o.image, { hash: o.image, ...readImage(doc, x) });
+  }
+  return [...out.values()];
 }
 
 /**
@@ -182,6 +410,13 @@ export function findRestorable(doc: PDFDocument): RestorablePage[] {
   for (let i = 0; i < count; i++) {
     const found = readRecord(doc, i);
     if (!found) continue;
+    // A picture that can't be read back leaves the page as ordinary content.
+    let images: RestoredImage[];
+    try {
+      images = readImages(doc, i, found);
+    } catch {
+      continue;
+    }
     const objects = found.objects.map((o) => {
       let id = o.id;
       if (used.has(id)) {
@@ -192,15 +427,15 @@ export function findRestorable(doc: PDFDocument): RestorablePage[] {
       used.add(id);
       return id === o.id ? o : { ...o, id };
     });
-    out.push({ page: i, objects });
+    out.push({ page: i, objects, images });
   }
   return out;
 }
 
 /**
  * Takes Leaflet's drawing back out of each of `pages` that is restorable (others are skipped): the
- * first and last /Contents streams go, the record's fonts leave the page's /Font dictionary and the
- * record is removed; when the record says it tagged them, so do the page's structure elements (best effort: a failure there leaves them).
+ * first and last /Contents streams go, the record's fonts leave the page's /Font dictionary, its
+ * pictures' names the /XObject dictionary, and the record is removed; when the record says it tagged them, so do the page's structure elements (best effort: a failure there leaves them).
  * Dictionaries and arrays are replaced with copies, never changed in place, since
  * a page another app duplicated shares them with its twin.
  */
@@ -235,6 +470,19 @@ export function stripPages(doc: PDFDocument, pages: number[]): void {
         });
       }
       resources.put('Font', fonts);
+      const names = Object.values(found.record.xobjects);
+      const drawn = direct(inherited.get('XObject'));
+      if (names.length > 0 && drawn.isDictionary()) {
+        const xobjects = doc.newDictionary();
+        let left = 0;
+        drawn.forEach((v, k) => {
+          if (names.includes(String(k))) return;
+          xobjects.put(k, v);
+          left++;
+        });
+        if (left > 0) resources.put('XObject', xobjects);
+        else resources.delete('XObject');
+      }
       page.put('Resources', resources);
     }
 

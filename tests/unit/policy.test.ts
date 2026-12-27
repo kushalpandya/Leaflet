@@ -1,6 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { expect, test } from 'vitest';
-import { MAX_RECENTS, SWEEP_GRACE_MS, fitsAfter, oldEnoughToSweep, pickEvictions, writeThenEvict } from '../../src/recents/policy';
+import {
+  MAX_RECENTS,
+  MAX_SIGNATURES,
+  SWEEP_GRACE_MS,
+  fitsAfter,
+  imagesInUse,
+  imagesToSweep,
+  oldEnoughToSweep,
+  pickEvictions,
+  signaturesToDrop,
+  writeThenEvict,
+  type RememberedSignature,
+} from '../../src/recents/policy';
+import type { PageObject } from '../../src/engine/types';
 
 const e = (id: string, openedAt: number, size = 1) => ({ id, openedAt, size });
 
@@ -111,4 +124,50 @@ test('a retry failing for another reason is failed', async () => {
   const { log, steps } = fakeSteps(['quota', 'broken']);
   expect(await writeThenEvict(['b'], steps)).toBe('failed');
   expect(log).toEqual(['write:quota', 'discard', 'evict:b', 'write:broken', 'discard']);
+});
+
+test('four remembered signatures drop the oldest, three drop none', () => {
+  expect(MAX_SIGNATURES).toBe(3);
+  const rows = [
+    { id: 'c', at: 30 },
+    { id: 'a', at: 10 },
+    { id: 'd', at: 40 },
+    { id: 'b', at: 20 },
+  ];
+  expect(signaturesToDrop(rows)).toEqual(['a']);
+  expect(signaturesToDrop(rows.slice(0, 3))).toEqual([]);
+  expect(signaturesToDrop([])).toEqual([]);
+});
+
+const hashOf = (c: string) => c.repeat(64);
+const item = { page: 0, x: 0, y: 0, width: 50, height: 50, rotation: 0 };
+
+test('images in use come from image objects and image signatures only', () => {
+  const objects: PageObject[][] = [
+    [
+      { id: 'i1', type: 'image', ...item, image: hashOf('a'), signature: false },
+      { id: 'k1', type: 'ink', ...item, color: '#2A1E17', strokes: [{ points: [[0.5, 0.5, 0.5]] }] },
+    ],
+    [
+      { id: 'i2', type: 'image', ...item, image: hashOf('b'), signature: true },
+      { id: 'i3', type: 'image', ...item, image: hashOf('a'), signature: false },
+    ],
+  ];
+  const signatures: RememberedSignature[] = [
+    { id: 's1', kind: 'image', image: hashOf('c'), aspect: 2, at: 1 },
+    { id: 's2', kind: 'ink', strokes: [{ points: [[0.1, 0.1, 0.5]] }], aspect: 3, at: 2 },
+  ];
+  expect([...imagesInUse(objects, signatures)].sort()).toEqual([hashOf('a'), hashOf('b'), hashOf('c')]);
+  expect(imagesInUse([], []).size).toBe(0);
+});
+
+test('only old images that nothing uses are swept', () => {
+  const now = 10 * SWEEP_GRACE_MS;
+  const rows = [
+    { hash: 'used', at: 0 },
+    { hash: 'old', at: 0 },
+    { hash: 'fresh', at: now - 1000 },
+    { hash: 'unknown', at: null },
+  ];
+  expect(imagesToSweep(rows, new Set(['used']), now)).toEqual(['old', 'unknown']);
 });

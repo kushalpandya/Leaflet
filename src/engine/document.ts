@@ -85,16 +85,23 @@ export function savePdf(doc: PDFDocument): Uint8Array {
  * ordinary content and no stale record is left behind. If adding the boxes to a tagged PDF's
  * structure fails, the save is redone on a fresh copy without tagging: the boxes are drawn, record
  * `struct: false`. (Taking a restored page's old elements out never fails a save: `stripPages`
- * leaves elements it can't take out where they are.)
+ * leaves elements it can't take out where they are.) `images` holds the encoded bytes of every
+ * picture by hash; one the objects need that is missing fails the save with `missing-image:<hash>`.
  */
-export function saveWithObjects(original: Uint8Array, objects: PageObject[], fonts: Map<string, Font>, restored: number[]): Uint8Array {
+export function saveWithObjects(
+  original: Uint8Array,
+  objects: PageObject[],
+  fonts: Map<string, Font>,
+  restored: number[],
+  images: Map<string, Uint8Array>,
+): Uint8Array {
   const attempt = (tag: boolean) => {
     const copy = new PDFDocument(original);
     try {
       if (copy.needsPassword()) throw new Error('The original document is still locked');
       stripPages(copy, restored);
       removeRecords(copy);
-      drawObjects(copy, objects, fonts, tag);
+      drawObjects(copy, objects, fonts, images, tag);
       return savePdf(copy);
     } finally {
       copy.destroy();

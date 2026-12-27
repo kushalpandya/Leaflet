@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Promise-based RPC from the UI thread to the engine worker.
-import { fontsFor } from './objects';
+import { fontsFor, imagesFor } from './objects';
 import type { Request, Response } from './protocol';
 import type { DocInfo, OpenOutcome, PageObject, RenderedPage } from './types';
 
@@ -9,7 +9,22 @@ export type WorkerLike = Pick<Worker, 'postMessage' | 'addEventListener' | 'term
 /** A failure reported by the engine, or the engine worker itself failing. */
 export class EngineError extends Error {
   override name = 'EngineError';
+  /** `'missing-image'` when a picture's bytes are nowhere to be found, so the save can't draw it. */
+  code?: 'missing-image';
+
+  constructor(message: string, code?: 'missing-image') {
+    super(message);
+    if (code) this.code = code;
+  }
 }
+
+/** The error for an engine reply: a save that failed for want of a picture's bytes gets its code. */
+function engineError(message: string): EngineError {
+  return message.startsWith('missing-image:') ? new EngineError(message, 'missing-image') : new EngineError(message);
+}
+
+/** Fetches the encoded bytes of a stored picture by hash; null when they can't be found. */
+export type ImageBytes = (hash: string) => Promise<Uint8Array | null>;
 
 type Pending = { resolve: (value: unknown) => void; reject: (err: EngineError) => void };
 /** A request without its id, which the client assigns. */
@@ -33,6 +48,8 @@ export class EngineClient {
   private crashListeners: ((message: string) => void)[] = [];
   /** Font loads by key: settled once the worker has the font, or being fetched and sent. */
   private fontLoads = new Map<string, Promise<void>>();
+  /** Image loads by hash: settled once the worker has the picture, or being read and sent. */
+  private imageLoads = new Map<string, Promise<void>>();
 
   constructor(
     private readonly worker: WorkerLike,
@@ -62,6 +79,8 @@ export class EngineClient {
 
   /** Opens a PDF. `bytes` is transferred to the worker and unusable afterwards. */
   open(bytes: Uint8Array): Promise<OpenOutcome> {
+    // The worker drops the last document's pictures when another opens.
+    this.imageLoads.clear();
     return this.call<OpenOutcome>({ op: 'open', bytes }, [bytes.buffer as ArrayBuffer]);
   }
 
@@ -78,9 +97,11 @@ export class EngineClient {
 
   /**
    * Saves the document with `objects` drawn in, always starting from the original document. Font
-   * files the objects need are fetched and handed to the worker first, once each per worker.
+   * files and pictures the objects need are fetched and handed to the worker first, once each per
+   * worker (`imageBytes` reads a picture by hash). A picture `imageBytes` can't find fails the save
+   * with an `EngineError` coded `'missing-image'`, without saving.
    */
-  save(objects: PageObject[] = []): Promise<Uint8Array> {
+  save(objects: PageObject[] = [], imageBytes: ImageBytes = async () => null): Promise<Uint8Array> {
     const needed = fontsFor(objects);
     const missing = needed.filter((f) => !this.fontLoads.has(f.key));
     if (missing.length > 0) {
@@ -93,10 +114,26 @@ export class EngineClient {
         for (const f of missing) if (this.fontLoads.get(f.key) === load) this.fontLoads.delete(f.key);
       });
     }
+    const hashes = imagesFor(objects);
+    const unsent = hashes.filter((h) => !this.imageLoads.has(h));
+    for (const hash of unsent) {
+      // (`Promise.resolve().then` so an implementation that throws rejects, and the copy keeps the caller's cache from being detached by the transfer.)
+      const load = Promise.resolve()
+        .then(() => imageBytes(hash))
+        .then((bytes) => {
+          if (!bytes) throw new EngineError(`missing-image:${hash}`, 'missing-image');
+          return this.loadImages({ [hash]: bytes.slice() });
+        });
+      this.imageLoads.set(hash, load);
+      load.catch(() => {
+        if (this.imageLoads.get(hash) === load) this.imageLoads.delete(hash);
+      });
+    }
     const save = () => this.call<Uint8Array>({ op: 'save', objects });
-    if (needed.length === 0) return save();
-    // Every save waits for each font it needs, including loads another save started.
-    return Promise.all(needed.map((f) => this.fontLoads.get(f.key))).then(save, (err: unknown) => {
+    const waits = [...needed.map((f) => this.fontLoads.get(f.key)!), ...hashes.map((h) => this.imageLoads.get(h)!)];
+    if (waits.length === 0) return save();
+    // Every save waits for each font and picture it needs, including loads another save started.
+    return Promise.all(waits).then(save, (err: unknown) => {
       throw err instanceof EngineError ? err : new EngineError(err instanceof Error ? err.message : String(err));
     });
   }
@@ -123,7 +160,14 @@ export class EngineClient {
     return this.call<void>({ op: 'fonts', files }, transfer);
   }
 
+  /** Hands the worker picture bytes by hash. The bytes are transferred. Hashes it already has are ignored. */
+  loadImages(files: Record<string, Uint8Array>): Promise<void> {
+    const transfer = Object.values(files).map((b) => b.buffer as ArrayBuffer);
+    return this.call<void>({ op: 'images', files }, transfer);
+  }
+
   close(): Promise<void> {
+    this.imageLoads.clear();
     return this.call<void>({ op: 'close' });
   }
 
@@ -146,7 +190,7 @@ export class EngineClient {
     if (!pending) return;
     this.pending.delete(response.id);
     if (response.ok) pending.resolve(response.value);
-    else pending.reject(new EngineError(response.error));
+    else pending.reject(engineError(response.error));
     if (!response.ok && response.fatal) this.fail(response.error);
   }
 
