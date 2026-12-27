@@ -26,6 +26,11 @@ class Editor {
   editing = $state<string | null>(null);
   /** A box is being dragged or resized: the format bar steps aside until it is released. */
   dragging = $state(false);
+  /**
+   * The centre, in page view space, of the visible part of the page most on screen: where a new
+   * picture or signature lands. Kept up to date by the viewer (so not part of `reset`); null with no page on screen.
+   */
+  viewCentre: { page: number; x: number; y: number } | null = null;
   /** Set whenever a box's style or colour changes, used for new boxes; kept in memory for the open document only. */
   lastStyle = $state<BoxStyle>(defaultStyle());
   /** Commits text the browser holds but the model doesn't yet (an IME composition). Set by the box being edited. */

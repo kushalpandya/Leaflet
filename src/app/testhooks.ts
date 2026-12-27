@@ -3,9 +3,14 @@
 // the UI doesn't show (positions in points, whether edits are unsaved or can't be stored). Every
 // change in those tests goes through the UI. Installed only when a test sets
 // `window.__leafletTestHooks = true` before the app loads.
-import type { PageObject } from '../engine/types';
+import { placeInk } from '../edit/actions';
+import type { PageObject, Stroke } from '../engine/types';
+import { prepareImage, prepareSignaturePhoto, type PreparedImage } from '../images/prepare';
 import { forgetSignature, getImage, listSignatures, putImage, rememberSignature, sweepOrphans } from '../recents/store';
 import { session } from './session.svelte';
+
+/** A prepared image with its bytes as a plain array, so it crosses to a test. */
+type PreparedForTest = Omit<PreparedImage, 'bytes'> & { bytes: number[] };
 
 export type LeafletTestHooks = {
   /** The open document's objects. */
@@ -13,6 +18,12 @@ export type LeafletTestHooks = {
   dirty(): boolean;
   unsafeToLeave(): boolean;
   storageStale(): boolean;
+  /** Prepares an image as placing one does (orientation applied, metadata gone, 2400 px at most). */
+  prepare(file: Blob): Promise<PreparedForTest>;
+  /** Prepares a photo of a signature: the paper removed, cropped to the ink; null when there is none. */
+  prepareSignaturePhoto(file: Blob): Promise<PreparedForTest | null>;
+  /** Places drawn ink as a signature (until the signature pad exists to draw one). Returns its id. */
+  placeInk(strokes: Stroke[], aspect: number, color?: string): string | null;
   /** The stores for pictures and remembered signatures, and the orphan sweep. */
   store: {
     putImage: typeof putImage;
@@ -31,6 +42,8 @@ declare global {
   }
 }
 
+const forTest = (p: PreparedImage): PreparedForTest => ({ ...p, bytes: Array.from(p.bytes) });
+
 export function installTestHooks(): void {
   if (window.__leafletTestHooks !== true) return;
   window.__leafletTest = {
@@ -38,6 +51,12 @@ export function installTestHooks(): void {
     dirty: () => session.dirty,
     unsafeToLeave: () => session.unsafeToLeave,
     storageStale: () => session.storageStale,
+    prepare: async (file) => forTest(await prepareImage(file)),
+    prepareSignaturePhoto: async (file) => {
+      const prepared = await prepareSignaturePhoto(file);
+      return prepared && forTest(prepared);
+    },
+    placeInk,
     store: { putImage, getImage, rememberSignature, listSignatures, forgetSignature, sweep: sweepOrphans },
   };
 }

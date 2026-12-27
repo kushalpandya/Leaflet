@@ -269,7 +269,7 @@ test('opening the saved file resumes the entry with editable boxes', async ({ pa
   await page.keyboard.press('Escape');
   const saved = await savedBytes(page);
   await page.getByRole('button', { name: 'Back to start' }).click();
-  await page.locator('input[type="file"]').setInputFiles({ name: 'plain.pdf', mimeType: 'application/pdf', buffer: Buffer.from(saved) });
+  await page.locator('input.file-input').setInputFiles({ name: 'plain.pdf', mimeType: 'application/pdf', buffer: Buffer.from(saved) });
   await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
   // The stored original with the box on top: one box, still a box.
   await expect(boxes(page)).toHaveCount(1);

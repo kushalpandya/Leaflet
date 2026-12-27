@@ -2,7 +2,7 @@
 // Generates every fixture PDF into tests/fixtures/out/ with MuPDF, so no binary test files live in git.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { Font, PDFDocument, type PDFObject } from 'mupdf';
+import { ColorSpace, Font, PDFDocument, Pixmap, type PDFObject } from 'mupdf';
 import { FONT_MENU, fontFileUrl } from '../../src/text/fonts';
 
 const OUT = fileURLToPath(new URL('./out/', import.meta.url));
@@ -172,6 +172,138 @@ function tagged(): PDFDocument {
   return doc;
 }
 
+/** An RGB pixmap of `width` by `height` filled by `colour(x, y)`, encoded with `encode`. */
+function encodePixels(
+  width: number,
+  height: number,
+  alpha: boolean,
+  colour: (x: number, y: number) => [number, number, number, number],
+  encode: (pixmap: Pixmap) => Uint8Array,
+): Uint8Array {
+  const pixmap = new Pixmap(ColorSpace.DeviceRGB, [0, 0, width, height], alpha);
+  try {
+    const px = pixmap.getPixels();
+    const n = alpha ? 4 : 3;
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const [r, g, b, a] = colour(x, y);
+        const i = (y * width + x) * n;
+        px[i] = r;
+        px[i + 1] = g;
+        px[i + 2] = b;
+        if (alpha) px[i + 3] = a;
+      }
+    }
+    return encode(pixmap);
+  } finally {
+    pixmap.destroy();
+  }
+}
+
+/** A big-endian 16 bit number as bytes. */
+const u16 = (n: number): number[] => [(n >> 8) & 255, n & 255];
+
+/**
+ * An EXIF APP1 segment (little endian TIFF) with Orientation 6 and a GPS IFD holding a latitude of
+ * 37 degrees 46 minutes 29.7 seconds north.
+ */
+function exifSegment(): Uint8Array {
+  const le16 = (n: number): number[] => [n & 255, (n >> 8) & 255];
+  const le32 = (n: number): number[] => [...le16(n & 0xffff), ...le16(n >>> 16)];
+  // TIFF header (8), IFD0 with two entries (2 + 24 + 4), then the GPS IFD at offset 38.
+  const gpsAt = 8 + 2 + 24 + 4;
+  const latitudeAt = gpsAt + 2 + 24 + 4;
+  const tiff = [
+    ...[0x49, 0x49], ...le16(42), ...le32(8),
+    ...le16(2),
+    ...le16(0x0112), ...le16(3), ...le32(1), ...le16(6), 0, 0,
+    ...le16(0x8825), ...le16(4), ...le32(1), ...le32(gpsAt),
+    ...le32(0),
+    ...le16(2),
+    ...le16(1), ...le16(2), ...le32(2), 0x4e, 0, 0, 0,
+    ...le16(2), ...le16(5), ...le32(3), ...le32(latitudeAt),
+    ...le32(0),
+    ...le32(37), ...le32(1), ...le32(46), ...le32(1), ...le32(297), ...le32(10),
+  ];
+  const body = [0x45, 0x78, 0x69, 0x66, 0, 0, ...tiff];
+  return Uint8Array.from([0xff, 0xe1, ...u16(body.length + 2), ...body]);
+}
+
+/** A JPEG with `segment` inserted after its SOI and its JFIF APP0 segment, if it has one. */
+export function withSegment(jpeg: Uint8Array, segment: Uint8Array): Uint8Array {
+  let at = 2;
+  if (jpeg[2] === 0xff && jpeg[3] === 0xe0) at = 4 + ((jpeg[4] << 8) | jpeg[5]);
+  const out = new Uint8Array(jpeg.length + segment.length);
+  out.set(jpeg.subarray(0, at));
+  out.set(segment, at);
+  out.set(jpeg.subarray(at), at + segment.length);
+  return out;
+}
+
+/** The sheet of a photographed signature: paper shading from #E8E4DC at the left to white at the right. */
+function paperAt(x: number, width: number): [number, number, number] {
+  const t = x / (width - 1);
+  return [0xe8, 0xe4, 0xdc].map((c) => Math.round(c + (255 - c) * t)) as [number, number, number];
+}
+
+export const SIGNATURE_PHOTO = { width: 600, height: 300 };
+const SCRIBBLE = [0x1f, 0x2a, 0x5c] as const;
+
+/** True where the signature photo's scribble is: two waves of a thick line in the middle third. */
+export function isScribble(x: number, y: number): boolean {
+  return x >= 200 && x < 400 && Math.abs(y - scribbleCentre(x)) < 6;
+}
+
+/** The scribble's centre line at column `x`. */
+export function scribbleCentre(x: number): number {
+  return 150 + 30 * Math.sin(((x - 200) / 200) * Math.PI * 4);
+}
+
+/** The signature photo's pixels as RGBA, opaque. */
+export function signaturePixels(): Uint8ClampedArray {
+  const { width, height } = SIGNATURE_PHOTO;
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const [r, g, b] = isScribble(x, y) ? SCRIBBLE : paperAt(x, width);
+      data.set([r, g, b, 255], (y * width + x) * 4);
+    }
+  }
+  return data;
+}
+
+function signaturePhoto(): Uint8Array {
+  const { width, height } = SIGNATURE_PHOTO;
+  const data = signaturePixels();
+  return encodePixels(
+    width, height, false,
+    (x, y) => [...data.subarray((y * width + x) * 4, (y * width + x) * 4 + 3)] as [number, number, number, number],
+    (pixmap) => pixmap.asJPEG(90),
+  );
+}
+
+/** A 64 by 32 JPEG, left half red and right half blue, that says (Orientation 6) it is to be turned a quarter clockwise, with a GPS latitude. */
+export function photoExif6(): Uint8Array {
+  const jpeg = encodePixels(64, 32, false, (x) => (x < 32 ? [255, 0, 0, 255] : [0, 0, 255, 255]), (p) => p.asJPEG(95));
+  return withSegment(jpeg, exifSegment());
+}
+
+/** A 6000 by 4000 JPEG (a 24 MP phone photo's size), left half red and right half blue; with `exif6`, Orientation 6 too. */
+export function photo6000(exif6: boolean): Uint8Array {
+  const jpeg = encodePixels(6000, 4000, false, (x) => (x < 3000 ? [255, 0, 0, 255] : [0, 0, 255, 255]), (p) => p.asJPEG(80));
+  return exif6 ? withSegment(jpeg, exifSegment()) : jpeg;
+}
+
+/** A 40 by 20 PNG whose right half is fully transparent. */
+function alphaPng(): Uint8Array {
+  return encodePixels(40, 20, true, (x) => (x < 20 ? [200, 30, 30, 255] : [0, 0, 0, 0]), (p) => p.asPNG());
+}
+
+/** A 3000 by 1500 opaque PNG, a gradient so it isn't one flat colour. */
+function bigPng(): Uint8Array {
+  return encodePixels(3000, 1500, false, (x, y) => [x % 256, y % 256, 128, 255], (p) => p.asPNG());
+}
+
 export function makeFixtures(): void {
   mkdirSync(OUT, { recursive: true });
   const plainBytes = save(plain(), 'compress');
@@ -204,6 +336,12 @@ export function makeFixtures(): void {
   write('broken-page-tree.pdf', save(brokenPageTree(), ''));
   write('cyclic-fields.pdf', save(cyclicFields(), ''));
   write('no-pages.pdf', save(new PDFDocument(), ''));
+  write('photo-exif6.jpg', photoExif6());
+  write('photo-6000.jpg', photo6000(false));
+  write('photo-6000-exif6.jpg', photo6000(true));
+  write('alpha.png', alphaPng());
+  write('big.png', bigPng());
+  write('signature-photo.jpg', signaturePhoto());
   write('not-a-pdf.pdf', 'hello');
   write('empty.pdf', new Uint8Array(0));
 }

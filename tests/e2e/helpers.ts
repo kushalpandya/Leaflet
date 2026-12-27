@@ -8,7 +8,7 @@ const OUT = fileURLToPath(new URL('../fixtures/out/', import.meta.url));
 /** Loads the app if needed, then opens a fixture through the app's file input. */
 export async function openFixture(page: Page, name: string): Promise<void> {
   if (page.url() === 'about:blank') await page.goto('/');
-  await page.locator('input[type="file"]').setInputFiles(OUT + name);
+  await page.locator('input.file-input').setInputFiles(OUT + name);
 }
 
 /**
@@ -92,7 +92,7 @@ export async function savedBytes(page: Page): Promise<Uint8Array> {
 /** Loads the app if needed, then opens `bytes` as a file called `name` through the app's file input. */
 export async function openBytes(page: Page, name: string, bytes: Uint8Array): Promise<void> {
   if (page.url() === 'about:blank') await page.goto('/');
-  await page.locator('input[type="file"]').setInputFiles({ name, mimeType: 'application/pdf', buffer: Buffer.from(bytes) });
+  await page.locator('input.file-input').setInputFiles({ name, mimeType: 'application/pdf', buffer: Buffer.from(bytes) });
 }
 
 /** The document address in the current URL's fragment, or null on the landing page. */

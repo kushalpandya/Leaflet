@@ -336,7 +336,7 @@ test('cancelling the password while the saved boxes are being restored shows not
     // Back on the landing page: no document, no error.
     await expect(other.getByRole('toolbar', { name: 'Document toolbar' })).toHaveCount(0);
     await expect(other.getByRole('alert')).toHaveCount(0);
-    await expect(other.locator('input[type="file"]')).toBeAttached();
+    await expect(other.locator('input.file-input')).toBeAttached();
   } finally {
     await other.context().close();
   }

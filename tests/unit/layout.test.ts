@@ -16,6 +16,7 @@ import {
   layoutPages,
   nextRequests,
   pageScrollTop,
+  placementPoint,
   topPage,
   visiblePages,
   zoomInStep,
@@ -148,4 +149,31 @@ test('pageScrollTop puts a page at the top with half a gap above it, and topPage
   expect(pageScrollTop(b, 2, 16)).toBe(240);
   expect(topPage(b, pageScrollTop(b, 2, 16))).toBe(2);
   expect(pageScrollTop(b, 9, 16)).toBe(240); // past the end: the last page
+});
+
+test('placementPoint picks the page with the most visible area and returns its visible centre in points', () => {
+  // At 2 px per point: two pages 100 x 200 pt (200 x 400 px), at 16 and 432 px down.
+  const b = layoutPages([{ width: 100, height: 200 }, { width: 100, height: 200 }], 2, 400);
+  // A 300 px tall window at 252: page 1 shows 252..416 (164 px), page 2 shows 432..552 (120 px).
+  expect(placementPoint(b, { top: 252, left: 0, width: 400, height: 300 }, 2)).toEqual({ page: 0, x: 50, y: ((252 + 416) / 2 - 16) / 2 });
+  // Scrolled so page 2 shows 60% of its 400 px: 240 px of it, against 0 of page 1.
+  const point = placementPoint(b, { top: 432 - 60, left: 0, width: 400, height: 300 }, 2)!;
+  expect(point.page).toBe(1);
+  // Visible part of page 2: 432..672 (its 240 px); the middle, 552, is 120 px into the page, 60 pt.
+  expect(point.y).toBe(60);
+  expect(point.x).toBe(50);
+});
+
+test('placementPoint uses the visible part sideways too', () => {
+  // A page 400 pt wide at zoom 1 in a 200 px window scrolled 100 px right: columns 100..300 show.
+  const b = layoutPages([{ width: 400, height: 100 }], 1, 200);
+  const point = placementPoint(b, { top: 0, left: 100, width: 200, height: 300 }, 1)!;
+  expect(point.x).toBe(200 - 16);
+  expect(point.y).toBe(50);
+});
+
+test('placementPoint returns null with no page on screen', () => {
+  const b = layoutPages([{ width: 100, height: 100 }], 1, 300);
+  expect(placementPoint(b, { top: 500, left: 0, width: 300, height: 200 }, 1)).toBeNull();
+  expect(placementPoint([], { top: 0, left: 0, width: 300, height: 200 }, 1)).toBeNull();
 });

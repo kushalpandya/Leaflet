@@ -2,8 +2,12 @@
 // What the Text tool, the boxes, the format row and the keyboard do to the open document's
 // objects. Every change goes through the session's edit model, so it can be undone and is stored.
 import { session } from '../app/session.svelte';
+import { clampItem, fitItemSize, normalizeRotation, resizeFromCorner, type Corner } from '../engine/geometry';
+import { INK_COLOURS } from '../engine/ink';
 import { SIZE_MAX, SIZE_MIN } from '../engine/objects';
-import type { PageObject, TextObject } from '../engine/types';
+import { isItem, type ItemObject, type PageObject, type Stroke, type TextObject } from '../engine/types';
+import { prepareImage, type PreparedImage } from '../images/prepare';
+import { newDocId } from '../recents/address';
 import { inputText, layoutText, type TextStyle } from '../text/layout';
 import { editor, layoutFor, typingKey } from './editor.svelte';
 import { newTextObject } from './model.svelte';
@@ -20,6 +24,12 @@ export function objectById(id: string | null): PageObject | undefined {
 function textById(id: string | null): TextObject | undefined {
   const obj = objectById(id);
   return obj?.type === 'text' ? obj : undefined;
+}
+
+/** The item with `id` in the open document (an image or ink), or undefined. */
+function itemById(id: string | null): ItemObject | undefined {
+  const obj = objectById(id);
+  return obj && isItem(obj) ? obj : undefined;
 }
 
 /** The shown size of page `index` (0-based) in points, or null without a document. */
@@ -71,6 +81,136 @@ export function placeText(page: number, x: number, y: number): string {
   editor.editing = placed.id;
   if (!editor.keepTool) editor.setTool('select');
   return placed.id;
+}
+
+/** `item`'s `x, y` moved the least that keeps its rotated bounds on its page (see `clampItem`). */
+export function keepItemOnPage(item: ItemObject): { x: number; y: number } {
+  const page = pageSize(item.page);
+  return page ? clampItem(item, page) : { x: item.x, y: item.y };
+}
+
+/** How wide a placed signature is, in points (2 in). */
+export const SIGNATURE_WIDTH = 144;
+
+/** Where a new item goes: the visible centre of the page most on screen, else the middle of the first page. */
+function placementSpot(): { page: number; x: number; y: number } | null {
+  const seen = editor.viewCentre;
+  if (seen && pageSize(seen.page)) return seen;
+  const first = pageSize(0);
+  return first ? { page: 0, x: first.width / 2, y: first.height / 2 } : null;
+}
+
+/** Adds `fields` as an item of `size` centred on `spot` (kept on its page), selected, and returns its id. */
+function placeItem(
+  fields: { type: 'image'; image: string; signature: boolean } | { type: 'ink'; color: string; strokes: Stroke[] },
+  sizeOn: (page: { width: number; height: number }) => { width: number; height: number },
+): string | null {
+  const spot = placementSpot();
+  const page = spot && pageSize(spot.page);
+  if (!spot || !page) return null;
+  const size = sizeOn(page);
+  endEditing();
+  const item = {
+    ...fields,
+    id: newDocId(),
+    page: spot.page,
+    x: spot.x - size.width / 2,
+    y: spot.y - size.height / 2,
+    width: size.width,
+    height: size.height,
+    rotation: 0,
+  } as ItemObject;
+  if (!session.edits.add({ ...item, ...keepItemOnPage(item) })) return null;
+  editor.selected = item.id;
+  editor.setTool('select');
+  return item.id;
+}
+
+/** The size, in points, a picture of `width` by `height` px (or aspect) is placed at on `page`. */
+function placedSize(page: { width: number; height: number }, width: number, height: number, signature: boolean) {
+  if (signature) {
+    const wide = Math.min(SIGNATURE_WIDTH, page.width);
+    return fitItemSize(wide, (wide * height) / width, wide, page.height);
+  }
+  return fitItemSize(width, height, page.width / 2, page.height / 2);
+}
+
+/**
+ * Places a prepared picture or signature, centred in the view, selected; the tool returns to Select.
+ * Its bytes are written to storage first (when this document's edits are stored), so a reload right
+ * after never finds the object without its picture. Resolves the new object's id, or null when it
+ * wasn't placed (another document opened meanwhile, or the object was rejected).
+ */
+export async function placeImage(p: PreparedImage, opts: { signature: boolean }): Promise<string | null> {
+  if (!(await session.storeImage(p))) return null;
+  return placeItem({ type: 'image', image: p.hash, signature: opts.signature }, (page) =>
+    placedSize(page, p.width, p.height, opts.signature),
+  );
+}
+
+/** A picked file as a picture on the page; a file that can't be used shows a notice instead. */
+export async function addImageFile(file: Blob): Promise<void> {
+  // Preparing takes a while: a picture is only for the document that was open when it was picked,
+  // and only while this tab may still edit it.
+  const token = session.docToken;
+  const changed = () => session.docToken !== token || session.readOnly;
+  if (changed()) return;
+  let prepared: PreparedImage;
+  try {
+    prepared = await prepareImage(file);
+  } catch {
+    if (!changed()) session.imageUnreadable();
+    return;
+  }
+  if (changed()) return;
+  await placeImage(prepared, { signature: false });
+}
+
+/**
+ * Places drawn ink as a signature 144 pt wide, `aspect` (width over height) kept, centred in the
+ * view and selected. Returns its id, or null when it wasn't placed.
+ */
+export function placeInk(strokes: Stroke[], aspect: number, color: string = INK_COLOURS[0]): string | null {
+  return placeItem({ type: 'ink', color, strokes }, (page) => placedSize(page, aspect, 1, true));
+}
+
+/** Turns the selected item a quarter turn clockwise (90) or anticlockwise (-90), staying on its page. */
+export function rotateBy(deg: 90 | -90): void {
+  const obj = itemById(editor.selected);
+  if (obj) turnTo(obj, obj.rotation + deg);
+}
+
+/** Sets `id`'s rotation (degrees clockwise, any value) about its centre, kept on its page. `mergeKey` names one drag. */
+export function rotateTo(id: string, deg: number, mergeKey: string): void {
+  const obj = itemById(id);
+  if (obj) turnTo(obj, deg, mergeKey);
+}
+
+function turnTo(obj: ItemObject, deg: number, mergeKey?: string): void {
+  const rotation = normalizeRotation(deg);
+  session.edits.update(obj.id, { rotation, ...keepItemOnPage({ ...obj, rotation }) }, mergeKey);
+}
+
+/** The item a resize drag started from, by the drag's merge key: every move of a drag is measured from it. */
+let resizeStart: { key: string; item: ItemObject } | null = null;
+
+/**
+ * Resizes `id` by dragging `corner` by `dx, dy` points (view space) from where the drag began, the
+ * aspect ratio kept and the opposite corner fixed, then kept on the page. `mergeKey` names one drag.
+ */
+export function resizeItem(id: string, corner: Corner, dx: number, dy: number, mergeKey: string): void {
+  const current = itemById(id);
+  if (!current) return;
+  if (resizeStart?.key !== mergeKey) resizeStart = { key: mergeKey, item: current };
+  const start = resizeStart.item;
+  const box = resizeFromCorner(start, corner, dx, dy);
+  session.edits.update(id, { ...box, ...keepItemOnPage({ ...start, ...box }) }, mergeKey);
+}
+
+/** Sets the selected ink's colour: one step to undo. Anything else selected: nothing happens. */
+export function setInkColor(color: string): void {
+  const obj = itemById(editor.selected);
+  if (obj?.type === 'ink') session.edits.update(obj.id, { color });
 }
 
 /** Selects `id` (ending typing in another box). */
@@ -146,15 +286,23 @@ export function setColor(color: string, mergeKey?: string): void {
 
 /** Moves the selected box by `dx, dy` points, staying on its page. Consecutive nudges are one step. */
 export function nudge(dx: number, dy: number): void {
-  const obj = textById(editor.selected);
+  const obj = objectById(editor.selected);
   if (!obj) return;
+  if (isItem(obj)) {
+    session.edits.update(obj.id, keepItemOnPage({ ...obj, x: obj.x + dx, y: obj.y + dy }), `nudge:${obj.id}`);
+    return;
+  }
   session.edits.update(obj.id, clampToPage(obj, obj.x + dx, obj.y + dy), `nudge:${obj.id}`);
 }
 
 /** Moves `id` to `x, y` (clamped to its page). `mergeKey` names one drag. */
 export function moveTo(id: string, x: number, y: number, mergeKey: string): void {
-  const obj = textById(id);
+  const obj = objectById(id);
   if (!obj) return;
+  if (isItem(obj)) {
+    session.edits.update(id, keepItemOnPage({ ...obj, x, y }), mergeKey);
+    return;
+  }
   session.edits.update(id, clampToPage(obj, x, y), mergeKey);
 }
 

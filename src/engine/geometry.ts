@@ -11,6 +11,8 @@ export type Corner = 'nw' | 'ne' | 'sw' | 'se';
 
 /** The least length of an item's shorter side, in points. */
 export const ITEM_MIN = 12;
+/** The longest side, in pixels, of a picture the editor stores (a full page at 300 dpi), and of one read back from a saved file. */
+export const IMAGE_MAX_SIDE = 2400;
 
 /** `deg` brought into [0, 360). */
 export function normalizeRotation(deg: number): number {

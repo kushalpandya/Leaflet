@@ -4,7 +4,7 @@
   import { onMount, tick } from 'svelte';
   import { startRouter } from './app/router';
   import { session } from './app/session.svelte';
-  import { deselect, endEditing, forgetMissing, nudge, redo, removeSelected, toggleUnderline, undo } from './edit/actions';
+  import { addImageFile, deselect, endEditing, forgetMissing, nudge, objectById, redo, removeSelected, rotateBy, toggleUnderline, undo } from './edit/actions';
   import { editor } from './edit/editor.svelte';
   import ObjectLayer from './edit/ObjectLayer.svelte';
     import { isTypingTarget, matchShortcut } from './edit/shortcuts';
@@ -93,6 +93,15 @@
         event.preventDefault();
         editor.setTool(editor.tool === 'text' ? 'select' : 'text');
         return;
+      case 'rotate-right':
+      case 'rotate-left': {
+        // Only for a picture or ink; with a box or nothing selected the key does nothing.
+        const selected = objectById(editor.selected);
+        if (!selected || selected.type === 'text') return;
+        event.preventDefault();
+        rotateBy(action === 'rotate-right' ? 90 : -90);
+        return;
+      }
       case 'escape':
         if (editor.editing !== null) endEditing();
         else if (editor.selected !== null) deselect();
@@ -178,6 +187,7 @@
       onundo={undo}
       onredo={redo}
       readOnly={session.readOnly}
+      onimage={(file) => void addImageFile(file)}
     />
     <main class="content">
       {#if notices.length > 0 || session.readOnly}
@@ -205,6 +215,7 @@
           initialZoom={current.initialZoom}
           onpagechange={(index) => session.pageChanged(index)}
           onzoomchange={(z) => session.zoomChanged(z)}
+          onviewcentre={(centre) => (editor.viewCentre = centre)}
         >
           {#snippet overlay(index: number, scale: number)}
             <ObjectLayer {index} page={current.info.pages[index]} {scale} />

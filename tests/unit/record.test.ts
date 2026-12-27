@@ -601,7 +601,20 @@ test('restoring and saving again, twice over, brings the same objects and pictur
   }
 });
 
-test('hostile picture sizes and filters leave the page as it is, and opening still succeeds', () => {
+/** A one-bit image mask stream 60,000 columns wide. */
+function hugeMask(doc: PDFDocument): PDFObject {
+  return doc.addStream(new Uint8Array([0]), { Type: 'XObject', Subtype: 'Image', Width: 60000, Height: 1, BitsPerComponent: 1, ImageMask: true });
+}
+
+/** `[/ICCBased <stream>]`, the stream a profile that is not a profile. */
+function iccSpace(doc: PDFDocument, bytes = 16): PDFObject {
+  const space = doc.newArray();
+  space.push(doc.newName('ICCBased'));
+  space.push(doc.addStream(new Uint8Array(bytes).map((_, i) => (i * 7919) % 251), { N: 3 }));
+  return space;
+}
+
+test('hostile picture dictionaries leave the page as it is, and opening still succeeds', () => {
   const saved = savedPictures();
   // LeafletImg1 is the PNG (with a soft mask), LeafletImg2 the JPEG.
   const xobject = (doc: PDFDocument, name: string) => doc.findPage(0).getInheritable('Resources').get('XObject').get(name);
@@ -623,6 +636,38 @@ test('hostile picture sizes and filters leave the page as it is, and opening sti
       parms.put('Predictor', doc.newInteger(15));
       parms.put('Columns', doc.newInteger(1_000_000));
       xobject(doc, 'LeafletImg1').put('DecodeParms', parms);
+    }),
+    // MuPDF reads these in place of the full keys (or when the full key is absent), so none is allowed.
+    'an /F next to the /Filter': edited(saved, (doc) => xobject(doc, 'LeafletImg1').put('F', doc.newName('FlateDecode'))),
+    'a /DP with a million columns': edited(saved, (doc) => {
+      const parms = doc.newDictionary();
+      parms.put('Columns', doc.newInteger(1_000_000));
+      xobject(doc, 'LeafletImg1').put('DP', parms);
+    }),
+    'a /DP on a soft mask': edited(saved, (doc) => {
+      const parms = doc.newDictionary();
+      parms.put('Columns', doc.newInteger(1_000_000));
+      xobject(doc, 'LeafletImg1').get('SMask').put('DP', parms);
+    }),
+    'a /CS': edited(saved, (doc) => xobject(doc, 'LeafletImg2').put('CS', doc.newName('DeviceRGB'))),
+    // MuPDF decodes a /Mask stream at its own size when there is no /SMask.
+    'a /Mask stream of 60000 columns on a JPEG': edited(saved, (doc) => xobject(doc, 'LeafletImg2').put('Mask', hugeMask(doc))),
+    'a /Mask stream next to a soft mask': edited(saved, (doc) => xobject(doc, 'LeafletImg1').put('Mask', hugeMask(doc))),
+    'a /Mask stream on a soft mask': edited(saved, (doc) => xobject(doc, 'LeafletImg1').get('SMask').put('Mask', hugeMask(doc))),
+    'a colour key /Mask': edited(saved, (doc) => {
+      const key = doc.newArray();
+      for (const n of [0, 0, 0, 0, 0, 0]) key.push(doc.newInteger(n));
+      xobject(doc, 'LeafletImg2').put('Mask', key);
+    }),
+    // An ICC profile is loaded with no bound of its own.
+    'an ICCBased PNG': edited(saved, (doc) => xobject(doc, 'LeafletImg1').put('ColorSpace', iccSpace(doc))),
+    'an ICCBased PNG with a profile of a megabyte': edited(saved, (doc) => xobject(doc, 'LeafletImg1').put('ColorSpace', iccSpace(doc, 1_000_000))),
+    'an ICCBased JPEG': edited(saved, (doc) => xobject(doc, 'LeafletImg2').put('ColorSpace', iccSpace(doc))),
+    'an ICCBased soft mask': edited(saved, (doc) => xobject(doc, 'LeafletImg1').get('SMask').put('ColorSpace', iccSpace(doc))),
+    'a picture with no colour space': edited(saved, (doc) => xobject(doc, 'LeafletImg2').delete('ColorSpace')),
+    'a soft mask with a soft mask of its own': edited(saved, (doc) => {
+      const mask = xobject(doc, 'LeafletImg1').get('SMask');
+      mask.put('SMask', mask);
     }),
     'a filter that carries its own size': edited(saved, (doc) => xobject(doc, 'LeafletImg1').put('Filter', doc.newName('JPXDecode'))),
     'a JPEG that is not a JPEG': edited(saved, (doc) => xobject(doc, 'LeafletImg2').writeRawStream(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]))),

@@ -88,3 +88,14 @@ test('Cmd+U on Apple and Ctrl+U elsewhere is underline', () => {
   expect(matchShortcut(key('u', { ctrlKey: true, altKey: true }), WIN)).toBeNull();
   expect(matchShortcut(key('u'), WIN)).toBeNull();
 });
+
+test('R rotates right and Shift+R rotates left, with no modifier', () => {
+  for (const platform of [MAC, WIN]) {
+    expect(matchShortcut(key('r'), platform)).toBe('rotate-right');
+    expect(matchShortcut(key('R', { shiftKey: true }), platform)).toBe('rotate-left');
+    expect(matchShortcut(key('к', {}, 'KeyR'), platform)).toBe('rotate-right');
+    expect(matchShortcut(key('r', { metaKey: true }), platform)).toBeNull();
+    expect(matchShortcut(key('r', { ctrlKey: true }), platform)).toBeNull();
+    expect(matchShortcut(key('r', { altKey: true }), platform)).toBeNull();
+  }
+});

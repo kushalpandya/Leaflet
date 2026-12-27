@@ -16,6 +16,7 @@
     layoutPages,
     nextRequests,
     pageScrollTop,
+    placementPoint,
     renderLimits,
     topPage,
     visiblePages,
@@ -39,11 +40,16 @@
     onpagechange?: (index: number) => void;
     /** Called with the zoom once the document is placed and whenever it changes; null while it is the automatic fit. */
     onzoomchange?: (zoom: number | null) => void;
+    /**
+     * Called with where a new item belongs, whenever it changes: the centre, in page points, of the visible
+     * part of the page most on screen (see placementPoint); null with no page on screen, and when the viewer goes.
+     */
+    onviewcentre?: (centre: { page: number; x: number; y: number } | null) => void;
     /** Drawn over each page: its 0-based index and CSS pixels per point. */
     overlay?: Snippet<[number, number]>;
   };
 
-  let { engine, pages, docId, zoom = $bindable(1), initialPage = 0, initialZoom = null, onpagechange, onzoomchange, overlay }: Props = $props();
+  let { engine, pages, docId, zoom = $bindable(1), initialPage = 0, initialZoom = null, onpagechange, onzoomchange, onviewcentre, overlay }: Props = $props();
 
   /** Rendered pages kept at once; also the most pages ever painted. CACHE_BYTES bounds them too. */
   const CACHE_SIZE = 8;
@@ -59,6 +65,7 @@
   let containerWidth = $state(0);
   let viewportHeight = $state(0);
   let scrollTop = $state(0);
+  let scrollLeft = $state(0);
 
   // Cache of rendered pages, keyed `${docId}:${index}:${scale}`. Not reactive itself; `cacheVersion` is.
   let cacheVersion = $state(0);
@@ -156,6 +163,7 @@
         scroller.scrollLeft = 0;
       }
       scrollTop = 0;
+      scrollLeft = 0;
       const target = initialPage;
       // Once the new layout is in the page, so there is room to scroll.
       void tick().then(() => {
@@ -269,6 +277,7 @@
         el.scrollLeft = p.x - t.vx;
         el.scrollTop = p.y - t.vy;
         scrollTop = el.scrollTop;
+        scrollLeft = el.scrollLeft;
       });
     });
   });
@@ -279,9 +288,20 @@
     if (scrollFrame) return;
     scrollFrame = requestAnimationFrame(() => {
       scrollFrame = 0;
-      if (scroller) scrollTop = scroller.scrollTop;
+      if (scroller) {
+        scrollTop = scroller.scrollTop;
+        scrollLeft = scroller.scrollLeft;
+      }
     });
   }
+
+  // Where a new picture goes: follows scrolling, resizing and zooming (only while this document's pages are placed).
+  $effect(() => {
+    if (placedDoc !== docId) return;
+    const point = placementPoint(boxes, { top: scrollTop, left: scrollLeft, width: containerWidth, height: viewportHeight }, effectiveZoom);
+    untrack(() => onviewcentre?.(point));
+  });
+  $effect(() => () => onviewcentre?.(null));
 
   // Gestures: scale the existing pages with a CSS transform, then commit the zoom once the gesture settles.
   let gestureScale = $state(1);

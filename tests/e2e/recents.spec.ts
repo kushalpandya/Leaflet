@@ -229,7 +229,7 @@ test('a landing popstate while a chosen file loads keeps it opening', async ({ p
   const bytes = [...readFileSync(fileURLToPath(new URL('../fixtures/out/rotated.pdf', import.meta.url)))];
   // The late Back that Back to start started, arriving while the next file is already loading.
   await page.evaluate((bytes) => {
-    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const input = document.querySelector<HTMLInputElement>('input.file-input')!;
     const data = new DataTransfer();
     data.items.add(new File([new Uint8Array(bytes)], 'rotated.pdf', { type: 'application/pdf' }));
     input.files = data.files;
@@ -1137,7 +1137,7 @@ test.describe('edits', () => {
       expect((await storedRow(page)).sha256).not.toBe(saved);
       // Opening the saved file resumes the entry, its box still a box.
       await page.getByRole('button', { name: 'Back to start' }).click();
-      await page.locator('input[type="file"]').setInputFiles({
+      await page.locator('input.file-input').setInputFiles({
         name: 'user-password (unlocked).pdf',
         mimeType: 'application/pdf',
         buffer: readFileSync(await download.path()),
@@ -1241,7 +1241,7 @@ test.describe('edits', () => {
       expect(await dirty(page)).toBe(false);
       // Opening the saved file from disk resumes the entry, with its box still a box.
       await page.getByRole('button', { name: 'Back to start' }).click();
-      await page.locator('input[type="file"]').setInputFiles({
+      await page.locator('input.file-input').setInputFiles({
         name: 'plain.pdf',
         mimeType: 'application/pdf',
         buffer: readFileSync(await download.path()),
@@ -1293,7 +1293,7 @@ test.describe('edits', () => {
             };
           }),
       );
-      await page.locator('input[type="file"]').setInputFiles({ name: 'plain.pdf', mimeType: 'application/pdf', buffer: readFileSync(await download.path()) });
+      await page.locator('input.file-input').setInputFiles({ name: 'plain.pdf', mimeType: 'application/pdf', buffer: readFileSync(await download.path()) });
       await expect(toolbarName(page, 'plain.pdf')).toBeVisible();
       await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
       // The saved file's own record brings its box back, once.

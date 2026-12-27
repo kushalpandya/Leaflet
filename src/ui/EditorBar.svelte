@@ -2,6 +2,7 @@
 <script lang="ts">
   import copy from '../app/copy';
   import type { Tool } from '../edit/editor.svelte';
+  import ImageMenu from '../edit/ImageMenu.svelte';
   import { ZOOM_MAX, ZOOM_MIN, zoomInStep, zoomOutStep } from '../viewer/layout';
 
   type Props = {
@@ -21,8 +22,10 @@
     canRedo: boolean;
     onundo: () => void;
     onredo: () => void;
-    /** Another tab edits the document: Text, Undo and Redo are disabled. */
+    /** Another tab edits the document: Text, Image, Undo and Redo are disabled. */
     readOnly?: boolean;
+    /** An image file was picked from the Image menu. */
+    onimage: (file: File) => void;
   };
 
   let {
@@ -39,6 +42,7 @@
     onundo,
     onredo,
     readOnly = false,
+    onimage,
   }: Props = $props();
 
   const canUndo = $derived(undoable && !readOnly);
@@ -109,6 +113,7 @@
           <path d="M5.5 7V5h13v2M12 5v14M9 19h6" />
         </svg>
       </button>
+      <ImageMenu {readOnly} onpick={onimage} />
       <button
         type="button"
         class="icon"
@@ -372,8 +377,8 @@
     opacity: 0.6;
   }
 
-  /* The narrowest phones: the zoom level is still announced, but its room goes to the buttons. */
-  @media (max-width: 419px) {
+  /* Narrow phones: the zoom level is still announced, but its room goes to the buttons (Select, Text, Image, Undo, Redo, Zoom out, Zoom in, Fit width: eight 44 px targets). */
+  @media (max-width: 459px) {
     .percent {
       position: absolute;
       width: 1px;
@@ -386,6 +391,12 @@
     .tools {
       overflow-x: auto;
       gap: 0.25rem;
+      padding-left: calc(0.25rem + env(safe-area-inset-left));
+      padding-right: calc(0.25rem + env(safe-area-inset-right));
+    }
+
+    .group {
+      gap: 0;
     }
   }
 

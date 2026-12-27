@@ -6,8 +6,10 @@ import copy from './copy';
 import { choosePages, samePages } from './restore';
 import { editor, layoutFor, typingKey } from '../edit/editor.svelte';
 import { EditModel } from '../edit/model.svelte';
-import { createEngine, type EngineClient } from '../engine/client';
+import { createEngine, EngineError, type EngineClient } from '../engine/client';
+import { imagesFor } from '../engine/objects';
 import type { DocInfo, OpenOutcome, PageObject } from '../engine/types';
+import type { PreparedImage } from '../images/prepare';
 import {
   canShareFiles,
   canWriteHandle,
@@ -17,6 +19,7 @@ import {
   saveFile,
   unlockedName,
 } from '../files/save';
+import { images } from '../images/cache.svelte';
 import { formatAddress, newDocId, parseAddress, type Address } from '../recents/address';
 import { matchesStored, sha256, type Fingerprint } from '../recents/hash';
 import {
@@ -28,6 +31,7 @@ import {
   hasRecent,
   onStorageStale,
   putEdits,
+  putImage,
   putRecent,
   putThumbnail,
   removeEdits,
@@ -113,7 +117,12 @@ class Session {
   #dismissed = $state<string[]>([]);
   /** The document a save is in progress for, or null. */
   #savingDocId = $state<number | null>(null);
-  #saveFailed = $state(false);
+  /** The message of the last save that failed (shown first among the notices), or null. */
+  #saveError = $state<string | null>(null);
+  /** The picked file couldn't be used as an image; shown as a notice until dismissed. */
+  #imageUnreadable = $state(false);
+  /** Pictures whose write to storage failed (a reload would lose them), until a later write of the same one succeeds. */
+  #failedImages = $state.raw<ReadonlySet<string>>(new Set());
   /** The document that couldn't be stored for lack of space, or null. */
   #notRemembered = $state<number | null>(null);
   /** Bumped by every open; results for an older value are dropped. */
@@ -149,6 +158,8 @@ class Session {
   #editsTimer: ReturnType<typeof setTimeout> | null = null;
   /** Edits writes in flight (they skip the per-document queue, see putEdits). */
   #editWrites = new Set<Promise<void>>();
+  /** Writes of pictures to storage the edits' first write waits for (restored pictures, an unlocked copy's). */
+  #imageWrites = new Set<Promise<void>>();
   /** Another tab upgraded storage: nothing more can be stored from this tab. */
   #stale = $state(storageStale());
   /** Set by reloadForUpdate: the next beforeunload needn't warn. */
@@ -186,6 +197,11 @@ class Session {
     return this.#fileHandle;
   }
 
+  /** Names the open document for as long as it is open: changes whenever another opens or this one closes. */
+  get docToken(): number {
+    return this.#docCounter;
+  }
+
   /** True when the open document has edits since it was last saved (or opened). */
   get dirty(): boolean {
     return this.#state.kind === 'ready' && this.#edits.revision !== this.#savedRevision;
@@ -198,10 +214,11 @@ class Session {
 
   /**
    * True when leaving the page would lose edits: they are unsaved and can't be stored (a password
-   * document, storage off or full, a failed write, or storage taken over by a newer tab).
+   * document, storage off or full, a failed write of the edits or of a picture, or storage taken over
+   * by a newer tab).
    */
   get unsafeToLeave(): boolean {
-    return !this.#readOnly && this.dirty && (this.#editsTarget === null || this.#editsFailed || this.#stale);
+    return !this.#readOnly && this.dirty && (this.#editsTarget === null || this.#editsFailed || this.#stale || this.#failedImages.size > 0);
   }
 
   /** True once a newer Leaflet in another tab upgraded storage. */
@@ -488,7 +505,7 @@ class Session {
     const target = this.#editsTarget;
     const storeOriginal = objects.length > 0 && target !== null && target.id === recentId && target.docId === docId;
     this.#savingDocId = docId;
-    this.#saveFailed = false;
+    this.#saveError = null;
     try {
       const { info } = state;
       const unlocked = info.wasEncrypted || info.restricted;
@@ -515,7 +532,7 @@ class Session {
         canShareFiles: canShareFiles(),
         isTouchApple: isTouchApple(),
       });
-      const bytes = await engine.save([...objects]);
+      const bytes = await engine.save([...objects], (hash) => images.bytes(hash));
       // Another file was opened meanwhile; these bytes may belong to either, so drop them.
       if (!isCurrent()) return;
       // A password document's entry becomes its unlocked original plus the edits (Goal 15), so the
@@ -567,8 +584,9 @@ class Session {
           if (!info.wasEncrypted) this.#storeThumbnail(recentId, docId, info);
         });
       }
-    } catch {
-      if (isCurrent()) this.#saveFailed = true;
+    } catch (err) {
+      // A picture nowhere to be found is something to do, not a reason to try again.
+      if (isCurrent()) this.#saveError = err instanceof EngineError && err.code === 'missing-image' ? copy.errorImageMissing : copy.saveFailed;
     } finally {
       if (this.#savingDocId === docId) this.#savingDocId = null;
     }
@@ -584,6 +602,12 @@ class Session {
     if (!(await this.#claim(id, docId, 'now')) || docId !== this.#docCounter || this.#readOnly) return;
     this.#editsTarget = { id, docId };
     this.#editsFailed = false;
+    // Pictures placed while the edits weren't stored are in memory only: store them before the
+    // edits that name them (the edits write waits for these).
+    for (const hash of imagesFor([...this.#edits.objects])) {
+      const blob = images.blob(hash);
+      if (blob) this.#trackImageWrite(hash, putImage(hash, blob.type as PreparedImage['type'], blob));
+    }
     await this.#writeEditsNow();
   }
 
@@ -719,19 +743,91 @@ class Session {
     if (info.wasEncrypted) all.push(copy.noticeUnlocked);
     if (this.#notRemembered === state.docId) all.push(copy.noticeNotRemembered);
     all.push(...textNotices(this.#edits.objects));
+    if (this.#imageUnreadable) all.push(copy.errorImageUnreadable);
     const shown = all.filter((n) => !this.#dismissed.includes(n));
     // A save error comes first: it is the newest and needs action.
-    return this.#saveFailed ? [copy.saveFailed, ...shown] : shown;
+    return this.#saveError ? [this.#saveError, ...shown] : shown;
   }
 
   /** Hides a notice until another document is opened. */
   dismissNotice(notice: string): void {
-    if (notice === copy.saveFailed) {
+    if (notice === this.#saveError) {
       // Not remembered: a later failed save shows it again.
-      this.#saveFailed = false;
+      this.#saveError = null;
+      return;
+    }
+    if (notice === copy.errorImageUnreadable) {
+      this.#imageUnreadable = false;
       return;
     }
     if (!this.#dismissed.includes(notice)) this.#dismissed.push(notice);
+  }
+
+  /**
+   * Keeps a picture about to be placed: in memory, for the overlay and the save, and, when this
+   * document's edits are stored, in storage first, so the object that names it never outlives its
+   * bytes after a reload. A write that fails leaves the picture in memory and counts as unsaved work
+   * that leaving would lose (`unsafeToLeave`) until a later write of it lands. False when another
+   * document was opened meanwhile (nothing should be placed then).
+   */
+  async storeImage(p: Pick<PreparedImage, 'hash' | 'type' | 'bytes'>): Promise<boolean> {
+    const docId = this.#docCounter;
+    images.add(p);
+    if (this.#editsTarget !== null) {
+      const ok = await putImage(p.hash, p.type, new Blob([p.bytes.slice()], { type: p.type }));
+      if (docId !== this.#docCounter) return false;
+      this.#imageWritten(p.hash, ok);
+    }
+    return docId === this.#docCounter;
+  }
+
+  /** Remembers a picture's write, so the edits' next write waits for it, and what a failure means. */
+  #trackImageWrite(hash: string, write: Promise<boolean>): void {
+    const docId = this.#docCounter;
+    const done = write.then((ok) => {
+      if (docId === this.#docCounter) this.#imageWritten(hash, ok);
+    });
+    this.#imageWrites.add(done);
+    void done.then(() => this.#imageWrites.delete(done));
+  }
+
+  /** A picture's write to storage finished: remember whether a reload would lose it. */
+  #imageWritten(hash: string, ok: boolean): void {
+    if (ok === this.#failedImages.has(hash)) {
+      const next = new Set(this.#failedImages);
+      if (ok) next.delete(hash);
+      else next.add(hash);
+      this.#failedImages = next;
+    }
+  }
+
+  /** Shows the notice for a picked file that can't be used as an image, until it is dismissed. */
+  imageUnreadable(): void {
+    this.#imageUnreadable = true;
+    this.#dismissed = this.#dismissed.filter((n) => n !== copy.errorImageUnreadable);
+  }
+
+  /** Reads the pictures the shown objects name from storage (those not in memory already). */
+  #loadImages(): void {
+    void images.load(imagesFor([...this.#edits.objects]));
+  }
+
+  /**
+   * Brings the pictures of the pages restored from the saved file into memory and, where edits are
+   * stored, into storage (a stored picture under its recorded hash is only refreshed), then reads
+   * whatever the shown objects still need.
+   */
+  #restoreImages(pending: Pending, info: DocInfo): void {
+    const pages = new Set(pending.restore.pages);
+    for (const entry of info.restorable) {
+      if (!pages.has(entry.page)) continue;
+      for (const image of entry.images) {
+        images.add(image);
+        if (this.#editsTarget === null) continue;
+        this.#trackImageWrite(image.hash, putImage(image.hash, image.type, new Blob([image.bytes.slice()], { type: image.type })));
+      }
+    }
+    this.#loadImages();
   }
 
   /** Starts a new open: earlier results are dropped from here on. Returns its docId. */
@@ -749,7 +845,10 @@ class Session {
     // A cancelled or failed open must not leave the previous file's handle behind.
     this.#fileHandle = null;
     this.#dismissed = [];
-    this.#saveFailed = false;
+    this.#saveError = null;
+    this.#imageUnreadable = false;
+    this.#failedImages = new Set();
+    images.reset();
     this.#notRemembered = null;
     this.#position = null;
     this.#handleCheck = null;
@@ -810,7 +909,13 @@ class Session {
     const target = this.#editsTarget;
     if (!this.#editsPending || !target || target.docId !== this.#docCounter) return Promise.resolve(false);
     this.#editsPending = false;
-    const result = putEdits(target.id, this.#editsBody(), at);
+    const body = this.#editsBody();
+    // Edits name pictures by hash: they land only once the pictures they name are stored (or failed),
+    // so a reload right after can't find edits whose pictures are still being written.
+    const result =
+      this.#imageWrites.size > 0
+        ? Promise.allSettled([...this.#imageWrites]).then(() => putEdits(target.id, body, at))
+        : putEdits(target.id, body, at);
     const write = result.then((ok) => {
       if (this.#editsTarget === target) this.#editsFailed = !ok;
     });
@@ -921,6 +1026,7 @@ class Session {
     }
     this.#editsTarget = storable && !this.#readOnly ? { id: recentId, docId } : null;
     this.#position = recentId ? { id: recentId, page: initialPage + 1, zoom: initialZoom, dirty: false } : null;
+    this.#restoreImages(pending, info);
     this.#state = { kind: 'ready', name, info, docId, recentId, initialPage, initialZoom };
     // Not for a document that needed a password: its first page is content of a protected file.
     if (recentId && pending.needsThumbnail && !info.wasEncrypted) this.#storeThumbnail(recentId, docId, info);
@@ -978,6 +1084,7 @@ class Session {
       this.#editsPending = false;
       this.#editsTarget = { id, docId };
       this.#readOnly = false;
+      this.#loadImages();
     } finally {
       if (isCurrent()) this.#takingOver = false;
     }

@@ -1,25 +1,32 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script lang="ts">
   import copy from '../app/copy';
-  import type { TextObject } from '../engine/types';
+  import { INK_COLOURS } from '../engine/ink';
+  import type { PageObject } from '../engine/types';
   import { fontInfo } from '../text/fonts';
   import type { TextStyle } from '../text/layout';
-  import { nudge, removeSelected, setColor, setStyle, SIZE_MAX, SIZE_MIN } from './actions';
+  import { nudge, removeSelected, rotateBy, setColor, setInkColor, setStyle, SIZE_MAX, SIZE_MIN } from './actions';
   import ColourPicker from './ColourPicker.svelte';
   import { editor } from './editor.svelte';
   import FontMenu from './FontMenu.svelte';
   import { backToTyping, keepTyping } from './typing';
 
   /**
-   * The selected box, and the box's element to float beside (null for a moment after it appears).
-   * `scale` (CSS pixels per point) is only here so a zoom repositions the bar.
+   * The selected object (a text box, a picture or ink), and its element to float beside (null for a
+   * moment after it appears). `scale` (CSS pixels per point) is only here so a zoom repositions the bar.
    */
-  type Props = { obj: TextObject; scale: number; anchor: HTMLElement | null };
+  type Props = { obj: PageObject; scale: number; anchor: HTMLElement | null };
 
   let { obj, scale, anchor }: Props = $props();
 
   /** Gap between the bar and its box, in px. */
   const GAP = 8;
+  /**
+   * A selected picture's handles reach past its box: the rotate handle 54 px above its top edge and the
+   * corner handles 22 px below its bottom, so the bar keeps clear of them (text boxes have none there).
+   */
+  const HANDLES_ABOVE = 54;
+  const HANDLES_BELOW = 22;
 
   const ALIGNS: { value: TextStyle['align']; label: string }[] = [
     { value: 'left', label: copy.propAlignLeft },
@@ -34,17 +41,22 @@
     { key: 'right', label: copy.nudgeRight, dx: 1, dy: 0, path: 'M6 12h12M13 7l5 5-5 5' },
   ];
 
-  const style = $derived(obj.style);
-  const italicAvailable = $derived(fontInfo(style.font).hasItalic);
+  /** The box's text style; null for a picture or ink, whose bar has other controls. */
+  const text = $derived(obj.type === 'text' ? obj : null);
+  const style = $derived(text?.style ?? null);
+  const italicAvailable = $derived(style ? fontInfo(style.font).hasItalic : false);
+  /** The control the roving tab stop starts on: the font menu for text, Rotate left for the rest. */
+  const first = $derived(style ? 'font' : 'rotate-left');
+  const INK_NAMES = [copy.inkRoast, copy.inkBlack, copy.inkBlue];
 
   // Roving tab stop: one control in the Tab order, the last one focused; arrow keys move between them.
   // The size field is not one of them: its arrows edit the number, so it is a Tab stop of its own.
   let row = $state<HTMLDivElement | null>(null);
-  let stop = $state('font');
+  let stop = $state('');
   /** 768 px and wider: the bar floats beside its box; below, it is docked above the bottom tools. */
   const wideQuery = typeof matchMedia === 'function' ? matchMedia('(min-width: 768px)') : null;
   let wide = $state(wideQuery?.matches ?? true);
-  const tab = (key: string) => (stop === key ? 0 : -1);
+  const tab = (key: string) => ((stop || first) === key ? 0 : -1);
 
   /** The row's controls as shown (the Move buttons only exist on phones), in order. */
   function items(): HTMLElement[] {
@@ -52,11 +64,11 @@
   }
 
   // A stop that is no longer shown (Move, after widening the window) would leave the row out of the
-  // Tab order: it goes back to the font menu.
+  // Tab order: it goes back to the first control.
   $effect(() => {
     if (!row) return;
     const check = () => {
-      if (row && !items().some((el) => el.dataset.item === stop)) stop = 'font';
+      if (row && !items().some((el) => el.dataset.item === (stop || first))) stop = first;
     };
     const observer = new ResizeObserver(check);
     observer.observe(row);
@@ -101,8 +113,10 @@
     el.style.visibility = hide ? 'hidden' : 'visible';
     const width = el.offsetWidth;
     const height = el.offsetHeight;
-    let top = box.top - GAP - height;
-    if (top < area.top) top = box.bottom + GAP;
+    const above = style ? 0 : HANDLES_ABOVE;
+    const below = style ? 0 : HANDLES_BELOW;
+    let top = box.top - GAP - above - height;
+    if (top < area.top) top = box.bottom + GAP + below;
     // Neither side has room (a box as tall as the viewer): stay inside the viewer.
     top = Math.max(area.top, Math.min(top, area.bottom - height));
     const right = area.left + view.clientWidth;
@@ -117,7 +131,7 @@
     if (wide || !el || !anchor) return;
     const view = viewerOf(el);
     if (!view) return;
-    const over = anchor.getBoundingClientRect().bottom + GAP - el.getBoundingClientRect().top;
+    const over = anchor.getBoundingClientRect().bottom + GAP + (style ? 0 : HANDLES_BELOW) - el.getBoundingClientRect().top;
     if (over <= 0) return;
     // Never so far that the box's own top leaves the viewer.
     const room = anchor.getBoundingClientRect().top - view.getBoundingClientRect().top;
@@ -235,6 +249,7 @@
   }
 
   function sizeInput(e: Event & { currentTarget: HTMLInputElement }) {
+    if (!style) return;
     const size = Number(e.currentTarget.value);
     if (e.currentTarget.value !== '' && size >= SIZE_MIN && size <= SIZE_MAX) setStyle({ size }, 'size');
   }
@@ -242,12 +257,14 @@
   // Leaving the field: an out of range size becomes the nearest allowed one, anything else what it was.
   function sizeChange(e: Event & { currentTarget: HTMLInputElement }) {
     const input = e.currentTarget;
+    if (!style) return;
     const size = Number(input.value);
     if (input.value !== '' && Number.isFinite(size)) setStyle({ size: Math.min(SIZE_MAX, Math.max(SIZE_MIN, Math.round(size * 10) / 10)) }, 'size');
     input.value = String(style.size);
   }
 
   function step(by: number) {
+    if (!style) return;
     setStyle({ size: Math.min(SIZE_MAX, Math.max(SIZE_MIN, Math.round(style.size) + by)) }, 'size');
   }
 </script>
@@ -257,129 +274,183 @@
   bind:this={row}
   class="format-bar"
   role="toolbar"
-  aria-label={copy.formatBarLabel}
+  aria-label={style ? copy.formatBarLabel : copy.itemBarLabel}
   data-keeps-editing
   onfocusin={focusin}
   onfocusout={focusout}
   onkeydown={keydown}
   onclick={(e) => e.stopPropagation()}
 >
-  <div class="group">
-    <FontMenu value={style.font} tabindex={tab('font')} onpick={(font) => setStyle({ font })} />
-    <div class="size">
+  {#if style}
+    <div class="group">
+      <FontMenu value={style.font} tabindex={tab('font')} onpick={(font) => setStyle({ font })} />
+      <div class="size">
+        <button
+          type="button"
+          class="icon"
+          data-item="smaller"
+          tabindex={tab('smaller')}
+          aria-label={copy.propSizeDown}
+          title={copy.propSizeDown}
+          onpointerdown={keepTyping}
+          onclick={() => step(-1)}
+        >
+          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M3 8h10" /></svg>
+        </button>
+        <input
+          tabindex="0"
+          type="number"
+          inputmode="decimal"
+          aria-label={copy.propSize}
+          min={SIZE_MIN}
+          max={SIZE_MAX}
+          step="1"
+          value={style.size}
+          oninput={sizeInput}
+          onchange={sizeChange}
+        />
+        <button
+          type="button"
+          class="icon"
+          data-item="larger"
+          tabindex={tab('larger')}
+          aria-label={copy.propSizeUp}
+          title={copy.propSizeUp}
+          onpointerdown={keepTyping}
+          onclick={() => step(1)}
+        >
+          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M3 8h10M8 3v10" /></svg>
+        </button>
+      </div>
+    </div>
+
+    <span class="sep" aria-hidden="true"></span>
+
+    <div class="group" role="group" aria-label={copy.propStyle}>
       <button
         type="button"
-        class="icon"
-        data-item="smaller"
-        tabindex={tab('smaller')}
-        aria-label={copy.propSizeDown}
-        title={copy.propSizeDown}
+        class="icon toggle letter"
+        data-item="bold"
+        tabindex={tab('bold')}
+        aria-pressed={style.bold}
+        aria-label={copy.propBold}
+        title={copy.propBold}
         onpointerdown={keepTyping}
-        onclick={() => step(-1)}
+        onclick={() => setStyle({ bold: !style.bold })}
       >
-        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M3 8h10" /></svg>
+        <span class="b" aria-hidden="true">B</span>
       </button>
-      <input
-        tabindex="0"
-        type="number"
-        inputmode="decimal"
-        aria-label={copy.propSize}
-        min={SIZE_MIN}
-        max={SIZE_MAX}
-        step="1"
-        value={style.size}
-        oninput={sizeInput}
-        onchange={sizeChange}
-      />
       <button
         type="button"
-        class="icon"
-        data-item="larger"
-        tabindex={tab('larger')}
-        aria-label={copy.propSizeUp}
-        title={copy.propSizeUp}
+        class="icon toggle letter"
+        data-item="italic"
+        tabindex={tab('italic')}
+        aria-pressed={italicAvailable && style.italic}
+        aria-disabled={!italicAvailable}
+        aria-label={copy.propItalic}
+        title={italicAvailable ? copy.propItalic : copy.propNoItalic}
         onpointerdown={keepTyping}
-        onclick={() => step(1)}
+        onclick={() => italicAvailable && setStyle({ italic: !style.italic })}
       >
-        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M3 8h10M8 3v10" /></svg>
+        <span class="i" aria-hidden="true">I</span>
+      </button>
+      <button
+        type="button"
+        class="icon toggle letter"
+        data-item="underline"
+        tabindex={tab('underline')}
+        aria-pressed={style.underline}
+        aria-label={copy.propUnderline}
+        title={copy.propUnderline}
+        onpointerdown={keepTyping}
+        onclick={() => setStyle({ underline: !style.underline })}
+      >
+        <span class="u" aria-hidden="true">U</span>
       </button>
     </div>
-  </div>
 
-  <span class="sep" aria-hidden="true"></span>
+    <span class="sep" aria-hidden="true"></span>
 
-  <div class="group" role="group" aria-label={copy.propStyle}>
+    <div class="group" role="group" aria-label={copy.propAlignment}>
+      {#each ALIGNS as align (align.value)}
+        <button
+          type="button"
+          class="icon toggle"
+          data-item="align-{align.value}"
+          tabindex={tab(`align-${align.value}`)}
+          aria-pressed={style.align === align.value}
+          aria-label={align.label}
+          title={align.label}
+          onpointerdown={keepTyping}
+          onclick={() => setStyle({ align: align.value })}
+        >
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+            {#each [14, 9, 14, 9] as width, i (i)}
+              <path d="M{align.value === 'left' ? 5 : align.value === 'right' ? 19 - width : 12 - width / 2} {6 + i * 4}h{width}" />
+            {/each}
+          </svg>
+        </button>
+      {/each}
+    </div>
+
+    <span class="sep" aria-hidden="true"></span>
+
+    <div class="group">
+      <ColourPicker color={text?.color ?? ''} tabindex={tab('colour')} onpick={setColor} />
+    </div>
+  {:else}
+  <div class="group" role="group" aria-label={copy.rotateHandle}>
     <button
       type="button"
-      class="icon toggle letter"
-      data-item="bold"
-      tabindex={tab('bold')}
-      aria-pressed={style.bold}
-      aria-label={copy.propBold}
-      title={copy.propBold}
+      class="icon"
+      data-item="rotate-left"
+      tabindex={tab('rotate-left')}
+      aria-label={copy.rotateLeft}
+      title={copy.rotateLeft}
       onpointerdown={keepTyping}
-      onclick={() => setStyle({ bold: !style.bold })}
+      onclick={() => rotateBy(-90)}
     >
-      <span class="b" aria-hidden="true">B</span>
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+        <path d="M4.5 5v4.5H9M5.2 9.5A7.5 7.5 0 1 1 4.5 12" />
+      </svg>
     </button>
     <button
       type="button"
-      class="icon toggle letter"
-      data-item="italic"
-      tabindex={tab('italic')}
-      aria-pressed={italicAvailable && style.italic}
-      aria-disabled={!italicAvailable}
-      aria-label={copy.propItalic}
-      title={italicAvailable ? copy.propItalic : copy.propNoItalic}
+      class="icon"
+      data-item="rotate-right"
+      tabindex={tab('rotate-right')}
+      aria-label={copy.rotateRight}
+      title={copy.rotateRight}
       onpointerdown={keepTyping}
-      onclick={() => italicAvailable && setStyle({ italic: !style.italic })}
+      onclick={() => rotateBy(90)}
     >
-      <span class="i" aria-hidden="true">I</span>
-    </button>
-    <button
-      type="button"
-      class="icon toggle letter"
-      data-item="underline"
-      tabindex={tab('underline')}
-      aria-pressed={style.underline}
-      aria-label={copy.propUnderline}
-      title={copy.propUnderline}
-      onpointerdown={keepTyping}
-      onclick={() => setStyle({ underline: !style.underline })}
-    >
-      <span class="u" aria-hidden="true">U</span>
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+        <path d="M19.5 5v4.5H15M18.8 9.5A7.5 7.5 0 1 0 19.5 12" />
+      </svg>
     </button>
   </div>
 
-  <span class="sep" aria-hidden="true"></span>
+  {#if obj.type === 'ink'}
+    <span class="sep" aria-hidden="true"></span>
 
-  <div class="group" role="group" aria-label={copy.propAlignment}>
-    {#each ALIGNS as align (align.value)}
-      <button
-        type="button"
-        class="icon toggle"
-        data-item="align-{align.value}"
-        tabindex={tab(`align-${align.value}`)}
-        aria-pressed={style.align === align.value}
-        aria-label={align.label}
-        title={align.label}
-        onpointerdown={keepTyping}
-        onclick={() => setStyle({ align: align.value })}
-      >
-        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
-          {#each [14, 9, 14, 9] as width, i (i)}
-            <path d="M{align.value === 'left' ? 5 : align.value === 'right' ? 19 - width : 12 - width / 2} {6 + i * 4}h{width}" />
-          {/each}
-        </svg>
-      </button>
-    {/each}
-  </div>
-
-  <span class="sep" aria-hidden="true"></span>
-
-  <div class="group">
-    <ColourPicker color={obj.color} tabindex={tab('colour')} onpick={setColor} />
-  </div>
+    <div class="group" role="group" aria-label={copy.inkColour}>
+      {#each INK_COLOURS as colour, i (colour)}
+        <button
+          type="button"
+          class="icon swatch"
+          data-item="ink-{i}"
+          tabindex={tab(`ink-${i}`)}
+          aria-pressed={obj.color.toUpperCase() === colour}
+          aria-label={INK_NAMES[i]}
+          title={INK_NAMES[i]}
+          style:--swatch={colour}
+          onpointerdown={keepTyping}
+          onclick={() => setInkColor(colour)}
+        ></button>
+      {/each}
+    </div>
+  {/if}
+  {/if}
 
   <span class="sep" aria-hidden="true"></span>
 
@@ -389,8 +460,8 @@
       class="delete"
       data-item="delete"
       tabindex={tab('delete')}
-      aria-label={copy.deleteText}
-      title={copy.deleteText}
+      aria-label={style ? copy.deleteText : copy.deleteImage}
+      title={style ? copy.deleteText : copy.deleteImage}
       onpointerdown={keepTyping}
       onclick={() => removeSelected()}
     >
@@ -539,6 +610,28 @@
 
   .toggle[aria-pressed='true']:active:not([aria-disabled='true']) {
     background: color-mix(in srgb, var(--ink) 78%, var(--surface));
+  }
+
+  /* A round chip of the ink inside the square target; the chosen one gets a caramel ring, as in the colour pop-up. */
+  .swatch {
+    position: relative;
+  }
+
+  .swatch::before {
+    content: '';
+    position: absolute;
+    inset: calc(50% - 10px);
+    border-radius: 50%;
+    background: var(--swatch);
+    box-shadow: inset 0 0 0 1px rgb(var(--shadow) / 0.35);
+  }
+
+  .swatch[aria-pressed='true']::after {
+    content: '';
+    position: absolute;
+    inset: calc(50% - 14px);
+    border-radius: 50%;
+    border: 2px solid var(--accent);
   }
 
   /* B, I and U set in type, in the interface font. */

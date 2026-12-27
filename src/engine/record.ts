@@ -3,7 +3,8 @@
 // It lives in the page's /PieceInfo /Leaflet /Private, a stream of JSON. A page is restorable only
 // while its record still describes it: the two streams Leaflet added are still the first and last
 // of /Contents (checked by fingerprint) and the page's rotation and box are as they were.
-import { ColorSpace, Matrix, Pixmap, Rect, type PDFDocument, type PDFObject, type PDFPage } from 'mupdf';
+import { ColorSpace, Image, Matrix, PDFDocument, Pixmap, Rect, type PDFObject, type PDFPage } from 'mupdf';
+import { IMAGE_MAX_SIDE } from './geometry';
 import { parseObject } from './objects';
 import { sha256Hex } from './sha256';
 import { TaggingError, untagPage } from './structure';
@@ -12,8 +13,6 @@ import type { PageObject, PageSize, RestorablePage, RestoredImage } from './type
 export const RECORD_VERSION = 1;
 /** The longest record (decoded) that is read; a longer one is ignored. */
 export const RECORD_MAX_BYTES = 1_000_000;
-/** The longest side, in pixels, of a picture that is read back (the most the editor ever stores). */
-export const IMAGE_MAX_SIDE = 2400;
 
 /**
  * What a page's record holds. `before` and `after` are the SHA-256 (lowercase hex) of the decoded
@@ -210,13 +209,100 @@ function sizeOf(x: PDFObject): { width: number; height: number } | null {
   return width === null || height === null ? null : { width, height };
 }
 
-/** True when the stream is an image XObject no larger than `IMAGE_MAX_SIDE` on a side, and so is its soft mask (the size MuPDF will decode them at). */
+/** Keys MuPDF reads in place of the full ones (the inline image abbreviations), which Leaflet never writes. */
+const ABBREVIATED = ['F', 'DP', 'CS', 'W', 'H', 'BPC', 'D', 'IM', 'I'];
+
+/** The longest ICC profile stream (as stored) that is looked at: MuPDF's own are about 2.3 KB. */
+const PROFILE_MAX_BYTES = 8192;
+
+let known: Map<number, string> | null = null;
+
+/**
+ * The ICC profiles MuPDF writes for its device spaces, by component count, as the SHA-256 of their
+ * decoded bytes. MuPDF adds one to every image it embeds (an `/ICCBased` colour space), so these are
+ * the only profiles of Leaflet's own pictures; they are got by embedding a pixel of each kind.
+ */
+function knownProfiles(): Map<number, string> {
+  if (known) return known;
+  const out = new Map<number, string>();
+  const scratch = new PDFDocument();
+  try {
+    for (const [space, n] of [[ColorSpace.DeviceRGB, 3], [ColorSpace.DeviceGray, 1]] as const) {
+      const pixmap = new Pixmap(space, [0, 0, 1, 1], false);
+      try {
+        const image = new Image(pixmap);
+        try {
+          const ref = scratch.addImage(image);
+          try {
+            const hash = profileHash(ref.get('ColorSpace'), n);
+            if (hash) out.set(n, hash);
+          } finally {
+            ref.destroy();
+          }
+        } finally {
+          image.destroy();
+        }
+      } finally {
+        pixmap.destroy();
+      }
+    }
+  } finally {
+    scratch.destroy();
+  }
+  return (known = out);
+}
+
+/** The SHA-256 of an `[/ICCBased <stream>]` space's decoded profile (a short one, with `/N` as `n`), or null when it isn't one. */
+function profileHash(space: PDFObject, n: number): string | null {
+  const array = direct(space);
+  if (!array.isArray() || array.length !== 2) return null;
+  const kind = direct(array.get(0));
+  const profile = array.get(1); // a stream only through its reference
+  if (!kind.isName() || kind.asName() !== 'ICCBased' || !profile.isStream()) return null;
+  const components = profile.get('N');
+  if (!components.isNumber() || components.asNumber() !== n) return null;
+  const raw = profile.readRawStream();
+  try {
+    if (raw.getLength() > PROFILE_MAX_BYTES) return null;
+  } finally {
+    raw.destroy();
+  }
+  const bytes = profile.readStream();
+  try {
+    return sha256Hex(bytes.asUint8Array().slice());
+  } finally {
+    bytes.destroy();
+  }
+}
+
+/** True when the colour space is a device space by name, or the ICC profile MuPDF itself writes for one. */
+function plainSpace(space: PDFObject): boolean {
+  const name = direct(space);
+  if (name.isName()) return ['DeviceRGB', 'DeviceGray', 'DeviceCMYK'].includes(name.asName());
+  for (const [n, hash] of knownProfiles()) if (profileHash(space, n) === hash) return true;
+  return false;
+}
+
+/**
+ * True when the image dictionary has only what Leaflet writes: no abbreviated keys, no `/Mask`
+ * (MuPDF decodes a `/Mask` stream at its own size), and a device colour space, by name or as the
+ * ICC profile MuPDF embeds with every image (any other profile or stream-based space is loaded with
+ * no bound), which a soft mask may leave out.
+ */
+function plainImage(x: PDFObject, spaceRequired: boolean): boolean {
+  if (ABBREVIATED.some((key) => !x.get(key).isNull()) || !x.get('Mask').isNull()) return false;
+  const space = x.get('ColorSpace');
+  return space.isNull() ? !spaceRequired : plainSpace(space);
+}
+
+/** True when the stream is an image XObject no larger than `IMAGE_MAX_SIDE` on a side, and so is its soft mask (the size MuPDF will decode them at), both plain (see `plainImage`). A soft mask has no soft mask of its own. */
 function isImage(x: PDFObject): boolean {
   const subtype = x.get('Subtype');
   if (!subtype.isName() || subtype.asName() !== 'Image') return false;
-  if (!sizeOf(x)) return false;
+  if (!sizeOf(x) || !plainImage(x, true)) return false;
   const mask = x.get('SMask');
-  return mask.isNull() || (mask.isStream() && sizeOf(mask) !== null);
+  if (mask.isNull()) return true;
+  return mask.isStream() && sizeOf(mask) !== null && plainImage(mask, false) && mask.get('SMask').isNull();
 }
 
 /** Filters that only compress samples: the image's size is the dictionary's, so the decode is bounded by it. */

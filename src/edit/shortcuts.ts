@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Editing shortcuts. Undo and redo use the platform's modifier (Cmd on Apple, Ctrl elsewhere); the
-// rest are plain keys. The caller ignores everything but undo, redo and underline while the user is typing.
+// rest are plain keys (R and Shift+R turn a selected picture). The caller ignores everything but undo, redo and underline while the user is typing.
 import { isApple } from '../landing/shortcut';
 
 export type Shortcut =
@@ -13,6 +13,8 @@ export type Shortcut =
   | 'nudge-left'
   | 'nudge-right'
   | 'tool-text'
+  | 'rotate-right'
+  | 'rotate-left'
   | 'escape';
 
 type ShortcutKeys = Pick<KeyboardEvent, 'key' | 'code' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey'>;
@@ -52,6 +54,7 @@ export function matchShortcut(e: ShortcutKeys, platform: string): Shortcut | nul
   if (e.metaKey || e.ctrlKey || e.altKey) return null;
   if (e.key === 'Escape') return 'escape';
   if (e.key in NUDGES) return NUDGES[e.key];
+  if (letter(e) === 'r') return e.shiftKey ? 'rotate-left' : 'rotate-right';
   if (e.shiftKey) return null;
   if (e.key === 'Delete' || e.key === 'Backspace') return 'delete';
   if (letter(e) === 't') return 'tool-text';

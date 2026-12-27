@@ -189,3 +189,27 @@ export function fitBudget<K>(wanted: readonly K[], bytes: (k: K) => number, maxC
   }
   return result;
 }
+
+/** The visible window of the scroll container, in CSS pixels of its content. */
+export type ScrollView = { top: number; left: number; width: number; height: number };
+
+/**
+ * Where a new item goes: the centre, in the page's view space points, of the visible part of the
+ * page with the largest visible area. `scale` is CSS pixels per point. Null when no page is on screen.
+ */
+export function placementPoint(boxes: PageBox[], scroll: ScrollView, scale: number): { page: number; x: number; y: number } | null {
+  let best: { page: number; x: number; y: number } | null = null;
+  let bestArea = 0;
+  for (const box of boxes) {
+    const x0 = Math.max(box.left, scroll.left);
+    const x1 = Math.min(box.left + box.width, scroll.left + scroll.width);
+    const y0 = Math.max(box.top, scroll.top);
+    const y1 = Math.min(box.top + box.height, scroll.top + scroll.height);
+    const area = Math.max(0, x1 - x0) * Math.max(0, y1 - y0);
+    if (area > bestArea) {
+      bestArea = area;
+      best = { page: box.index, x: ((x0 + x1) / 2 - box.left) / scale, y: ((y0 + y1) / 2 - box.top) / scale };
+    }
+  }
+  return best;
+}

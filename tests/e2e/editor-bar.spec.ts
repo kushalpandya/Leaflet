@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { test, expect, type Page } from '@playwright/test';
+import { fileURLToPath } from 'node:url';
 import { dropFixture, leaveDrag, openFixture } from './helpers';
 
 /**
@@ -222,3 +223,58 @@ for (const scheme of ['light', 'dark'] as const) {
     });
   });
 }
+
+test('the Image button follows Text and is as big as the other tools', async ({ page }) => {
+  await openFixture(page, 'plain.pdf');
+  const bar = page.getByRole('toolbar', { name: 'Document toolbar' });
+  await expect(bar.getByRole('button', { name: 'Select' })).toBeVisible();
+  const names = await bar.getByRole('group', { name: 'Tools' }).getByRole('button').evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')));
+  expect(names.slice(0, 4)).toEqual(['Select', 'Text', 'Image', 'Undo']);
+  const text = (await bar.getByRole('button', { name: 'Text', exact: true }).boundingBox())!;
+  const image = (await bar.getByRole('button', { name: 'Image', exact: true }).boundingBox())!;
+  expect(image.height).toBeCloseTo(text.height, 1);
+  expect(image.width).toBeCloseTo(text.width, 1);
+  expect(image.height).toBeGreaterThanOrEqual(43.9);
+  expect(image.x).toBeGreaterThan(text.x);
+});
+
+test('the bottom bar still fits at 375 px', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 800 });
+  await openFixture(page, 'plain.pdf');
+  const tools = page.locator('.tools');
+  await expect(tools).toBeVisible();
+  expect(await tools.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  // Every tool is a full 44 px target inside the window.
+  const boxes = await tools.getByRole('button').evaluateAll((els) => els.map((el) => el.getBoundingClientRect()));
+  for (const b of boxes) {
+    expect(b.width).toBeGreaterThanOrEqual(44);
+    expect(b.height).toBeGreaterThanOrEqual(44);
+    expect(b.left).toBeGreaterThanOrEqual(0);
+    expect(b.right).toBeLessThanOrEqual(375);
+  }
+});
+
+test('the image format bar has 36 px controls beside the picture and 44 px ones on phones', async ({ page }) => {
+  for (const [width, height] of [[1280, 800], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    await page.goto('/');
+    await openFixture(page, 'plain.pdf');
+    await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
+    await page.getByRole('toolbar', { name: 'Document toolbar' }).getByRole('button', { name: 'Image', exact: true }).click();
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByRole('menuitem', { name: 'Image from file' }).click();
+    await (await chooser).setFiles(fileURLToPath(new URL('../fixtures/out/alpha.png', import.meta.url)));
+    const format = page.getByRole('toolbar', { name: 'Image format' });
+    await expect(format).toBeVisible();
+    const heights = await format
+      .locator('[data-item]')
+      .evaluateAll((els) => els.filter((el) => el.getClientRects().length > 0).map((el) => el.getBoundingClientRect().height));
+    expect(new Set(heights)).toEqual(new Set([width >= 768 ? 36 : 44]));
+    // The bar never covers the rotate handle.
+    if (width >= 768) {
+      const bar = (await format.boundingBox())!;
+      const handle = (await page.locator('[data-handle="rotate"]').boundingBox())!;
+      expect(bar.y + bar.height).toBeLessThanOrEqual(handle.y + 1);
+    }
+  }
+});
