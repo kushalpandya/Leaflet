@@ -3,6 +3,7 @@
 import { Font, type PDFDocument } from 'mupdf';
 import { openPdf, savePdf, saveWithObjects, unlock } from './document';
 import { postScriptName } from './draw';
+import { stripPages } from './record';
 import { renderPage } from './render';
 import { errorMessage, type Request, type Response } from './protocol';
 
@@ -19,6 +20,8 @@ export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDoc
   let original: Uint8Array | null = null;
   /** Why there are no original bytes to save from, when unlocking couldn't write them. */
   let notSavable: string | null = null;
+  /** Pages stripped of Leaflet's earlier drawing in the open document; every save strips them from its copy. */
+  let restored: number[] = [];
   const fonts = new Map<string, Font>();
 
   function current(): PDFDocument {
@@ -31,6 +34,7 @@ export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDoc
     doc = null;
     original = null;
     notSavable = null;
+    restored = [];
     old?.destroy();
   }
 
@@ -65,8 +69,19 @@ export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDoc
         current();
         if (notSavable !== null) throw new Error(`This document can't be saved: ${notSavable}`);
         if (!original) throw new Error('No document is open');
-        const bytes = saveWithObjects(original, request.objects, fonts);
+        const bytes = saveWithObjects(original, request.objects, fonts, restored);
         return { value: bytes, transfer: [bytes.buffer] };
+      }
+      case 'restore': {
+        const open = current();
+        // One page at a time, remembering each as soon as it is stripped: if a later page fails, the
+        // earlier ones are already gone from the open document and every save must strip them too.
+        for (const page of new Set(request.pages)) {
+          if (restored.includes(page)) continue;
+          stripPages(open, [page]);
+          restored.push(page);
+        }
+        return { value: undefined, transfer: [] };
       }
       case 'original': {
         // A copy: saves keep starting from the dispatcher's own.

@@ -10,6 +10,8 @@ export const MAX_PIXELS = 16_777_216;
  * `box` the shown page box (the crop box) in PDF user space, `[x0, y0, x1, y1]`.
  */
 export type PageSize = { width: number; height: number; rotate: 0 | 90 | 180 | 270; box: [number, number, number, number] };
+/** A page Leaflet saved boxes into earlier and can take them back out of: its objects, `page` set. */
+export type RestorablePage = { page: number; objects: PageObject[] };
 export type XfaKind = 'none' | 'hybrid' | 'dynamic';
 export type DocInfo = {
   pageCount: number;
@@ -19,6 +21,7 @@ export type DocInfo = {
   signed: boolean;
   xfa: XfaKind;
   repaired: boolean;
+  restorable: RestorablePage[]; // pages whose boxes Leaflet drew and saved earlier and can bring back; empty when none
 };
 /** One rendered page: RGBA samples, row by row, `width * height * 4` bytes. `scale` is the scale actually used. */
 export type RenderedPage = { index: number; width: number; height: number; scale: number; data: Uint8ClampedArray };

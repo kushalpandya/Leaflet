@@ -102,6 +102,14 @@ export class EngineClient {
   }
 
   /**
+   * Takes Leaflet's earlier drawing out of these pages of the open document (those reported
+   * restorable), in memory only; later saves strip the same pages from their copy.
+   */
+  restore(pages: number[]): Promise<void> {
+    return this.call<void>({ op: 'restore', pages });
+  }
+
+  /**
    * The document as it was opened, without any objects: for a document that needed a password, the
    * decrypted copy made when it was unlocked.
    */

@@ -5,6 +5,8 @@ import { PDFDocument, type Font, type Matrix, type PDFObject } from 'mupdf';
 import { fontKey } from '../text/fonts';
 import { advance, drawableText, hasGlyphs, type Layout } from '../text/layout';
 import { layoutOf } from './objects';
+import { pageGeometry, writeRecord } from './record';
+import { sha256Hex } from './sha256';
 import type { PageObject, TextObject } from './types';
 
 /** `one` then `two`, as MuPDF's Matrix.concat. */
@@ -293,7 +295,9 @@ export function postScriptName(ttf: Uint8Array): string | null {
  * leaves open, and with one extra `q` for every unmatched `Q`) and then draws, itself in `q ... Q`,
  * each object as `/Leaflet <</Id (id)>> BDC ... EMC` around its text and, when underlined, its
  * underline rectangles. `fonts` holds a MuPDF Font
- * per `fontKey` (see fontsFor); they are added once each, subset to the glyphs used.
+ * per `fontKey` (see fontsFor); they are added once each, subset to the glyphs used. Each page also
+ * gets a record of its objects and of the two added streams (see record.ts), so a later open can
+ * take the drawing out again.
  */
 export function drawObjects(doc: PDFDocument, objects: PageObject[], fonts: Map<string, Font>): void {
   const byPage = new Map<number, Planned[]>();
@@ -364,11 +368,26 @@ export function drawObjects(doc: PDFDocument, objects: PageObject[], fonts: Map<
       const bytes = contentBytes(streams);
       const { excess, open } = bytes ? stackBalance(bytes) : { excess: 0, open: 0 };
 
+      // The record fingerprints exactly the bytes the two streams are given.
+      const encoder = new TextEncoder();
+      const before = encoder.encode('q\n'.repeat(1 + excess));
+      const after = encoder.encode(`\n${'Q\n'.repeat(open + 1)}${ops.join('\n')}`);
       const contents = doc.newArray();
-      contents.push(doc.addStream('q\n'.repeat(1 + excess), {}));
+      contents.push(doc.addStream(before, {}));
       for (const s of streams) contents.push(s);
-      contents.push(doc.addStream(`\n${'Q\n'.repeat(open + 1)}${ops.join('\n')}`, {}));
+      contents.push(doc.addStream(after, {}));
       pageObj.put('Contents', contents);
+
+      const { rotate, box } = pageGeometry(page);
+      writeRecord(doc, pageObj, {
+        v: 1,
+        objects: items.map(({ obj: { page: _page, ...rest } }) => rest),
+        page: { rotate, box },
+        before: sha256Hex(before),
+        after: sha256Hex(after),
+        fonts: [...names.values()],
+        struct: false,
+      });
     } finally {
       page.destroy();
     }

@@ -2,14 +2,14 @@
 // What the Text tool, the boxes, the format row and the keyboard do to the open document's
 // objects. Every change goes through the session's edit model, so it can be undone and is stored.
 import { session } from '../app/session.svelte';
+import { SIZE_MAX, SIZE_MIN } from '../engine/objects';
 import type { PageObject, TextObject } from '../engine/types';
-import { layoutText, type TextStyle } from '../text/layout';
+import { inputText, layoutText, type TextStyle } from '../text/layout';
 import { editor, layoutFor, typingKey } from './editor.svelte';
-import { inputText, newTextObject } from './model.svelte';
+import { newTextObject } from './model.svelte';
 
-/** The smallest and largest text sizes, in points. */
-export const SIZE_MIN = 6;
-export const SIZE_MAX = 144;
+// Defined in engine/objects.ts, which the worker can import; the format row imports them from here.
+export { SIZE_MAX, SIZE_MIN };
 
 /** The object with `id` in the open document, or undefined. */
 export function objectById(id: string | null): PageObject | undefined {

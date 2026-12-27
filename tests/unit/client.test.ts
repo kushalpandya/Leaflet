@@ -76,6 +76,15 @@ test('transfers byte buffers instead of copying', async () => {
   expect(await result).toEqual({ status: 'needs-password' });
 });
 
+test('restore posts the pages to take the earlier drawing out of', async () => {
+  const worker = new FakeWorker();
+  const client = new EngineClient(worker);
+  const result = client.restore([0, 2]);
+  expect(worker.posted[0].message).toMatchObject({ op: 'restore', pages: [0, 2] });
+  worker.reply({ id: worker.posted[0].message.id, ok: true, value: undefined });
+  await expect(result).resolves.toBeUndefined();
+});
+
 test('rejects all pending requests if the worker crashes', async () => {
   const worker = new FakeWorker();
   const client = new EngineClient(worker);

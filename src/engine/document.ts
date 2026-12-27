@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Opening, unlocking, describing and saving PDFs. Pure functions over MuPDF objects, tested in Node.
-import { Document, Font, Matrix, PDFDocument, PDFObject, Rect } from 'mupdf';
+import { Document, Font, PDFDocument, PDFObject } from 'mupdf';
 import { drawObjects } from './draw';
+import { findRestorable, pageGeometry, removeRecords, stripPages } from './record';
 import type { DocInfo, OpenOutcome, PageObject, PageSize, XfaKind } from './types';
 
 /** Full rewrite: drops earlier revisions, unused objects and any encryption. Never incremental. */
@@ -60,6 +61,7 @@ export function describe(doc: PDFDocument, wasEncrypted: boolean): DocInfo {
     signed: isSigned(doc),
     xfa: xfaKind(doc),
     repaired: doc.wasRepaired(),
+    restorable: findRestorable(doc),
   };
 }
 
@@ -77,20 +79,21 @@ export function savePdf(doc: PDFDocument): Uint8Array {
  * Saves `original` (the document's bytes, decrypted if it needed a password) with `objects` drawn
  * in. Works on a fresh copy, so every save starts from the original and the open document is left
  * as it was. Only Leaflet's own fonts are subset (drawObjects does that); the document's are untouched.
+ * The `restored` pages (which the open document shows without Leaflet's earlier drawing) are stripped
+ * of it first; every other record is removed, so the old drawing on pages not restored stays as
+ * ordinary content and no stale record is left behind.
  */
-export function saveWithObjects(original: Uint8Array, objects: PageObject[], fonts: Map<string, Font>): Uint8Array {
+export function saveWithObjects(original: Uint8Array, objects: PageObject[], fonts: Map<string, Font>, restored: number[]): Uint8Array {
   const copy = new PDFDocument(original);
   try {
     if (copy.needsPassword()) throw new Error('The original document is still locked');
+    stripPages(copy, restored);
+    removeRecords(copy);
     drawObjects(copy, objects, fonts);
     return savePdf(copy);
   } finally {
     copy.destroy();
   }
-}
-
-function round2(n: number): number {
-  return Math.round(n * 100) / 100;
 }
 
 function pageSizes(doc: PDFDocument): PageSize[] {
@@ -99,31 +102,12 @@ function pageSizes(doc: PDFDocument): PageSize[] {
   for (let i = 0; i < count; i++) {
     const page = doc.loadPage(i);
     try {
-      // Bounds already account for /Rotate.
-      const bounds = page.getBounds();
-      const [x0, y0, x1, y1] = bounds;
-      // The transform maps user space to the page as shown; its inverse gives the shown box in user space.
-      const ctm = page.getTransform();
-      const [ux0, uy0, ux1, uy1] = Rect.transform(bounds, Matrix.invert(ctm));
-      sizes.push({
-        width: round2(x1 - x0),
-        height: round2(y1 - y0),
-        rotate: rotationOf(ctm),
-        box: [round2(ux0), round2(uy0), round2(ux1), round2(uy1)],
-      });
+      sizes.push(pageGeometry(page));
     } finally {
       page.destroy();
     }
   }
   return sizes;
-}
-
-/** The page's rotation from its transform: where user space x points once shown (y down). */
-function rotationOf([a, b]: Matrix): PageSize['rotate'] {
-  if (a > 0.5) return 0;
-  if (b > 0.5) return 90;
-  if (a < -0.5) return 180;
-  return 270;
 }
 
 function acroForm(doc: PDFDocument): PDFObject {

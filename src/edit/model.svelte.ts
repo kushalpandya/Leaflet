@@ -4,8 +4,10 @@
 import type { PageObject, TextObject } from '../engine/types';
 import { newDocId } from '../recents/address';
 import { FONT_MENU } from '../text/fonts';
-import { normalizeText } from '../text/layout';
+import { inputText } from '../text/layout';
 import { applyChanges, History, type Change } from './history';
+
+export { inputText };
 
 /** A new text box's style and colour. */
 export const DEFAULT_TEXT: Pick<TextObject, 'style' | 'color'> = {
@@ -15,14 +17,6 @@ export const DEFAULT_TEXT: Pick<TextObject, 'style' | 'color'> = {
 
 /** What an object's fields may be changed to. Its id and type never change. */
 export type ObjectPatch = Partial<Omit<TextObject, 'id' | 'type'>>;
-
-/**
- * Text as it is stored: composed (NFC) and with tabs as four spaces, so the box shows exactly what
- * is measured and drawn. Use for everything typed or pasted.
- */
-export function inputText(text: string): string {
-  return normalizeText(text).replaceAll('\t', '    ');
-}
 
 /** An empty text box in the default style, its top-left at `x, y` (page view space) on `page` (0-based). */
 export function newTextObject(page: number, x: number, y: number): TextObject {

@@ -8,6 +8,7 @@ export type Request =
   | { id: number; op: 'render'; index: number; scale: number; maxPixels?: number }
   | { id: number; op: 'save'; objects: PageObject[] }
   | { id: number; op: 'fonts'; files: Record<string, Uint8Array> }
+  | { id: number; op: 'restore'; pages: number[] }
   | { id: number; op: 'original' }
   | { id: number; op: 'close' };
 /** `fatal` means the engine itself failed (it couldn't load), so every later request would fail too. */

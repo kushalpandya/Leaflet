@@ -1,9 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
-import { createDispatcher } from '../../src/engine/dispatch';
+import { PDFDocument } from 'mupdf';
+import { createDispatcher, type Dispatcher } from '../../src/engine/dispatch';
+import { fontsFor } from '../../src/engine/objects';
 import type { Response } from '../../src/engine/protocol';
-import type { DocInfo, OpenOutcome, RenderedPage } from '../../src/engine/types';
-import { fixture } from './helpers';
+import type { DocInfo, OpenOutcome, PageObject, RenderedPage } from '../../src/engine/types';
+import { FONT_MENU } from '../../src/text/fonts';
+import { fixture, pageText } from './helpers';
+
+const PUBLIC = fileURLToPath(new URL('../../public/', import.meta.url));
 
 function value<T>(r: { response: Response }): T {
   if (!r.response.ok) throw new Error(r.response.error);
@@ -86,4 +93,45 @@ test('passes a render request pixel limit to the renderer', () => {
   handle({ id: 1, op: 'open', bytes: fixture('plain.pdf') });
   const page = value<RenderedPage>(handle({ id: 2, op: 'render', index: 0, scale: 4, maxPixels: 500_000 }));
   expect(page.width * page.height).toBeLessThanOrEqual(500_000);
+});
+
+function boxOn(id: string, text: string): PageObject {
+  const style = { font: FONT_MENU[0].id, bold: false, italic: false, size: 12, align: 'left', underline: false } as const;
+  return { id, type: 'text', page: 0, x: 72, y: 72, width: null, text, style, color: '#2A1E17' };
+}
+
+function saveWith(handle: Dispatcher, objects: PageObject[]): Uint8Array {
+  const files: Record<string, Uint8Array> = {};
+  for (const f of fontsFor(objects)) files[f.key] = new Uint8Array(readFileSync(PUBLIC + f.url));
+  value(handle({ id: 90, op: 'fonts', files }));
+  return value<Uint8Array>(handle({ id: 91, op: 'save', objects }));
+}
+
+test('restore without a document is an error response', () => {
+  const handle = createDispatcher();
+  expect(handle({ id: 1, op: 'restore', pages: [0] }).response).toMatchObject({ id: 1, ok: false });
+});
+
+test('close forgets the restored pages', () => {
+  const first = createDispatcher();
+  first({ id: 1, op: 'open', bytes: fixture('plain.pdf') });
+  const saved = saveWith(first, [boxOn('old', 'Old words')]);
+
+  const handle = createDispatcher();
+  const info = (value<OpenOutcome>(handle({ id: 1, op: 'open', bytes: saved })) as { info: DocInfo }).info;
+  expect(info.restorable.map((r) => r.page)).toEqual([0]);
+  value(handle({ id: 2, op: 'restore', pages: [0] }));
+  value(handle({ id: 3, op: 'close' }));
+
+  // The same bytes again: restorable again, and a save that restores nothing keeps the old drawing.
+  const again = (value<OpenOutcome>(handle({ id: 4, op: 'open', bytes: saved })) as { info: DocInfo }).info;
+  expect(again.restorable.map((r) => r.page)).toEqual([0]);
+  const result = saveWith(handle, [boxOn('new', 'New words')]);
+  const doc = new PDFDocument(result);
+  try {
+    expect(pageText(doc, 0)).toContain('Old words');
+    expect(pageText(doc, 0)).toContain('New words');
+  } finally {
+    doc.destroy();
+  }
 });

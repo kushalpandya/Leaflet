@@ -103,6 +103,14 @@ export function normalizeText(text: string): string {
   return text.normalize('NFC');
 }
 
+/**
+ * Text as it is stored: composed (NFC) and with tabs as four spaces, so the box shows exactly what
+ * is measured and drawn. Use for everything typed, pasted or read back from a file.
+ */
+export function inputText(text: string): string {
+  return normalizeText(text).replaceAll('\t', '    ');
+}
+
 /** A tab is drawn as four spaces (no tab stops). */
 const TAB = '    ';
 
