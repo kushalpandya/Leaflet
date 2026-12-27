@@ -390,27 +390,259 @@ test('edits survive reload while typing', async ({ page }, info) => {
   await expect(boxes(page).locator('.line')).toHaveText(['Hel']);
 });
 
-test('phone: row above the bottom tools, scrolls, Move buttons nudge', async ({ page }, info) => {
+/** The boxes' rectangle (the first box), and the bar's. */
+const boxRect = async (page: Page) => (await boxes(page).first().boundingBox())!;
+const barRect = async (page: Page) => (await row(page).boundingBox())!;
+const viewerOf = (page: Page) => page.getByRole('region', { name: 'Document pages' });
+const isPhone = (page: Page) => page.viewportSize()!.width < 768;
+
+/**
+ * Where the bar's left edge belongs: centred on the box, but kept 8 px inside the viewer (a bar as wide
+ * as the iPad's pages needs the clamp even for a box well inside them).
+ */
+async function centredLeft(page: Page): Promise<{ left: number; clamped: boolean }> {
+  const box = await boxRect(page);
+  const bar = await barRect(page);
+  const view = (await viewerOf(page).boundingBox())!;
+  const clientWidth = await viewerOf(page).evaluate((el) => el.clientWidth);
+  const centred = box.x + box.width / 2 - bar.width / 2;
+  const left = Math.max(view.x + 8, Math.min(centred, view.x + clientWidth - bar.width - 8));
+  return { left, clamped: Math.abs(left - centred) > 0.5 };
+}
+
+test('the bar shows only with a selected box', async ({ page }, info) => {
+  await openDoc(page, 'plain.pdf');
+  const bar = page.locator('[role="toolbar"][aria-label="Text format"]');
+  await expect(bar).toHaveCount(0);
+  await addBox(page, { x: 100, y: 100 }, 'Shown', info);
+  await expect(row(page)).toBeVisible();
+  // Escape ends typing (the box stays selected), then deselects.
+  await page.keyboard.press('Escape');
+  await expect(row(page)).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(bar).toHaveCount(0);
+});
+
+test('pages do not move when the bar appears', async ({ page }, info) => {
+  await openDoc(page, 'plain.pdf');
+  const before = (await page.locator('[data-page="0"]').boundingBox())!;
+  await addBox(page, { x: 100, y: 100 }, 'Still', info);
+  await page.keyboard.press('Escape');
+  await expect(boxes(page).first()).toHaveAttribute('aria-pressed', 'true');
+  await expect(row(page)).toBeVisible();
+  expect((await page.locator('[data-page="0"]').boundingBox())!).toEqual(before);
+});
+
+test('the bar floats above its box', async ({ page }, info) => {
+  test.skip(isPhone(page), 'wide screens only');
+  await openDoc(page, 'plain.pdf');
+  await addBox(page, { x: 100, y: 150 }, 'Above', info);
+  await expect(row(page)).toBeVisible();
+  await expect
+    .poll(async () => {
+      const box = await boxRect(page);
+      const bar = await barRect(page);
+      return Math.abs(bar.y + bar.height + 8 - box.y);
+    })
+    .toBeLessThanOrEqual(1);
+  // Centred on the box, kept inside the viewer (on the iPad the bar is nearly as wide as the pages).
+  const box = await boxRect(page);
+  const bar = await barRect(page);
+  const { left, clamped } = await centredLeft(page);
+  expect(Math.abs(bar.x - left)).toBeLessThanOrEqual(1);
+  if (page.viewportSize()!.width >= 1000) {
+    expect(clamped).toBe(false);
+    expect(Math.abs(bar.x + bar.width / 2 - (box.x + box.width / 2))).toBeLessThanOrEqual(1);
+  }
+});
+
+test('the bar stays inside the viewer beside a box near its edge', async ({ page }, info) => {
+  test.skip(isPhone(page), 'wide screens only');
+  await openDoc(page, 'plain.pdf');
+  await addBox(page, { x: 2, y: 150 }, 'Edge', info);
+  await expect(row(page)).toBeVisible();
+  await expect
+    .poll(async () => {
+      const view = (await viewerOf(page).boundingBox())!;
+      return Math.abs((await barRect(page)).x - (view.x + 8));
+    })
+    .toBeLessThanOrEqual(1);
+  // Still above its box, and the box's own centre is left of the bar's.
+  const box = await boxRect(page);
+  const bar = await barRect(page);
+  expect(Math.abs(bar.y + bar.height + 8 - box.y)).toBeLessThanOrEqual(1);
+  expect(box.x + box.width / 2).toBeLessThan(bar.x + bar.width / 2);
+});
+
+test('the bar goes below a box at the top', async ({ page }, info) => {
+  test.skip(isPhone(page), 'wide screens only');
+  await openDoc(page, 'plain.pdf');
+  await addBox(page, { x: 100, y: 4 }, 'Top', info);
+  await expect(row(page)).toBeVisible();
+  await expect
+    .poll(async () => {
+      const box = await boxRect(page);
+      const bar = await barRect(page);
+      return Math.abs(bar.y - (box.y + box.height + 8));
+    })
+    .toBeLessThanOrEqual(1);
+  expect(Math.abs((await barRect(page)).x - (await centredLeft(page)).left)).toBeLessThanOrEqual(1);
+  // Never under the top bar.
+  const view = (await viewerOf(page).boundingBox())!;
+  expect((await barRect(page)).y).toBeGreaterThanOrEqual(view.y - 1);
+});
+
+test('the bar follows its box when zooming and when scrolling', async ({ page }, info) => {
+  test.skip(isPhone(page), 'wide screens only');
+  await openDoc(page, 'plain.pdf');
+  await addBox(page, { x: 100, y: 250 }, 'Follow', info);
+  await page.keyboard.press('Escape');
+  const attached = () =>
+    expect
+      .poll(async () => {
+        const box = await boxRect(page);
+        const bar = await barRect(page);
+        return Math.abs(bar.y + bar.height + 8 - box.y);
+      })
+      .toBeLessThanOrEqual(1);
+  await attached();
+  const before = await boxRect(page);
+  await page.getByRole('button', { name: 'Zoom in' }).click();
+  await expect.poll(async () => (await boxRect(page)).width).toBeGreaterThan(before.width + 1);
+  await expect(row(page)).toBeVisible();
+  await attached();
+  await viewerOf(page).evaluate((el) => (el.scrollTop += 100));
+  await attached();
+  await page.getByRole('button', { name: 'Zoom out' }).click();
+  await attached();
+});
+
+test('the bar hides when its box scrolls away', async ({ page }, info) => {
+  test.skip(isPhone(page), 'wide screens only');
+  await openDoc(page, 'plain.pdf');
+  await addBox(page, { x: 100, y: 150 }, 'Away', info);
+  await page.keyboard.press('Escape');
+  await expect(row(page)).toBeVisible();
+  // A newly selected box scrolls itself into view a frame later: let that pass before scrolling away.
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const top = await viewerOf(page).evaluate((el) => el.scrollTop);
+  await viewerOf(page).evaluate((el) => (el.scrollTop += 2500));
+  await expect(row(page)).toBeHidden();
+  await viewerOf(page).evaluate((el, top) => (el.scrollTop = top), top);
+  await expect(row(page)).toBeVisible();
+});
+
+test('the bar hides while dragging', async ({ page }, info) => {
+  test.skip(isTouch(info), 'mouse drag');
+  await openDoc(page, 'plain.pdf');
+  await addBox(page, { x: 100, y: 250 }, 'Drag me', info);
+  await page.keyboard.press('Escape');
+  await expect(row(page)).toBeVisible();
+  const box = await boxRect(page);
+  await page.mouse.move(box.x + 5, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 5 + 30, box.y + box.height / 2 + 40, { steps: 5 });
+  await expect(row(page)).toBeHidden();
+  await page.mouse.up();
+  await expect(row(page)).toBeVisible();
+  await expect
+    .poll(async () => {
+      const now = await boxRect(page);
+      const bar = await barRect(page);
+      return Math.abs(bar.y + bar.height + 8 - now.y);
+    })
+    .toBeLessThanOrEqual(1);
+  expect((await boxRect(page)).y).toBeGreaterThan(box.y + 20);
+});
+
+test('the bar never covers its box while typing', async ({ page }, info) => {
+  test.skip(isPhone(page), 'wide screens only');
+  await openDoc(page, 'plain.pdf');
+  await addBox(page, { x: 100, y: 300 }, 'One', info);
+  const clear = async () => {
+    const box = await boxRect(page);
+    const bar = await barRect(page);
+    const apart = bar.y + bar.height <= box.y || bar.y >= box.y + box.height || bar.x + bar.width <= box.x || bar.x >= box.x + box.width;
+    return apart;
+  };
+  await expect.poll(clear).toBe(true);
+  for (const word of ['Two', 'Three', 'Four', 'Five']) {
+    await page.keyboard.press('Enter');
+    await page.keyboard.type(word);
+    await expect(editor(page)).toContainText(word);
+    await expect.poll(clear).toBe(true);
+  }
+  await expect(boxes(page).locator('.line')).toHaveCount(5);
+  await expect(row(page)).toBeVisible();
+  // A long line widens the box: the bar re-centres on it.
+  await page.keyboard.type(' and then a much longer line that widens the box a good deal');
+  await expect
+    .poll(async () => Math.abs((await barRect(page)).x - (await centredLeft(page)).left))
+    .toBeLessThanOrEqual(1);
+  await expect.poll(clear).toBe(true);
+  // Typing went on while the bar was beside it.
+  await expect(editor(page)).toBeFocused();
+});
+
+test('Tab moves from the selected box to the bar and back', async ({ page }, info) => {
+  test.skip(isTouch(info), 'keyboard');
+  await openDoc(page, 'plain.pdf');
+  await addBox(page, { x: 100, y: 150 }, 'Tab', info);
+  await page.keyboard.press('Escape');
+  await expect(boxes(page).first()).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(fontButton(page)).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(boxes(page).first()).toBeFocused();
+});
+
+test('Delete is an icon', async ({ page }, info) => {
+  await openDoc(page, 'plain.pdf');
+  await addBox(page, { x: 100, y: 150 }, 'Icon', info);
+  const del = row(page).getByRole('button', { name: 'Delete text' });
+  await del.scrollIntoViewIfNeeded();
+  await expect(del).toHaveText('');
+  await expect(del).toHaveAttribute('title', 'Delete text');
+  const b = (await del.boundingBox())!;
+  expect(b.width).toBeGreaterThanOrEqual(isPhone(page) ? 44 : 36);
+  expect(b.height).toBeGreaterThanOrEqual(isPhone(page) ? 44 : 36);
+  expect(Math.abs(b.width - b.height)).toBeLessThanOrEqual(1);
+});
+
+test('phone: the bar docks above the bottom tools, scrolls, Move buttons nudge', async ({ page }, info) => {
+  // The iOS install hint (in flow above the tools) isn't what these are about.
+  await page.addInitScript(() => localStorage.setItem('leaflet.installHintDismissed', 'true'));
   await page.setViewportSize({ width: 390, height: 844 });
   await openDoc(page, 'plain.pdf');
+  // The viewer plus any PWA message under it (which comes and goes by itself) fill the same room.
+  const room = () =>
+    page.evaluate(() => {
+      const viewer = document.querySelector('[data-doc-id]')!.getBoundingClientRect().height;
+      return viewer + (document.querySelector('.pwa-slot')?.getBoundingClientRect().height ?? 0);
+    });
+  const roomBefore = await room();
+  await addBox(page, { x: 100, y: 100 }, 'Phone', info);
+  await page.keyboard.press('Escape');
   const format = row(page);
   await expect(format).toBeVisible();
   const tools = (await page.getByRole('group', { name: 'Tools' }).boundingBox())!;
+  // Directly above the bottom tool row (a passing PWA message pushes it up while it shows: it settles once
+  // that is gone), full width, one line.
+  await expect
+    .poll(async () => {
+      const b = (await format.boundingBox())!;
+      const gap = tools.y - (b.y + b.height);
+      return gap >= -1 && gap < 20;
+    })
+    .toBe(true);
   const r = (await format.boundingBox())!;
-  // Directly above the bottom tool row, full width, one line.
-  expect(r.y + r.height).toBeLessThanOrEqual(tools.y + 1);
-  expect(r.y + r.height).toBeGreaterThan(tools.y - 20);
   expect(r.height).toBeLessThan(70);
   expect(r.width).toBeGreaterThan(380);
-  // The pages stay clear of it.
-  const viewer = (await page.getByRole('region', { name: 'Document pages' }).boundingBox())!;
-  expect(viewer.y + viewer.height).toBeLessThanOrEqual(r.y + 1);
+  // It floats over the pages: out of the layout, so the viewer's height doesn't change.
+  await expect(format).toHaveCSS('position', 'fixed');
+  expect(await room()).toBe(roomBefore);
   // It scrolls sideways rather than wrapping.
   expect(await format.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
-  // With nothing selected, Move and Delete are unavailable.
-  await expect(format.getByRole('button', { name: 'Move right' })).toHaveAttribute('aria-disabled', 'true');
-  await addBox(page, { x: 100, y: 100 }, 'Phone', info);
-  await page.keyboard.press('Escape');
   const [start] = await objects(page);
   for (const name of ['Smaller', 'Larger', 'Bold', 'Move up', 'Move down', 'Move left', 'Move right', 'Delete text']) {
     const button = format.getByRole('button', { name, exact: true });
@@ -425,59 +657,209 @@ test('phone: row above the bottom tools, scrolls, Move buttons nudge', async ({ 
   await expect.poll(async () => (await objects(page))[0].y).toBeCloseTo(start.y + 1, 6);
   await format.getByRole('button', { name: 'Delete text' }).click();
   await expect(boxes(page)).toHaveCount(0);
-  await expect(format).toBeVisible();
+  await expect(page.locator('[role="toolbar"][aria-label="Text format"]')).toHaveCount(0);
 });
 
-test('format row is always shown and pages do not move on select', async ({ page }, info) => {
+test('phone: a selected box near the bottom is not under the bar', async ({ page }, info) => {
+  // The iOS install hint (in flow above the tools) isn't what these are about.
+  await page.addInitScript(() => localStorage.setItem('leaflet.installHintDismissed', 'true'));
+  await page.setViewportSize({ width: 390, height: 520 });
   await openDoc(page, 'plain.pdf');
+  // Place it in the zone the docked bar will cover: the viewer's lowest 20 px, as measured right before the
+  // click (a PWA message can come and go below the viewer; the bar docks above it, so the zone moves with it).
+  const pageRect = (await page.locator('[data-page="0"]').boundingBox())!;
+  const scale = await scaleOf(page, 0);
+  await textTool(page).click();
+  const view = (await viewerOf(page).boundingBox())!;
+  const y = view.y + view.height - 20;
+  if (isTouch(info)) await page.touchscreen.tap(pageRect.x + 60 * scale, y);
+  else await page.mouse.click(pageRect.x + 60 * scale, y);
+  await expect(editor(page)).toBeFocused();
+  await page.keyboard.type('Low');
   await expect(row(page)).toBeVisible();
-  const before = (await page.locator('[data-page="0"]').boundingBox())!;
-  await addBox(page, { x: 100, y: 100 }, 'Still', info);
-  await page.keyboard.press('Escape');
-  await expect(boxes(page).first()).toHaveAttribute('aria-pressed', 'true');
-  const after = (await page.locator('[data-page="0"]').boundingBox())!;
-  expect(after).toEqual(before);
+  await expect
+    .poll(async () => {
+      const box = await boxRect(page);
+      const bar = await barRect(page);
+      return bar.y - (box.y + box.height);
+    })
+    .toBeGreaterThanOrEqual(-1);
 });
 
-test('with nothing selected, the row sets the next box style', async ({ page }, info) => {
+/** On a phone-sized window: scrolled to the end of the document, a box typed near the last page's bottom edge. */
+async function boxAtEnd(page: Page, info: TestInfo): Promise<void> {
+  await page.addInitScript(() => localStorage.setItem('leaflet.installHintDismissed', 'true'));
+  await page.setViewportSize({ width: 390, height: 520 });
   await openDoc(page, 'plain.pdf');
+  // To the very end of the document: the last page's bottom edge, 16 px above the viewer's end.
+  await viewerOf(page).evaluate((el) => (el.scrollTop = el.scrollHeight));
+  const last = page.locator('[data-page]').last();
+  await expect(last.locator('[data-scale]')).toBeVisible();
+  await expect.poll(async () => viewerOf(page).evaluate((el) => el.scrollTop + el.clientHeight >= el.scrollHeight - 1)).toBe(true);
+  const pageRect = (await last.boundingBox())!;
+  const scale = Number(await last.locator('[data-scale]').getAttribute('data-scale'));
+  await textTool(page).click();
+  // Near the page's bottom edge, which is where the docked bar will be.
+  const y = pageRect.y + pageRect.height - 14;
+  if (isTouch(info)) await page.touchscreen.tap(pageRect.x + 60 * scale, y);
+  else await page.mouse.click(pageRect.x + 60 * scale, y);
+  await expect(editor(page)).toBeFocused();
+  await page.keyboard.type('End');
+  await expect(row(page)).toBeVisible();
+}
+
+test('phone: a box at the bottom of the last page is not under the bar', async ({ page }, info) => {
+  await boxAtEnd(page, info);
+  await expect
+    .poll(async () => {
+      const box = await boxRect(page);
+      const bar = await barRect(page);
+      return bar.y - (box.y + box.height);
+    })
+    .toBeGreaterThanOrEqual(-1);
+});
+
+test('phone: the pages stay put when the bar goes away', async ({ page }, info) => {
+  await boxAtEnd(page, info);
+  // Revealed: scrolled into the room the bar needs (the box clears it).
+  await expect
+    .poll(async () => (await barRect(page)).y - ((await boxRect(page)).y + (await boxRect(page)).height))
+    .toBeGreaterThanOrEqual(-1);
+  const last = page.locator('[data-page]').last();
+  const before = (await last.boundingBox())!;
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[role="toolbar"][aria-label="Text format"]')).toHaveCount(0);
+  // Give a clamped scroll position the frames it would need to show.
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  expect((await last.boundingBox())!.y).toBe(before.y);
+});
+
+test('undo that removes the selected box closes the bar', async ({ page }, info) => {
+  test.skip(isTouch(info), 'keyboard shortcut');
+  const errors: Error[] = [];
+  page.on('pageerror', (e) => errors.push(e));
+  await openDoc(page, 'plain.pdf');
+  await addBox(page, { x: 100, y: 150 }, 'Gone', info);
+  await row(page).getByRole('button', { name: 'Text colour' }).click();
+  await expect(page.getByRole('dialog', { name: 'Text colour' })).toBeVisible();
+  const mod = /Mac/.test(await page.evaluate(() => navigator.platform)) ? 'Meta' : 'Control';
+  for (let i = 0; i < 4 && (await boxes(page).count()) > 0; i++) await page.keyboard.press(`${mod}+z`);
+  await expect(boxes(page)).toHaveCount(0);
+  await expect(page.locator('[role="toolbar"][aria-label="Text format"]')).toHaveCount(0);
+  await expect(page.getByRole('dialog', { name: 'Text colour' })).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+const focusIsOnPage = (page: Page) => page.evaluate(() => document.activeElement !== null && document.activeElement !== document.body);
+
+test('Delete on the bar from the keyboard hands focus to the page and selects nothing', async ({ page }, info) => {
+  test.skip(isTouch(info), 'keyboard');
+  await openDoc(page, 'plain.pdf');
+  await addBox(page, { x: 100, y: 100 }, 'First', info);
+  await page.keyboard.press('Escape');
+  await addBox(page, { x: 100, y: 300 }, 'Second', info);
+  await page.keyboard.press('Escape');
+  await row(page).getByRole('button', { name: 'Delete text' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(boxes(page)).toHaveCount(1);
+  // Focus is on the viewer, and the other box is not selected: another Delete press removes nothing.
+  await expect(viewerOf(page)).toBeFocused();
+  await expect(boxes(page).first()).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('[role="toolbar"][aria-label="Text format"]')).toHaveCount(0);
+  await page.keyboard.press('Delete');
+  await expect(boxes(page)).toHaveCount(1);
+  expect(await focusIsOnPage(page)).toBe(true);
+});
+
+test('Escape on a bar button goes back to the box, a second one deselects', async ({ page }, info) => {
+  test.skip(isTouch(info), 'keyboard');
+  await openDoc(page, 'plain.pdf');
+  await addBox(page, { x: 100, y: 150 }, 'Esc', info);
+  await page.keyboard.press('Escape');
+  await row(page).getByRole('button', { name: 'Bold' }).focus();
+  await page.keyboard.press('Escape');
+  await expect(boxes(page).first()).toBeFocused();
+  await expect(boxes(page).first()).toHaveAttribute('aria-pressed', 'true');
+  await expect(row(page)).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[role="toolbar"][aria-label="Text format"]')).toHaveCount(0);
+  await expect(boxes(page).first()).toHaveAttribute('aria-pressed', 'false');
+});
+
+test('undo from the bar that removes the box keeps focus on the page', async ({ page }, info) => {
+  test.skip(isTouch(info), 'keyboard');
+  await openDoc(page, 'plain.pdf');
+  await addBox(page, { x: 100, y: 150 }, 'Undo me', info);
+  await page.keyboard.press('Escape');
+  await row(page).getByRole('button', { name: 'Bold' }).focus();
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(boxes(page)).toHaveCount(0);
+  await expect(page.locator('[role="toolbar"][aria-label="Text format"]')).toHaveCount(0);
+  await expect(viewerOf(page)).toBeFocused();
+  // Nothing became selected.
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await expect(boxes(page)).toHaveCount(1);
+  await expect(boxes(page).first()).toHaveAttribute('aria-pressed', 'false');
+});
+
+/** Places box A, styles it Lora 18 bold caramel, and leaves nothing selected. */
+async function styleBoxA(page: Page, info: TestInfo): Promise<void> {
   const format = row(page);
-  await expect(format.getByRole('button', { name: 'Delete text' })).toHaveAttribute('aria-disabled', 'true');
-  await chooseFont(page, 'Tinos');
-  await format.getByLabel('Size').fill('20');
+  await addBox(page, { x: 100, y: 100 }, 'First', info);
+  await chooseFont(page, 'Lora');
+  await format.getByLabel('Size').fill('18');
   await format.getByLabel('Size').press('Enter');
   await format.getByRole('button', { name: 'Bold' }).click();
-  await pickColour(page, 'Sage');
-  // Nothing to undo: the next style isn't an edit.
-  await expect(page.getByRole('button', { name: 'Undo' })).toHaveAttribute('aria-disabled', 'true');
-  await addBox(page, { x: 100, y: 100 }, 'Next', info);
+  await pickColour(page, 'Caramel');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await expect(boxes(page).first()).toHaveAttribute('aria-pressed', 'false');
+}
+
+test("a new box takes the last styled box's style", async ({ page }, info) => {
+  await openDoc(page, 'plain.pdf');
+  await styleBoxA(page, info);
+  await addBox(page, { x: 100, y: 300 }, 'Second', info);
+  await expect.poll(async () => (await objects(page)).length).toBe(2);
+  const [a, b] = await objects(page);
+  expect(a.style).toEqual(expect.objectContaining({ font: 'lora', bold: true, size: 18 }));
+  expect(a.color).not.toBe('#2A1E17');
+  expect(b.style).toEqual(a.style);
+  expect(b.color).toBe(a.color);
+});
+
+test("undo does not change the next box's style", async ({ page }, info) => {
+  await openDoc(page, 'plain.pdf');
+  await styleBoxA(page, info);
+  const caramel = (await objects(page))[0].color;
+  // The last step is the colour change.
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect.poll(async () => (await objects(page))[0].color).not.toBe(caramel);
+  await addBox(page, { x: 100, y: 300 }, 'Third', info);
+  await expect.poll(async () => (await objects(page)).length).toBe(2);
+  expect((await objects(page))[1].color).toBe(caramel);
+});
+
+test('a new document starts from the default style', async ({ page }, info) => {
+  await openDoc(page, 'plain.pdf');
+  await styleBoxA(page, info);
+  await page.getByRole('button', { name: 'Back to start' }).click();
+  await openDoc(page, 'offset.pdf');
+  await addBox(page, { x: 100, y: 100 }, 'Fresh', info);
   await expect
     .poll(() => objects(page))
     .toEqual([
       expect.objectContaining({
-        text: 'Next',
-        color: '#7E9A62',
-        style: { font: 'tinos', bold: true, italic: false, size: 20, align: 'left', underline: false },
+        color: '#2A1E17',
+        style: { font: 'arimo', bold: false, italic: false, size: 12, align: 'left', underline: false },
       }),
     ]);
-  await page.keyboard.press('Escape');
-  // One step: placing and typing the box.
-  await page.getByRole('button', { name: 'Undo' }).click();
-  await expect(boxes(page)).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Undo' })).toHaveAttribute('aria-disabled', 'true');
 });
 
-test('the next box style starts over with each document', async ({ page }) => {
+test('B, I and U are letters', async ({ page }, info) => {
   await openDoc(page, 'plain.pdf');
-  await chooseFont(page, 'Caveat');
-  await expect(fontButton(page)).toContainText('Caveat');
-  await page.getByRole('button', { name: 'Back to start' }).click();
-  await openDoc(page, 'plain.pdf');
-  await expect(fontButton(page)).toContainText('Arimo');
-});
-
-test('B, I and U are letters', async ({ page }) => {
-  await openDoc(page, 'plain.pdf');
+  await addBox(page, { x: 100, y: 100 }, 'Letters', info);
   const format = row(page);
   for (const [name, letter] of [
     ['Bold', 'B'],
@@ -541,6 +923,9 @@ test('pressing row buttons while typing keeps typing', async ({ page }, info) =>
 
 test('font menu: label not clipped, options in their own face, keyboard', async ({ page }, info) => {
   await openDoc(page, 'plain.pdf');
+  await addBox(page, { x: 100, y: 100 }, 'Fonts', info);
+  // Typing ended, the box stays selected: the menu's keys go to the menu, not the box.
+  await page.keyboard.press('Escape');
   const button = fontButton(page);
   const list = page.getByRole('listbox', { name: 'Font' });
   const names = ['Arimo', 'Tinos', 'Cousine', 'Inter', 'Roboto', 'Open Sans', 'Lora', 'Merriweather', 'Playfair Display', 'Roboto Mono', 'Caveat'];
@@ -593,6 +978,8 @@ async function tabTo(page: Page, target: Locator, back = false): Promise<void> {
 test('the format row moves focus with arrow keys', async ({ page }, info) => {
   test.skip(isTouch(info), 'keyboard');
   await openDoc(page, 'plain.pdf');
+  await addBox(page, { x: 100, y: 100 }, 'Keys', info);
+  await page.keyboard.press('Escape');
   const format = row(page);
   // One roving stop in the Tab order, plus the size field, which is a Tab stop of its own.
   await expect(format.locator('[tabindex="0"]')).toHaveCount(2);
@@ -615,6 +1002,8 @@ test('the format row moves focus with arrow keys', async ({ page }, info) => {
 test('the size field is no keyboard trap', async ({ page }, info) => {
   test.skip(isTouch(info), 'keyboard');
   await openDoc(page, 'plain.pdf');
+  await addBox(page, { x: 100, y: 100 }, 'Keys', info);
+  await page.keyboard.press('Escape');
   const format = row(page);
   const size = format.getByLabel('Size');
   await tabTo(page, fontButton(page));
@@ -638,6 +1027,8 @@ test('a roving stop hidden by widening falls back to the font menu', async ({ pa
   test.skip(isTouch(info), 'keyboard');
   await page.setViewportSize({ width: 390, height: 844 });
   await openDoc(page, 'plain.pdf');
+  await addBox(page, { x: 100, y: 100 }, 'Keys', info);
+  await page.keyboard.press('Escape');
   const format = row(page);
   await tabTo(page, fontButton(page));
   await page.keyboard.press('End');

@@ -110,7 +110,6 @@ const copy = {
   propAlignRight: 'Align right',
   propAlignment: 'Alignment',
   propNoItalic: 'This font has no italic',
-  propPoints: 'pt',
   propSizeDown: 'Smaller',
   propSizeUp: 'Larger',
   propStyle: 'Style',

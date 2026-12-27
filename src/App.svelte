@@ -4,7 +4,7 @@
   import { onMount, tick } from 'svelte';
   import { startRouter } from './app/router';
   import { session } from './app/session.svelte';
-  import { deselect, endEditing, forgetMissing, nudge, objectById, redo, removeSelected, toggleUnderline, undo } from './edit/actions';
+  import { deselect, endEditing, forgetMissing, nudge, redo, removeSelected, toggleUnderline, undo } from './edit/actions';
   import { editor } from './edit/editor.svelte';
   import ObjectLayer from './edit/ObjectLayer.svelte';
     import { isTypingTarget, matchShortcut } from './edit/shortcuts';
@@ -12,7 +12,6 @@
   import Landing from './landing/Landing.svelte';
   import { isOpenShortcut } from './landing/shortcut';
   import EditorBar from './ui/EditorBar.svelte';
-  import FormatBar from './edit/FormatBar.svelte';
   import Notice from './ui/Notice.svelte';
   import PasswordDialog from './ui/PasswordDialog.svelte';
   import PwaStatus from './ui/PwaStatus.svelte';
@@ -22,7 +21,7 @@
   let viewer = $state<ReturnType<typeof Viewer> | null>(null);
   let zoom = $state(1);
   let dragging = $state(false);
-  /** Height of the floating PWA messages on the landing page; 0 when there are none. */
+  /** Height of the PWA messages (floating on the landing page; in flow above the bottom tools with a document, where the phone format bar docks above them); 0 when there are none. */
   let floatHeight = $state(0);
 
   const current = $derived(session.state);
@@ -111,9 +110,6 @@
     }
   }
 
-  /** The selected box, for the format row. */
-  const selectedObject = $derived(viewing ? objectById(editor.selected) : undefined);
-
   // An undo, a redo or another tab's edits can take the selected box away.
   $effect(() => {
     void session.edits.objects;
@@ -160,7 +156,9 @@
 
 <svelte:window onkeydown={keydown} />
 
-<div class={['app', { viewing }]} style:--float-space="{viewing ? 0 : floatHeight}px" bind:this={root}>
+<div class={['app', { viewing }]} style:--float-space="{viewing ? 0 : floatHeight}px"
+  style:--pwa-space="{viewing ? floatHeight : 0}px"
+  bind:this={root}>
   {#if current.kind === 'ready' && session.engine}
     <EditorBar
       name={current.name}
@@ -181,8 +179,6 @@
       onredo={redo}
       readOnly={session.readOnly}
     />
-    <!-- Under the top bar on wide screens; over the bottom tool bar on phones (it orders itself last). -->
-    <FormatBar obj={selectedObject} disabled={session.readOnly} />
     <main class="content">
       {#if notices.length > 0 || session.readOnly}
         <div class="notices">

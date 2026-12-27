@@ -56,7 +56,7 @@ export function fitOnPage(obj: TextObject): Pick<TextObject, 'x' | 'y' | 'width'
 /** A new empty box at `x, y` on `page`, being typed in. The tool returns to Select unless it was kept. */
 export function placeText(page: number, x: number, y: number): string {
   endEditing();
-  const { style, color } = editor.nextStyle;
+  const { style, color } = editor.lastStyle;
   const obj = { ...newTextObject(page, x, y), style: { ...style }, color };
   const at = clampToPage(obj, x, y);
   const placed = { ...obj, ...at };
@@ -110,18 +110,16 @@ export function setText(id: string, text: string): void {
 }
 
 /**
- * Changes the selected box's style, or with nothing selected the next box's (not an edit, so no
- * step to undo). `mergeKey` groups a run of changes (typing a size, dragging the colour picker).
+ * Changes the selected box's style (nothing selected: nothing happens), and new boxes take that style
+ * from then on. `mergeKey` groups a run of changes (typing a size, dragging the colour picker).
  */
 export function setStyle(patch: Partial<TextStyle>, mergeKey?: string): void {
   const obj = objectById(editor.selected);
-  const style = { ...(obj ? obj.style : editor.nextStyle.style), ...patch };
+  if (!obj) return;
+  const style = { ...obj.style, ...patch };
   if (style.size < SIZE_MIN || style.size > SIZE_MAX || !Number.isFinite(style.size)) return;
-  if (!obj) {
-    editor.nextStyle = { ...editor.nextStyle, style };
-    return;
-  }
   session.edits.update(obj.id, { style, ...fitOnPage({ ...obj, style }) }, mergeKey && `${mergeKey}:${obj.id}`);
+  editor.lastStyle = { style: { ...style }, color: obj.color };
 }
 
 /** Underlines the selected box, or stops underlining it (Cmd+U or Ctrl+U, also while typing). */
@@ -132,14 +130,12 @@ export function toggleUnderline(): boolean {
   return true;
 }
 
-/** Colours the selected box, or with nothing selected sets the next box's colour. */
+/** Colours the selected box (nothing selected: nothing happens), and new boxes take that colour. */
 export function setColor(color: string, mergeKey?: string): void {
   const obj = objectById(editor.selected);
-  if (!obj) {
-    editor.nextStyle = { ...editor.nextStyle, color };
-    return;
-  }
+  if (!obj) return;
   session.edits.update(obj.id, { color }, mergeKey && `${mergeKey}:${obj.id}`);
+  editor.lastStyle = { style: { ...obj.style }, color };
 }
 
 /** Moves the selected box by `dx, dy` points, staying on its page. Consecutive nudges are one step. */

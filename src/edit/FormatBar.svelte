@@ -8,15 +8,18 @@
   import ColourPicker from './ColourPicker.svelte';
   import { editor } from './editor.svelte';
   import FontMenu from './FontMenu.svelte';
-  import { keepTyping } from './typing';
+  import { backToTyping, keepTyping } from './typing';
 
   /**
-   * The selected box; without one the row shows and sets the style for the next box. `disabled`
-   * while another tab edits the document: the row stays in place, but can't be used.
+   * The selected box, and the box's element to float beside (null for a moment after it appears).
+   * `scale` (CSS pixels per point) is only here so a zoom repositions the bar.
    */
-  type Props = { obj: TextObject | undefined; disabled?: boolean };
+  type Props = { obj: TextObject; scale: number; anchor: HTMLElement | null };
 
-  let { obj, disabled = false }: Props = $props();
+  let { obj, scale, anchor }: Props = $props();
+
+  /** Gap between the bar and its box, in px. */
+  const GAP = 8;
 
   const ALIGNS: { value: TextStyle['align']; label: string }[] = [
     { value: 'left', label: copy.propAlignLeft },
@@ -31,14 +34,16 @@
     { key: 'right', label: copy.nudgeRight, dx: 1, dy: 0, path: 'M6 12h12M13 7l5 5-5 5' },
   ];
 
-  const current = $derived(obj ? { style: obj.style, color: obj.color } : editor.nextStyle);
-  const style = $derived(current.style);
+  const style = $derived(obj.style);
   const italicAvailable = $derived(fontInfo(style.font).hasItalic);
 
   // Roving tab stop: one control in the Tab order, the last one focused; arrow keys move between them.
   // The size field is not one of them: its arrows edit the number, so it is a Tab stop of its own.
   let row = $state<HTMLDivElement | null>(null);
   let stop = $state('font');
+  /** 768 px and wider: the bar floats beside its box; below, it is docked above the bottom tools. */
+  const wideQuery = typeof matchMedia === 'function' ? matchMedia('(min-width: 768px)') : null;
+  let wide = $state(wideQuery?.matches ?? true);
   const tab = (key: string) => (stop === key ? 0 : -1);
 
   /** The row's controls as shown (the Move buttons only exist on phones), in order. */
@@ -58,12 +63,156 @@
     return () => observer.disconnect();
   });
 
+  $effect(() => {
+    if (!wideQuery) return;
+    const change = () => (wide = wideQuery.matches);
+    wideQuery.addEventListener('change', change);
+    return () => wideQuery.removeEventListener('change', change);
+  });
+
+  /** The viewer's scroll region the box lives in. */
+  const viewerOf = (el: HTMLElement) => el.closest<HTMLElement>('[data-doc-id]');
+
+  /**
+   * Wide: fixed above the box, or below it when there is no room above (it would pass the top of the
+   * viewer, under the top bar), centred on the box horizontally and kept 8 px inside the viewer. Hidden (not
+   * removed, so focus and typing stay) while the box is dragged, scrolled out of the viewer, or the
+   * pages are mid pinch (their transform would carry this fixed bar with them). Docked: CSS places it.
+   */
+  function place() {
+    const el = row;
+    if (!el || !anchor) return;
+    const view = viewerOf(el);
+    if (!view) return;
+    const gesturing = view.hasAttribute('data-gesturing');
+    if (!wide) {
+      // CSS docks it (and the viewer always has scroll room for it on phones, so any box can be scrolled clear).
+      el.style.left = '';
+      el.style.top = '';
+      el.style.visibility = gesturing ? 'hidden' : 'visible';
+      return;
+    }
+    const area = view.getBoundingClientRect();
+    const box = anchor.getBoundingClientRect();
+    const inView = box.bottom > area.top && box.top < area.bottom && box.right > area.left && box.left < area.left + view.clientWidth;
+    const hide = gesturing || editor.dragging || !inView;
+    // Hidden elements can't hold focus: it goes back to the box (or the text being typed in) first.
+    if (hide) giveFocusBack(el);
+    el.style.visibility = hide ? 'hidden' : 'visible';
+    const width = el.offsetWidth;
+    const height = el.offsetHeight;
+    let top = box.top - GAP - height;
+    if (top < area.top) top = box.bottom + GAP;
+    // Neither side has room (a box as tall as the viewer): stay inside the viewer.
+    top = Math.max(area.top, Math.min(top, area.bottom - height));
+    const right = area.left + view.clientWidth;
+    const left = Math.max(area.left + GAP, Math.min(box.left + box.width / 2 - width / 2, right - width - GAP));
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
+  }
+
+  /** Docked on a phone: scroll just enough that the box isn't under the bar. */
+  function reveal() {
+    const el = row;
+    if (wide || !el || !anchor) return;
+    const view = viewerOf(el);
+    if (!view) return;
+    const over = anchor.getBoundingClientRect().bottom + GAP - el.getBoundingClientRect().top;
+    if (over <= 0) return;
+    // Never so far that the box's own top leaves the viewer.
+    const room = anchor.getBoundingClientRect().top - view.getBoundingClientRect().top;
+    view.scrollBy({ top: Math.min(over, Math.max(0, room)) });
+  }
+
+  // Follows the selection's box: its size and place (typing, styling, nudging), dragging and zoom.
+  $effect(() => {
+    void obj;
+    void scale;
+    void wide;
+    void editor.dragging;
+    void anchor;
+    place();
+  });
+
+  // Scrolling, resizing the window or viewer, a pinch in progress, the box changing size by itself
+  // (fonts loading, typing wrapping), and on a phone, the box needing to clear the bar.
+  $effect(() => {
+    const el = row;
+    const target = anchor;
+    const view = el && viewerOf(el);
+    if (!el || !target || !view) return;
+    const update = () => place();
+    const settle = () => {
+      place();
+      reveal();
+    };
+    view.addEventListener('scroll', update, { passive: true });
+    window.addEventListener('resize', update);
+    const resizes = new ResizeObserver(settle);
+    resizes.observe(target);
+    resizes.observe(view);
+    const gestures = new MutationObserver(update);
+    gestures.observe(view, { attributes: true, attributeFilter: ['data-gesturing'] });
+    // After the box's own scroll into view, which runs a frame after it is selected.
+    let inner = 0;
+    const frame = requestAnimationFrame(() => (inner = requestAnimationFrame(settle)));
+    return () => {
+      view.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
+      resizes.disconnect();
+      gestures.disconnect();
+      cancelAnimationFrame(frame);
+      cancelAnimationFrame(inner);
+    };
+  });
+
+  /** Focus is inside the bar (kept by hand: removing a focused element fires no event to read it from). */
+  let focusInside = false;
+
+  /** Focus leaves the bar for its box, or the text being typed in, if it was inside the bar. */
+  function giveFocusBack(el: HTMLElement) {
+    if (!el.contains(document.activeElement)) return;
+    if (!backToTyping()) anchor?.focus({ preventScroll: true });
+  }
+
+  // The bar goes away with its box (Delete, undo) or with the selection: focus inside it would fall to the
+  // page body, so it goes to the viewer, which can hold it. Never to a box: focusing one selects it, and
+  // the next Delete would remove that one too.
+  $effect(() => {
+    const el = row;
+    if (!el) return;
+    const view = viewerOf(el);
+    return () => {
+      if (!focusInside) return;
+      focusInside = false;
+      // After the removal has reached the page, whichever order the teardown ran in.
+      queueMicrotask(() => {
+        const active = document.activeElement;
+        if (active && active !== document.body) return;
+        view?.focus({ preventScroll: true });
+      });
+    };
+  });
+
   function focusin(e: FocusEvent) {
+    focusInside = true;
     const item = (e.target as Element).closest<HTMLElement>('[data-item]');
     if (item && row?.contains(item)) stop = item.dataset.item!;
   }
 
+  function focusout(e: FocusEvent) {
+    // Only focus moving elsewhere counts: a removal may report null, which the teardown must still see.
+    const to = e.relatedTarget as Node | null;
+    if (to && !row?.contains(to)) focusInside = false;
+  }
+
   function keydown(e: KeyboardEvent) {
+    // Not typing: Escape goes back to the box (still selected); the next one, from the box, deselects.
+    if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && editor.editing === null && anchor) {
+      e.preventDefault();
+      anchor.focus({ preventScroll: true });
+      return;
+    }
     // The size field has no data-item: its keys are its own.
     const item = (e.target as HTMLElement).closest<HTMLElement>('[data-item]');
     if (!item || e.altKey || e.ctrlKey || e.metaKey) return;
@@ -106,13 +255,14 @@
 <!-- svelte-ignore a11y_interactive_supports_focus -->
 <div
   bind:this={row}
-  class={['format-bar', { disabled }]}
-  inert={disabled}
+  class="format-bar"
   role="toolbar"
   aria-label={copy.formatBarLabel}
   data-keeps-editing
   onfocusin={focusin}
+  onfocusout={focusout}
   onkeydown={keydown}
+  onclick={(e) => e.stopPropagation()}
 >
   <div class="group">
     <FontMenu value={style.font} tabindex={tab('font')} onpick={(font) => setStyle({ font })} />
@@ -141,7 +291,6 @@
         oninput={sizeInput}
         onchange={sizeChange}
       />
-      <span class="unit" aria-hidden="true">{copy.propPoints}</span>
       <button
         type="button"
         class="icon"
@@ -229,7 +378,7 @@
   <span class="sep" aria-hidden="true"></span>
 
   <div class="group">
-    <ColourPicker color={current.color} tabindex={tab('colour')} onpick={setColor} />
+    <ColourPicker color={obj.color} tabindex={tab('colour')} onpick={setColor} />
   </div>
 
   <span class="sep" aria-hidden="true"></span>
@@ -240,16 +389,14 @@
       class="delete"
       data-item="delete"
       tabindex={tab('delete')}
-      aria-disabled={!obj}
       aria-label={copy.deleteText}
       title={copy.deleteText}
       onpointerdown={keepTyping}
-      onclick={() => obj && removeSelected()}
+      onclick={() => removeSelected()}
     >
       <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
         <path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12M10.5 10.5v5M13.5 10.5v5" />
       </svg>
-      <span class="delete-label" aria-hidden="true">{copy.deleteText}</span>
     </button>
   </div>
 
@@ -263,11 +410,10 @@
         class="icon"
         data-item="move-{n.key}"
         tabindex={tab(`move-${n.key}`)}
-        aria-disabled={!obj}
         aria-label={n.label}
         title={n.label}
         onpointerdown={keepTyping}
-        onclick={() => obj && nudge(n.dx, n.dy)}
+        onclick={() => nudge(n.dx, n.dy)}
       >
         <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><path d={n.path} /></svg>
       </button>
@@ -277,17 +423,18 @@
 
 <style>
   /*
-   * One line of controls, one height (--control: 36 px here, 44 px on phones), the top bar's radius,
-   * tints and separators. Phones first: the row sits over the bottom tool bar and scrolls sideways.
+   * One line of controls, one height (--control: 36 px beside a box, 44 px on phones), the top bar's
+   * radius, tints and separators. Phones first: docked over the bottom tool bar, scrolling sideways.
+   * Always fixed: placed from its box's rectangle on wide screens (see place), above the tools on phones.
    */
-  .format-bar.disabled {
-    opacity: 0.5;
-  }
-
   .format-bar {
     --control: 44px;
-    flex: none;
-    order: 1;
+    position: fixed;
+    z-index: 5;
+    left: 0;
+    right: 0;
+    /* Above any PWA message, which sits in flow just over the tools, so the bar never hides its button. */
+    bottom: calc(var(--editor-bottom-bar) + var(--pwa-space, 0px) + env(safe-area-inset-bottom));
     box-sizing: border-box;
     display: flex;
     align-items: center;
@@ -301,6 +448,7 @@
     border-top: 1px solid var(--border);
     color: var(--text);
     font-size: 0.9375rem;
+    cursor: default;
   }
 
   .format-bar::-webkit-scrollbar {
@@ -366,8 +514,7 @@
     background: color-mix(in srgb, currentColor 16%, transparent);
   }
 
-  .icon[aria-disabled='true'],
-  .delete[aria-disabled='true'] {
+  .icon[aria-disabled='true'] {
     color: var(--muted);
     opacity: 0.55;
   }
@@ -449,7 +596,7 @@
     font: inherit;
     font-size: 1rem;
     font-variant-numeric: tabular-nums;
-    text-align: right;
+    text-align: center;
     -moz-appearance: textfield;
     appearance: textfield;
   }
@@ -464,46 +611,36 @@
     outline-offset: 1px;
   }
 
-  .unit {
-    padding: 0 0.125rem 0 0.1875rem;
-    color: var(--muted);
-    font-size: 0.8125rem;
-  }
-
+  /* Just the icon; its name is its label. */
   .delete {
     flex: none;
+    width: var(--control);
     height: var(--control);
-    min-width: var(--control);
+    padding: 0;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 0.375rem;
-    padding: 0 0.625rem;
     border: none;
     border-radius: 10px;
     background: transparent;
     color: var(--danger);
-    font-weight: 600;
   }
 
-  /* Phones: an icon, the row is tight; its name is still its label. */
-  .delete-label {
-    display: none;
-  }
-
-  /* Wide screens: under the top bar, 36 px controls, no Move buttons (the arrow keys move a box). */
+  /* Wide screens: a card floating beside its box, placed by script (hidden until it is), no Move buttons (the arrow keys move a box). */
   @media (min-width: 768px) {
     .format-bar {
       --control: 36px;
-      order: 0;
+      visibility: hidden;
+      left: auto;
+      right: auto;
+      bottom: auto;
+      width: max-content;
+      max-width: calc(100vw - 1rem);
       gap: 0.625rem;
-      padding: 0.375rem calc(1rem + env(safe-area-inset-right)) 0.375rem calc(0.75rem + env(safe-area-inset-left));
-      border-top: none;
-      border-bottom: 1px solid var(--border);
-    }
-
-    .delete-label {
-      display: inline;
+      padding: 0.375rem 0.75rem;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      box-shadow: 0 10px 28px rgb(var(--shadow) / 0.18);
     }
 
     /* The field is one control tall, its buttons inside the border. */
@@ -514,10 +651,6 @@
     .size .icon {
       width: calc(var(--control) - 2px);
       height: calc(var(--control) - 2px);
-    }
-
-    .delete {
-      padding: 0 0.75rem 0 0.5rem;
     }
 
     .nudges,

@@ -104,14 +104,27 @@ test('phone layout puts tools at the bottom', async ({ page }) => {
   expect((await save.boundingBox())!.y).toBeLessThan(80);
 });
 
-test('wide screens put the format row directly under the top bar, one line', async ({ page }) => {
+test('wide screens have one top bar, with no format row until a box is selected', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await openFixture(page, 'plain.pdf');
+  await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
   const bar = (await page.getByRole('toolbar', { name: 'Document toolbar' }).boundingBox())!;
+  await expect(page.getByRole('toolbar', { name: 'Text format' })).toHaveCount(0);
+  // Pages start directly under the top bar.
+  const viewer = (await page.getByRole('region', { name: 'Document pages' }).boundingBox())!;
+  expect(Math.abs(viewer.y - (bar.y + bar.height))).toBeLessThanOrEqual(1);
+});
+
+test('wide screens: the format bar is one line of 36 px controls', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openFixture(page, 'plain.pdf');
+  await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
+  await page.getByRole('toolbar', { name: 'Document toolbar' }).getByRole('button', { name: 'Text', exact: true }).click();
+  const at = (await page.locator('[data-page="0"]').boundingBox())!;
+  await page.mouse.click(at.x + 150, at.y + 200);
   const format = page.getByRole('toolbar', { name: 'Text format' });
-  const row = (await format.boundingBox())!;
-  expect(Math.abs(row.y - (bar.y + bar.height))).toBeLessThanOrEqual(1);
-  expect(row.height).toBeLessThan(56);
+  await expect(format).toBeVisible();
+  expect((await format.boundingBox())!.height).toBeLessThan(56);
   expect(await format.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   // Every control is 36 px tall (Smaller, the size and Larger together as one field).
   const heights = await format
@@ -122,9 +135,6 @@ test('wide screens put the format row directly under the top bar, one line', asy
         .map((el) => (el.closest('.size') ?? el).getBoundingClientRect().height),
     );
   expect(new Set(heights)).toEqual(new Set([36]));
-  // Pages start under it.
-  const viewer = (await page.getByRole('region', { name: 'Document pages' }).boundingBox())!;
-  expect(viewer.y).toBeGreaterThanOrEqual(row.y + row.height - 1);
 });
 
 test('phone tab order reaches Save before the bottom tools', async ({ page }, testInfo) => {

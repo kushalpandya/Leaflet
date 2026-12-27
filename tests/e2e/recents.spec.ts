@@ -991,7 +991,9 @@ test.describe('edits', () => {
       await expect(readOnlyNotice(b)).toBeVisible();
       await expect(textTool(b)).toHaveAttribute('aria-disabled', 'true');
       await expect(b.getByRole('button', { name: 'Undo' })).toHaveAttribute('aria-disabled', 'true');
-      await expect(b.getByRole('toolbar', { name: 'Text format' })).toHaveAttribute('inert');
+      // Nothing can be selected there, so there is no format bar; the boxes themselves are inert.
+      await expect(b.getByRole('toolbar', { name: 'Text format' })).toHaveCount(0);
+      await expect(b.locator('.layer').first()).toHaveAttribute('inert');
       await expect(readOnlyNotice(page)).toHaveCount(0);
       await editHere(b).click();
       await expect(readOnlyNotice(page)).toBeVisible();

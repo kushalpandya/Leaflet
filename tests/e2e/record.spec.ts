@@ -190,6 +190,8 @@ async function geometryReopens(page: Page, browser: import('@playwright/test').B
   await rendered(page);
   for (const index of pages) {
     await addBox(page, at.wrap, `Boxes wrap alike on page ${index + 1}`, info, index);
+    // New boxes take the last styled box's style (Lora, from the previous page's Greek box): wrap in Arimo.
+    await chooseFont(page, 'Arimo');
     if (!info.project.use.hasTouch) await fixWidth(page, index, 90);
     await page.keyboard.press('Escape');
     await addBox(page, at.greek, `Ελληνικά ${index + 1}`, info, index);

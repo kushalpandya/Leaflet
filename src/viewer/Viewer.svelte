@@ -411,6 +411,8 @@
   role="region"
   aria-label={copy.viewerLabel}
   data-doc-id={docId}
+  data-gesturing={gestureScale === 1 ? undefined : ''}
+  tabindex="-1"
   bind:this={scroller}
   bind:clientWidth={containerWidth}
   bind:clientHeight={viewportHeight}
@@ -429,6 +431,8 @@
       </PageCanvas>
     {/each}
   </div>
+  <!-- Scroll room only, on phones (the docked format bar's room): nothing on screen moves, and the page layout never sees it. -->
+  <div class="dock-room" aria-hidden="true"></div>
 </div>
 
 <style>
@@ -444,5 +448,21 @@
 
   .content {
     position: relative;
+  }
+
+  /* Where focus lands when something focused goes away (the format bar, with its box). */
+  .viewer:focus {
+    outline: none;
+  }
+
+  /* Below 768px the format bar docks over the pages' end: 4rem is more than its height (55 px) plus 8 px, always there so nothing moves as it comes and goes. */
+  .dock-room {
+    height: 0;
+  }
+
+  @media (max-width: 767px) {
+    .dock-room {
+      height: 4rem;
+    }
   }
 </style>

@@ -17,9 +17,11 @@
     /** The page's shown size in points: boxes stay on it, and nothing is drawn outside it. */
     pageWidth: number;
     pageHeight: number;
+    /** The box's element, for the format bar that floats beside it. */
+    box?: HTMLDivElement | null;
   };
 
-  let { obj, scale, pageWidth, pageHeight }: Props = $props();
+  let { obj, scale, pageWidth, pageHeight, box = $bindable() }: Props = $props();
 
 
   const layout = $derived(layoutFor(obj));
@@ -61,7 +63,6 @@
 
   // Typing. The editable holds exactly the model's text, invisible, over the laid out lines: the
   // browser gives the caret, selection and input methods; the lines show what will be saved.
-  let box = $state<HTMLDivElement | null>(null);
   let editable = $state<HTMLDivElement | null>(null);
   /** An input method is composing: the browser owns the editable's text until it ends. */
   let composing = $state(false);
@@ -353,6 +354,7 @@
     const dyPx = e.clientY - d.startY;
     if (!d.moved && Math.hypot(dxPx, dyPx) < DRAG_SLOP) return;
     d.moved = true;
+    editor.dragging = true;
     const dx = dxPx / scale;
     const dy = dyPx / scale;
     const min = Math.min(obj.style.size, pageWidth);
@@ -368,10 +370,16 @@
     }
   }
 
+  // A box that goes away mid-drag (undo) must not leave the format bar hidden.
+  $effect(() => () => {
+    if (drag) editor.dragging = false;
+  });
+
   function onpointerup(e: PointerEvent) {
     const d = drag;
     if (!d || e.pointerId !== d.pointer) return;
     drag = null;
+    editor.dragging = false;
     dragged = d.moved;
   }
 
