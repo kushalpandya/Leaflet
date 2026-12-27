@@ -6,7 +6,7 @@ import { MAX_PIXELS, type PageSize, type RenderedPage } from './types';
 export { MAX_PIXELS };
 
 /** Page box in points. `x` and `y` are the top-left of the page bounds, 0 when omitted. */
-export type PageBox = PageSize & { x?: number; y?: number };
+export type PageBox = Pick<PageSize, 'width' | 'height'> & { x?: number; y?: number };
 
 /** Pixels MuPDF allocates at `scale`: it rounds the scaled bounds outward to whole pixels. */
 function pixelCount(page: PageBox, scale: number): number {

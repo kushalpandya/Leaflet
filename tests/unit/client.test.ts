@@ -2,7 +2,8 @@
 import { expect, test } from 'vitest';
 import { EngineClient, EngineError, type WorkerLike } from '../../src/engine/client';
 import type { Request, Response } from '../../src/engine/protocol';
-import type { RenderedPage } from '../../src/engine/types';
+import type { RenderedPage, TextObject } from '../../src/engine/types';
+import { FONT_MENU, fontFileUrl, fontKey } from '../../src/text/fonts';
 
 /** Records posted messages and lets the test reply as the worker would. */
 class FakeWorker implements WorkerLike {
@@ -143,4 +144,70 @@ test('render sends an optional pixel limit', () => {
   void client.render(1, 2);
   expect(worker.posted[0].message).toEqual({ id: 1, op: 'render', index: 0, scale: 2, maxPixels: 6_000_000 });
   expect(worker.posted[1].message).toEqual({ id: 2, op: 'render', index: 1, scale: 2 });
+});
+
+const textBox: TextObject = {
+  id: 'b1', type: 'text', page: 0, x: 72, y: 72, width: null, text: 'Hi',
+  style: { font: FONT_MENU[0].id, bold: false, italic: false, size: 12, align: 'left', underline: false }, color: '#000000',
+};
+
+test('save sends the font files its objects need once, before the save', async () => {
+  const worker = new FakeWorker();
+  const fetched: string[] = [];
+  const client = new EngineClient(worker, async (url) => {
+    fetched.push(url);
+    return new Uint8Array([7]);
+  });
+  const first = client.save([textBox]);
+  await new Promise((r) => setTimeout(r, 0));
+  const key = fontKey(FONT_MENU[0].id, { bold: false, italic: false });
+  expect(fetched).toEqual([fontFileUrl(FONT_MENU[0].id, { bold: false, italic: false })]);
+  const fonts = worker.posted[0];
+  expect(fonts.message).toMatchObject({ op: 'fonts', files: { [key]: new Uint8Array([7]) } });
+  expect(fonts.transfer).toHaveLength(1);
+  worker.reply({ id: fonts.message.id, ok: true, value: undefined });
+  await new Promise((r) => setTimeout(r, 0));
+  expect(worker.posted[1].message).toMatchObject({ op: 'save', objects: [textBox] });
+  worker.reply({ id: worker.posted[1].message.id, ok: true, value: new Uint8Array([1]) });
+  await first;
+
+  void client.save([textBox]);
+  await new Promise((r) => setTimeout(r, 0));
+  expect(worker.posted[2].message).toMatchObject({ op: 'save' });
+  expect(fetched).toHaveLength(1);
+});
+
+test('a save waits for fonts another save is still loading', async () => {
+  const worker = new FakeWorker();
+  let release!: (bytes: Uint8Array) => void;
+  let fetches = 0;
+  const client = new EngineClient(worker, () => {
+    fetches++;
+    return new Promise((resolve) => (release = resolve));
+  });
+  void client.save([textBox]);
+  void client.save([textBox]);
+  await new Promise((r) => setTimeout(r, 0));
+  // Neither save goes out before the font has reached the worker.
+  expect(worker.posted).toHaveLength(0);
+  release(new Uint8Array([7]));
+  await new Promise((r) => setTimeout(r, 0));
+  expect(worker.posted.map((p) => p.message.op)).toEqual(['fonts']);
+  worker.reply({ id: worker.posted[0].message.id, ok: true, value: undefined });
+  await new Promise((r) => setTimeout(r, 0));
+  expect(worker.posted.map((p) => p.message.op)).toEqual(['fonts', 'save', 'save']);
+  expect(fetches).toBe(1);
+});
+
+test('a font that fails to load is fetched again on the next save', async () => {
+  const worker = new FakeWorker();
+  let calls = 0;
+  const client = new EngineClient(worker, async () => {
+    calls++;
+    throw new Error('offline');
+  });
+  await expect(client.save([textBox])).rejects.toBeInstanceOf(EngineError);
+  await expect(client.save([textBox])).rejects.toThrow('offline');
+  expect(calls).toBe(2);
+  expect(worker.posted).toHaveLength(0);
 });

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Promise-based RPC from the UI thread to the engine worker.
+import { fontsFor } from './objects';
 import type { Request, Response } from './protocol';
-import type { DocInfo, OpenOutcome, RenderedPage } from './types';
+import type { DocInfo, OpenOutcome, PageObject, RenderedPage } from './types';
 
 export type WorkerLike = Pick<Worker, 'postMessage' | 'addEventListener' | 'terminate'>;
 
@@ -15,13 +16,28 @@ type Pending = { resolve: (value: unknown) => void; reject: (err: EngineError) =
 type WithoutId<R> = R extends unknown ? Omit<R, 'id'> : never;
 type Call = WithoutId<Request>;
 
+/** Fetches a font file. `url` is relative to the page (fontFileUrl). */
+export type FontFetcher = (url: string) => Promise<Uint8Array>;
+
+/** Resolves against the page, not the worker script, and fetches same-origin. */
+async function fetchFontFile(url: string): Promise<Uint8Array> {
+  const response = await fetch(new URL(url, document.baseURI));
+  if (!response.ok) throw new EngineError(`Couldn't load the font ${url}`);
+  return new Uint8Array(await response.arrayBuffer());
+}
+
 export class EngineClient {
   private nextId = 1;
   private pending = new Map<number, Pending>();
   private crashed: string | null = null;
   private crashListeners: ((message: string) => void)[] = [];
+  /** Font loads by key: settled once the worker has the font, or being fetched and sent. */
+  private fontLoads = new Map<string, Promise<void>>();
 
-  constructor(private readonly worker: WorkerLike) {
+  constructor(
+    private readonly worker: WorkerLike,
+    private readonly fetchFont: FontFetcher = fetchFontFile,
+  ) {
     worker.addEventListener('message', (event: MessageEvent<Response>) => this.receive(event.data));
     worker.addEventListener('error', (event: ErrorEvent | Event) => {
       const detail = 'message' in event && event.message ? `: ${event.message}` : '';
@@ -60,8 +76,35 @@ export class EngineClient {
     return this.call<RenderedPage>(call);
   }
 
-  save(): Promise<Uint8Array> {
-    return this.call<Uint8Array>({ op: 'save' });
+  /**
+   * Saves the document with `objects` drawn in, always starting from the original document. Font
+   * files the objects need are fetched and handed to the worker first, once each per worker.
+   */
+  save(objects: PageObject[] = []): Promise<Uint8Array> {
+    const needed = fontsFor(objects);
+    const missing = needed.filter((f) => !this.fontLoads.has(f.key));
+    if (missing.length > 0) {
+      const load = Promise.all(missing.map(async (f) => [f.key, await this.fetchFont(f.url)] as const)).then((files) =>
+        this.loadFonts(Object.fromEntries(files)),
+      );
+      for (const f of missing) this.fontLoads.set(f.key, load);
+      // A failed load is tried again by the next save that needs it.
+      load.catch(() => {
+        for (const f of missing) if (this.fontLoads.get(f.key) === load) this.fontLoads.delete(f.key);
+      });
+    }
+    const save = () => this.call<Uint8Array>({ op: 'save', objects });
+    if (needed.length === 0) return save();
+    // Every save waits for each font it needs, including loads another save started.
+    return Promise.all(needed.map((f) => this.fontLoads.get(f.key))).then(save, (err: unknown) => {
+      throw err instanceof EngineError ? err : new EngineError(err instanceof Error ? err.message : String(err));
+    });
+  }
+
+  /** Hands the worker font files by fontKey. The bytes are transferred. Keys it already has are ignored. */
+  loadFonts(files: Record<string, Uint8Array>): Promise<void> {
+    const transfer = Object.values(files).map((b) => b.buffer as ArrayBuffer);
+    return this.call<void>({ op: 'fonts', files }, transfer);
   }
 
   close(): Promise<void> {

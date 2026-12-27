@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Message shapes between the UI thread and the engine worker.
+import type { PageObject } from './types';
 
 export type Request =
   | { id: number; op: 'open'; bytes: Uint8Array }
   | { id: number; op: 'unlock'; password: string }
   | { id: number; op: 'render'; index: number; scale: number; maxPixels?: number }
-  | { id: number; op: 'save' }
+  | { id: number; op: 'save'; objects: PageObject[] }
+  | { id: number; op: 'fonts'; files: Record<string, Uint8Array> }
   | { id: number; op: 'close' };
 /** `fatal` means the engine itself failed (it couldn't load), so every later request would fail too. */
 export type Response =

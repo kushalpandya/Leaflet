@@ -2,6 +2,9 @@
 // Page layout for the viewer: where each page sits, which pages are on screen, and zoom steps.
 import { MAX_PIXELS, type PageSize } from '../engine/types';
 
+/** What layout needs of a page: its size as shown. */
+type Size = Pick<PageSize, 'width' | 'height'>;
+
 /** A page's box in the scroll container, in CSS pixels. */
 export type PageBox = { index: number; top: number; left: number; width: number; height: number };
 
@@ -14,7 +17,7 @@ export function clampZoom(zoom: number): number {
 }
 
 /** Stacks pages top to bottom with `gap` around them, centred in the container (or `gap` from the left when wider). */
-export function layoutPages(pages: PageSize[], zoom: number, containerWidth: number, gap = 16): PageBox[] {
+export function layoutPages(pages: Size[], zoom: number, containerWidth: number, gap = 16): PageBox[] {
   const boxes: PageBox[] = [];
   let top = gap;
   pages.forEach((page, index) => {
@@ -70,7 +73,7 @@ export function pageScrollTop(boxes: PageBox[], index: number, gap: number): num
 }
 
 /** The zoom at which `page` fills the container width, leaving `margin` on each side. */
-export function fitWidthZoom(page: PageSize, containerWidth: number, margin = 16): number {
+export function fitWidthZoom(page: Size, containerWidth: number, margin = 16): number {
   if (page.width <= 0) return 1;
   return clampZoom((containerWidth - 2 * margin) / page.width);
 }
@@ -166,7 +169,7 @@ export function renderLimits(touchApple: boolean, devicePixelRatio: number): { p
  * An upper bound on the RGBA bytes of `page` rendered at `scale`: the engine rounds the page out
  * to whole pixels (at most one extra row and column) and never exceeds `maxPixels`.
  */
-export function estimateBytes(page: PageSize, scale: number, maxPixels: number): number {
+export function estimateBytes(page: Size, scale: number, maxPixels: number): number {
   const pixels = (Math.ceil(page.width * scale) + 1) * (Math.ceil(page.height * scale) + 1);
   return Math.min(pixels, maxPixels) * 4;
 }

@@ -3,14 +3,16 @@ import { expect, test } from 'vitest';
 import { openPdf, savePdf, unlock } from '../../src/engine/document';
 import { decompressed, fixture, ok, pageText } from './helpers';
 
+const A4 = { width: 595, height: 842, rotate: 0, box: [0, 0, 595, 842] };
+
 test('openPdf opens a plain PDF', () => {
   const { outcome } = openPdf(fixture('plain.pdf'));
   expect(outcome).toEqual({ status: 'ok', info: {
-    pageCount: 2, pages: [{ width: 595, height: 842 }, { width: 595, height: 842 }],
+    pageCount: 2, pages: [A4, A4],
     wasEncrypted: false, restricted: false, signed: false, xfa: 'none', repaired: false } });
 });
 test('openPdf reports rotated page size swapped', () => {
-  expect(ok(openPdf(fixture('rotated.pdf'))).pages[0]).toEqual({ width: 842, height: 595 });
+  expect(ok(openPdf(fixture('rotated.pdf'))).pages[0]).toEqual({ width: 842, height: 595, rotate: 90, box: [0, 0, 595, 842] });
 });
 test('openPdf asks for a password', () => {
   expect(openPdf(fixture('user-password.pdf')).outcome).toEqual({ status: 'needs-password' });

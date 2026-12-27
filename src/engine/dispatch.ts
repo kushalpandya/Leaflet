@@ -1,16 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Turns protocol requests into calls on document.ts and render.ts. Runs inside the worker, tested in Node.
-import type { PDFDocument } from 'mupdf';
-import { openPdf, savePdf, unlock } from './document';
+import { Font, type PDFDocument } from 'mupdf';
+import { openPdf, savePdf, saveWithObjects, unlock } from './document';
+import { postScriptName } from './draw';
 import { renderPage } from './render';
 import { errorMessage, type Request, type Response } from './protocol';
 
 export type Handled = { response: Response; transfer: Transferable[] };
 export type Dispatcher = (request: Request) => Handled;
 
-/** A handler holding the one open document. It never throws: failures become `{ ok: false }` responses. */
-export function createDispatcher(): Dispatcher {
+/**
+ * A handler holding the one open document. It never throws: failures become `{ ok: false }` responses.
+ * It also keeps the document's original bytes (decrypted once it is unlocked, in memory only), which
+ * every save starts from, and the fonts the client has sent, by `fontKey`, for as long as it lives.
+ */
+export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDocument) => Uint8Array } = {}): Dispatcher {
   let doc: PDFDocument | null = null;
+  let original: Uint8Array | null = null;
+  /** Why there are no original bytes to save from, when unlocking couldn't write them. */
+  let notSavable: string | null = null;
+  const fonts = new Map<string, Font>();
 
   function current(): PDFDocument {
     if (!doc) throw new Error('No document is open');
@@ -20,6 +29,8 @@ export function createDispatcher(): Dispatcher {
   function closeDoc(): void {
     const old = doc;
     doc = null;
+    original = null;
+    notSavable = null;
     old?.destroy();
   }
 
@@ -29,18 +40,40 @@ export function createDispatcher(): Dispatcher {
         closeDoc();
         const result = openPdf(request.bytes);
         doc = result.doc;
+        if (doc) original = request.bytes;
         return { value: result.outcome, transfer: [] };
       }
-      case 'unlock':
-        return { value: unlock(current(), request.password), transfer: [] };
+      case 'unlock': {
+        const info = unlock(current(), request.password);
+        // Saves can't ask for the password again, so they start from a decrypted copy, held in memory.
+        // If that copy can't be written the document still opens; only saving fails.
+        if (info) {
+          try {
+            original = decrypt(current());
+          } catch (err) {
+            original = null;
+            notSavable = errorMessage(err);
+          }
+        }
+        return { value: info, transfer: [] };
+      }
       case 'render': {
         const page = renderPage(current(), request.index, request.scale, request.maxPixels);
         return { value: page, transfer: [page.data.buffer] };
       }
       case 'save': {
-        const bytes = savePdf(current());
+        current();
+        if (notSavable !== null) throw new Error(`This document can't be saved: ${notSavable}`);
+        if (!original) throw new Error('No document is open');
+        const bytes = saveWithObjects(original, request.objects, fonts);
         return { value: bytes, transfer: [bytes.buffer] };
       }
+      case 'fonts':
+        for (const [key, bytes] of Object.entries(request.files)) {
+          // Named by its PostScript name, which becomes its BaseFont in saved PDFs.
+          if (!fonts.has(key)) fonts.set(key, new Font(postScriptName(bytes) ?? key, bytes));
+        }
+        return { value: undefined, transfer: [] };
       case 'close':
         closeDoc();
         return { value: undefined, transfer: [] };

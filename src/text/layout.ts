@@ -3,7 +3,7 @@
 // screen and the engine writes the same lines into the PDF, so line breaks and positions match.
 // Kerning and ligatures are off in both places, so a line's width is the sum of its advances.
 import { FONT_MENU, fontInfo, fontKey, type FontFamilyId, type FontStyle } from './fonts';
-import metricsJson from './metrics.json';
+import metricsJson from './metrics.json' with { type: 'json' };
 
 export type TextStyle = {
   font: FontFamilyId;

@@ -21,7 +21,7 @@ test('opens, renders and saves, transferring result buffers', () => {
   expect(page.index).toBe(0);
   expect(rendered.transfer).toEqual([page.data.buffer]);
 
-  const saved = handle({ id: 3, op: 'save' });
+  const saved = handle({ id: 3, op: 'save', objects: [] });
   const bytes = value<Uint8Array>(saved);
   expect(new TextDecoder().decode(bytes.subarray(0, 5))).toBe('%PDF-');
   expect(saved.transfer).toEqual([bytes.buffer]);
@@ -52,7 +52,7 @@ test('close and unsupported open leave no document', () => {
   const handle = createDispatcher();
   handle({ id: 1, op: 'open', bytes: fixture('plain.pdf') });
   expect(handle({ id: 2, op: 'close' }).response).toEqual({ id: 2, ok: true, value: undefined });
-  expect(handle({ id: 3, op: 'save' }).response.ok).toBe(false);
+  expect(handle({ id: 3, op: 'save', objects: [] }).response.ok).toBe(false);
 
   handle({ id: 4, op: 'open', bytes: fixture('plain.pdf') });
   const bad = handle({ id: 5, op: 'open', bytes: fixture('not-a-pdf.pdf') });
