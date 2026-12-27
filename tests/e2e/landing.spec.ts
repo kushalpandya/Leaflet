@@ -18,6 +18,11 @@ test('landing shows the hero, drop zone, chips and footer', async ({ page }) => 
   await expect(page.getByRole('button', { name: 'Open PDF' })).toBeVisible();
   for (const t of ['Private', 'No limits', 'Offline']) await expect(page.getByText(t, { exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Coming soon' })).toBeAttached();
+  // Adding text is here now: the steps say so, and it isn't listed as coming.
+  await expect(page.getByText('Add text right in your browser')).toBeAttached();
+  const soon = page.locator('.soon');
+  await expect(soon.getByRole('listitem')).not.toHaveText([/Add text/]);
+  await expect(soon.getByText('Add text')).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Host your own copy' })).toHaveAttribute(
     'href',
     'https://github.com/kushalpandya/Leaflet#hosting-your-own-copy',

@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script lang="ts">
   import copy from '../app/copy';
+  import type { Tool } from '../edit/editor.svelte';
   import { ZOOM_MAX, ZOOM_MIN, zoomInStep, zoomOutStep } from '../viewer/layout';
 
   type Props = {
@@ -13,9 +14,35 @@
     onfit: () => void;
     /** Returns to the landing page; the document stays in recent documents. */
     onclose: () => void;
+    tool: Tool;
+    /** Picks a tool; `keep` when the Text tool was double-clicked, so it stays on after placing. */
+    ontool: (tool: Tool, keep?: boolean) => void;
+    canUndo: boolean;
+    canRedo: boolean;
+    onundo: () => void;
+    onredo: () => void;
+    /** Another tab edits the document: Text, Undo and Redo are disabled. */
+    readOnly?: boolean;
   };
 
-  let { name, saving, zoom = $bindable(1), onsave, onfit, onclose }: Props = $props();
+  let {
+    name,
+    saving,
+    zoom = $bindable(1),
+    onsave,
+    onfit,
+    onclose,
+    tool,
+    ontool,
+    canUndo: undoable,
+    canRedo: redoable,
+    onundo,
+    onredo,
+    readOnly = false,
+  }: Props = $props();
+
+  const canUndo = $derived(undoable && !readOnly);
+  const canRedo = $derived(redoable && !readOnly);
 
   // Gestures can leave the zoom between steps, so round for display.
   const percent = $derived(`${Math.round(zoom * 100)}%`);
@@ -55,9 +82,55 @@
   <div class="tools">
     <span class="sep" aria-hidden="true"></span>
     <div class="group" role="group" aria-label={copy.toolsGroup}>
-      <button type="button" class="icon tool" aria-pressed="true" aria-label={copy.toolSelect} title={copy.toolSelect}>
+      <button
+        type="button"
+        class="icon tool"
+        aria-pressed={tool === 'select'}
+        aria-label={copy.toolSelect}
+        title={copy.toolSelect}
+        onclick={() => ontool('select')}
+      >
         <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
           <path d="M6 4.5 18 11l-5.4 1.6L10 18Z" />
+        </svg>
+      </button>
+      <!-- A click toggles the tool for one box; a double-click keeps it on. -->
+      <button
+        type="button"
+        class="icon tool text"
+        aria-pressed={tool === 'text'}
+        aria-disabled={readOnly}
+        aria-label={copy.toolText}
+        title={copy.toolText}
+        onclick={() => !readOnly && ontool(tool === 'text' ? 'select' : 'text')}
+        ondblclick={() => !readOnly && ontool('text', true)}
+      >
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+          <path d="M5.5 7V5h13v2M12 5v14M9 19h6" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        class="icon"
+        aria-label={copy.undo}
+        title={copy.undo}
+        aria-disabled={!canUndo}
+        onclick={() => canUndo && onundo()}
+      >
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+          <path d="M9 14 4.5 9.5 9 5M5 9.5h9a5 5 0 0 1 0 10h-3" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        class="icon"
+        aria-label={copy.redo}
+        title={copy.redo}
+        aria-disabled={!canRedo}
+        onclick={() => canRedo && onredo()}
+      >
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+          <path d="M15 14l4.5-4.5L15 5M19 9.5h-9a5 5 0 0 0 0 10h3" />
         </svg>
       </button>
     </div>
@@ -256,13 +329,18 @@
     stroke-width: 1.5;
   }
 
+  .tool.text path {
+    fill: none;
+    stroke-width: 2;
+  }
+
   .zoom {
     border-radius: 12px;
     background: var(--bg);
   }
 
   .percent {
-    min-width: 3.25rem;
+    min-width: 2.75rem;
     text-align: center;
     font-size: 0.875rem;
     font-weight: 500;
@@ -292,6 +370,23 @@
 
   .save[aria-disabled='true'] {
     opacity: 0.6;
+  }
+
+  /* The narrowest phones: the zoom level is still announced, but its room goes to the buttons. */
+  @media (max-width: 419px) {
+    .percent {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      min-width: 0;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
+    .tools {
+      overflow-x: auto;
+      gap: 0.25rem;
+    }
   }
 
   /* Wide screens: everything in one row across the top. */

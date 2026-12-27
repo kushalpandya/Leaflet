@@ -14,13 +14,17 @@ Leaflet never uploads your files. Everything happens on your own computer, phone
 
 You can also drag a PDF onto the page, or press Cmd+O (Ctrl+O on Windows and Linux) to choose one.
 
+To add text, select **Text**, then click or tap where it should go and start typing. Use the row of controls under the toolbar (above the bottom toolbar on a phone) to change the font, size, style, alignment and colour. Drag a box to move it, double-click it to change its text, and use **Undo** and **Redo** (Cmd+Z and Shift+Cmd+Z, or Ctrl+Z and Ctrl+Y) to step back and forward. Your text is added to the pages when you save, and stays editable in Leaflet afterwards.
+
+Changes you haven't saved yet are kept in this browser, so they're still there after a reload or when you come back later. PDFs with a password are the exception: their changes are kept only until you close the tab, and Leaflet warns you before you leave. Once you save an unlocked copy, changes to it are kept like any other. If you open the same document in a second tab, it opens read-only there; select **Edit here instead** to move editing to that tab.
+
 What happens when you save depends on your device:
 
 - In Chrome or Edge on a computer, Leaflet saves back to the file you opened. The first time, your browser asks whether Leaflet may change the file.
 - On iPhone and iPad, the share sheet opens, so you can choose Save to Files or send the PDF somewhere else.
 - Everywhere else, your browser downloads the PDF.
 
-Leaflet remembers the last five PDFs you opened, in this browser on this device only. If you reload the page or come back to a tab, your document is still there at the page you were reading, and the start page lists your recent documents under **Continue where you left off**. When you save, the remembered copy is updated to what you saved. A very large PDF may be too big to remember; it still opens, and Leaflet tells you. A PDF with a password asks for it again after you reload or open a new tab, and the password itself is never kept.
+Leaflet remembers the last five PDFs you opened, in this browser on this device only. If you reload the page or come back to a tab, your document is still there at the page you were reading, and the start page lists your recent documents under **Continue where you left off**. When you save, the remembered copy is updated to what you saved, and opening the saved file again picks up where you left off. A very large PDF may be too big to remember; it still opens, and Leaflet tells you. A PDF with a password asks for it again after you reload or open a new tab, and the password itself is never kept.
 
 Select the cross on a document to remove it, or **Clear all** to remove them all. On a shared computer, anyone using the same browser sees the names and first pages of your recent documents on the start page, so select **Clear all** when you're finished.
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { expect, test } from 'vitest';
-import { MAX_RECENTS, fitsAfter, pickEvictions, writeThenEvict } from '../../src/recents/policy';
+import { MAX_RECENTS, SWEEP_GRACE_MS, fitsAfter, oldEnoughToSweep, pickEvictions, writeThenEvict } from '../../src/recents/policy';
 
 const e = (id: string, openedAt: number, size = 1) => ({ id, openedAt, size });
 
@@ -24,6 +24,35 @@ test('never evicts more than every entry, and says when even that is not enough'
   expect(fitsAfter(two, ['b', 'a'], 500, estimate)).toBe(false);
   expect(fitsAfter(two, [], 10, estimate)).toBe(true);
   expect(fitsAfter(two, [], 10, null)).toBe(true);
+});
+
+test('entries with unsaved edits are never evicted, even past the cap', () => {
+  const u = (id: string, openedAt: number, size = 1) => ({ id, openedAt, size, unsaved: true });
+  // The oldest is unsaved, so the next oldest clean one goes instead.
+  const five = [e('a', 5), u('b', 1), e('c', 4), e('d', 2), e('e', 3)];
+  expect(pickEvictions(five, 1, null)).toEqual(['d']);
+  // Only unsaved ones left to evict: the cap is exceeded instead.
+  const dirty = [u('a', 1), u('b', 2), u('c', 3), u('d', 4), u('e', 5)];
+  expect(pickEvictions(dirty, 1, null)).toEqual([]);
+});
+
+test('space that only evicting unsaved entries would free means the new document does not fit', () => {
+  const two = [{ id: 'a', openedAt: 2, size: 40 }, { id: 'b', openedAt: 1, size: 40, unsaved: true }];
+  const estimate = { usage: 80, quota: 100 };
+  // Evicting the clean one is not enough; the unsaved one stays.
+  expect(pickEvictions(two, 30, estimate)).toEqual(['a']);
+  expect(fitsAfter(two, ['a'], 30, estimate)).toBe(false);
+  expect(pickEvictions(two, 1, estimate)).toEqual(['a']);
+  expect(fitsAfter(two, ['a'], 1, estimate)).toBe(true);
+});
+
+test('the sweep leaves anything written within the grace period', () => {
+  const now = 1_000_000;
+  expect(SWEEP_GRACE_MS).toBeGreaterThanOrEqual(60_000);
+  expect(oldEnoughToSweep(now - SWEEP_GRACE_MS - 1, now)).toBe(true);
+  expect(oldEnoughToSweep(now - 1000, now)).toBe(false);
+  // No time known (stored before times were recorded): old.
+  expect(oldEnoughToSweep(null, now)).toBe(true);
 });
 
 /** Fake storage steps: `writes` lists what each write attempt does, in order. */

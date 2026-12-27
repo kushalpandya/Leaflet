@@ -101,6 +101,14 @@ export class EngineClient {
     });
   }
 
+  /**
+   * The document as it was opened, without any objects: for a document that needed a password, the
+   * decrypted copy made when it was unlocked.
+   */
+  original(): Promise<Uint8Array> {
+    return this.call<Uint8Array>({ op: 'original' });
+  }
+
   /** Hands the worker font files by fontKey. The bytes are transferred. Keys it already has are ignored. */
   loadFonts(files: Record<string, Uint8Array>): Promise<void> {
     const transfer = Object.values(files).map((b) => b.buffer as ArrayBuffer);

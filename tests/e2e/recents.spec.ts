@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { test, expect } from '@playwright/test';
 import { currentAddress, openFixture, scrollToPage } from './helpers';
 
 type Page = import('@playwright/test').Page;
+type BrowserContext = import('@playwright/test').BrowserContext;
 
 const landingHeading = (page: Page) => page.getByRole('heading', { level: 1 });
 const toolbarName = (page: Page, name: string) => page.getByRole('toolbar', { name: 'Document toolbar' }).getByText(name);
@@ -537,21 +539,34 @@ test('stored bytes without an entry are cleared away', async ({ page }) => {
     }
   });
   test.skip(!ok, 'this browser has no writable private file system here');
+  const orphanThere = () =>
+    page.evaluate(async () => {
+      const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('recents', { create: true });
+      try {
+        await dir.getFileHandle('orphan');
+        return true;
+      } catch {
+        return false;
+      }
+    });
+  // Just written: another tab may be storing it, so the sweep leaves it for now.
   await page.reload();
-  await expect
-    .poll(() =>
-      page.evaluate(async () => {
-        const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('recents', { create: true });
-        try {
-          await dir.getFileHandle('orphan');
-          return true;
-        } catch {
-          return false;
-        }
-      }),
-    )
-    .toBe(false);
+  await expect(landingHeading(page)).toBeVisible();
+  await page.waitForTimeout(1000);
+  expect(await orphanThere()).toBe(true);
+  // Two minutes later it is fair game.
+  await laterClock(page);
+  await page.reload();
+  await expect.poll(orphanThere).toBe(false);
 });
+
+/** From the next load on, the page's clock runs two minutes ahead, past the sweep's grace period. */
+async function laterClock(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const now = Date.now;
+    Date.now = () => now() + 120_000;
+  });
+}
 
 test('thumbnails without an entry are cleared away', async ({ page }) => {
   await page.goto('/');
@@ -739,7 +754,8 @@ test.describe('recent documents on the landing page', () => {
     expect((await storedRecents(page)).map((r) => r.name)).toEqual(['rotated.pdf']);
     await list.getByRole('button', { name: 'Clear all' }).click();
     await expect(recentList(page)).toHaveCount(0);
-    expect(await storedRecents(page)).toEqual([]);
+    // The list empties at once; storage follows once the cross-tab lock is free.
+    await expect.poll(() => storedRecents(page)).toEqual([]);
     // Focus doesn't fall off the page when the section goes.
     await expect(page.getByRole('button', { name: /Open PDF/ })).toBeFocused();
   });
@@ -779,5 +795,811 @@ test.describe('recent documents on the landing page', () => {
     const { opfs, idb } = await storedByteIds(page);
     if (browserName === 'chromium') expect(opfs).toEqual(ids);
     expect(idb.length).toBeLessThanOrEqual(5);
+  });
+});
+
+test.describe('edits', () => {
+  // Boxes are added with the Text tool; the test-only hook reads the model and the session's flags.
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => {
+      (window as unknown as { __leafletTestHooks: boolean }).__leafletTestHooks = true;
+    });
+  });
+
+  type Box = { id: string; text: string; page: number; x: number; y: number };
+  const placed = new WeakMap<Page, number>();
+  /** Places a box with the Text tool on page 1 (each lower than the last), types `text` and leaves it. */
+  async function addText(page: Page, { text }: { text: string }): Promise<void> {
+    const n = placed.get(page) ?? 0;
+    placed.set(page, n + 1);
+    await page.getByRole('toolbar', { name: 'Document toolbar' }).getByRole('button', { name: 'Text', exact: true }).click();
+    const scale = Number(await page.locator('[data-page="0"] [data-scale]').getAttribute('data-scale'));
+    const rect = (await page.locator('[data-page="0"]').boundingBox())!;
+    await page.mouse.click(rect.x + 72 * scale, rect.y + (72 + n * 30) * scale);
+    const box = page.getByRole('textbox', { name: 'Text box' });
+    await expect(box).toBeFocused();
+    await page.keyboard.type(text);
+    await page.keyboard.press('Escape');
+    await expect(box).toHaveCount(0);
+  }
+  const objects = (page: Page) =>
+    page.evaluate(() => (window as unknown as { __leafletTest: { objects(): Box[] } }).__leafletTest.objects());
+  const dirty = (page: Page) => page.evaluate(() => (window as unknown as { __leafletTest: { dirty(): boolean } }).__leafletTest.dirty());
+
+  /** Opens a fixture and waits until its entry is stored, so a reload finds it. */
+  async function openStored(page: Page, name: string): Promise<void> {
+    await openFixture(page, name);
+    await expect(toolbarName(page, name)).toBeVisible();
+    await expect.poll(async () => (await storedRecents(page)).length).toBe(1);
+  }
+
+  /** The raw `recents` row for the only stored document. */
+  const storedRow = (page: Page) =>
+    page.evaluate(
+      () =>
+        new Promise<Record<string, unknown>>((resolve, reject) => {
+          const request = indexedDB.open('leaflet');
+          request.onerror = () => reject(request.error);
+          request.onsuccess = () => {
+            const db = request.result;
+            const all = db.transaction('recents').objectStore('recents').getAll();
+            all.onsuccess = () => {
+              db.close();
+              const { handle: _, ...row } = all.result[0];
+              resolve(row);
+            };
+            all.onerror = () => reject(all.error);
+          };
+        }),
+    );
+
+  test('edits survive reload', async ({ page }) => {
+    await openStored(page, 'plain.pdf');
+    expect(await dirty(page)).toBe(false);
+    await addText(page, { text: 'Hello box' });
+    expect(await dirty(page)).toBe(true);
+    await page.waitForTimeout(700);
+    await page.reload();
+    await expect(toolbarName(page, 'plain.pdf')).toBeVisible();
+    await expect.poll(() => objects(page)).toEqual([expect.objectContaining({ text: 'Hello box', page: 0 })]);
+    // Still unsaved after the reload.
+    expect(await dirty(page)).toBe(true);
+  });
+
+  test('edits survive reload while typing', async ({ page }) => {
+    await openStored(page, 'plain.pdf');
+    await addText(page, { text: 'first' });
+    await page.waitForTimeout(100);
+    // Within the throttle window, so only the flush as the page goes away can write it.
+    await addText(page, { text: 'second' });
+    await page.reload();
+    await expect(toolbarName(page, 'plain.pdf')).toBeVisible();
+    await expect.poll(async () => (await objects(page)).map((o) => o.text)).toEqual(['first', 'second']);
+  });
+
+  test('edits survive Back to start and Forward', async ({ page }) => {
+    await openStored(page, 'plain.pdf');
+    await addText(page, { text: 'kept' });
+    await addText(page, { text: 'also kept' });
+    await page.getByRole('button', { name: 'Back to start' }).click();
+    await expect(landingHeading(page)).toBeVisible();
+    await page.goForward();
+    await expect(toolbarName(page, 'plain.pdf')).toBeVisible();
+    await expect.poll(async () => (await objects(page)).map((o) => o.text)).toEqual(['kept', 'also kept']);
+  });
+
+  test('removing a document with unsaved edits asks first', async ({ page }) => {
+    await openStored(page, 'plain.pdf');
+    await addText(page, { text: 'unsaved' });
+    await page.getByRole('button', { name: 'Back to start' }).click();
+    const list = page.getByRole('region', { name: 'Continue where you left off' });
+    const entry = list.getByRole('listitem').filter({ hasText: 'plain.pdf' });
+    await expect(entry).toBeVisible();
+    const messages: string[] = [];
+    page.once('dialog', (dialog) => {
+      messages.push(dialog.message());
+      void dialog.dismiss();
+    });
+    await entry.hover();
+    await list.getByRole('button', { name: 'Remove plain.pdf' }).click();
+    await expect.poll(() => messages).toEqual(['This document has unsaved changes. Remove it anyway?']);
+    await expect(entry).toBeVisible();
+    expect(await storedRecents(page)).toHaveLength(1);
+    page.once('dialog', (dialog) => void dialog.accept());
+    await entry.hover();
+    await list.getByRole('button', { name: 'Remove plain.pdf' }).click();
+    await expect(list).toHaveCount(0);
+    await expect.poll(() => storedRecents(page)).toEqual([]);
+  });
+
+  test('clearing documents with unsaved edits asks first', async ({ page }) => {
+    await openStored(page, 'plain.pdf');
+    await addText(page, { text: 'unsaved' });
+    await page.getByRole('button', { name: 'Back to start' }).click();
+    const list = page.getByRole('region', { name: 'Continue where you left off' });
+    await expect(list.getByRole('listitem')).toHaveCount(1);
+    let message = '';
+    page.once('dialog', (dialog) => {
+      message = dialog.message();
+      void dialog.dismiss();
+    });
+    await list.getByRole('button', { name: 'Clear all' }).click();
+    await expect.poll(() => message).toBe('Some documents have unsaved changes. Clear all anyway?');
+    await expect(list.getByRole('listitem')).toHaveCount(1);
+  });
+
+  test('edits to a password document are not stored', async ({ page }) => {
+    await openFixture(page, 'user-password.pdf');
+    await unlock(page);
+    await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
+    await addText(page, { text: 'secret-box-text' });
+    expect(await dirty(page)).toBe(true);
+    await page.waitForTimeout(700);
+    await page.getByRole('button', { name: 'Back to start' }).click();
+    await expect(landingHeading(page)).toBeVisible();
+    await page.waitForTimeout(300);
+    const stored = await rawStorage(page);
+    expect(stored).toContain('user-password.pdf');
+    expect(stored).not.toContain('secret-box-text');
+  });
+
+  test.describe('two tabs', () => {
+    const readOnlyNotice = (page: Page) => page.getByText('This document is open for editing in another tab.');
+    const textTool = (page: Page) => page.getByRole('toolbar', { name: 'Document toolbar' }).getByRole('button', { name: 'Text', exact: true });
+    const editHere = (page: Page) => page.getByRole('button', { name: 'Edit here instead' });
+
+    /** A second tab in the same browser, with the test hooks. */
+    async function secondTab(context: BrowserContext, url: string): Promise<Page> {
+      const other = await context.newPage();
+      await other.addInitScript(() => {
+        (window as unknown as { __leafletTestHooks: boolean }).__leafletTestHooks = true;
+      });
+      await other.goto(url);
+      await expect(other.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
+      return other;
+    }
+
+    test('a second tab opens read-only and can take over', async ({ page, context }) => {
+      await openStored(page, 'plain.pdf');
+      const b = await secondTab(context, page.url());
+      await expect(readOnlyNotice(b)).toBeVisible();
+      await expect(textTool(b)).toHaveAttribute('aria-disabled', 'true');
+      await expect(b.getByRole('button', { name: 'Undo' })).toHaveAttribute('aria-disabled', 'true');
+      await expect(b.getByRole('toolbar', { name: 'Text format' })).toHaveAttribute('inert');
+      await expect(readOnlyNotice(page)).toHaveCount(0);
+      await editHere(b).click();
+      await expect(readOnlyNotice(page)).toBeVisible();
+      await expect(textTool(page)).toHaveAttribute('aria-disabled', 'true');
+      await expect(readOnlyNotice(b)).toHaveCount(0);
+      await expect(textTool(b)).not.toHaveAttribute('aria-disabled', 'true');
+      // And back again.
+      await editHere(page).click();
+      await expect(readOnlyNotice(b)).toBeVisible();
+      await expect(textTool(page)).not.toHaveAttribute('aria-disabled', 'true');
+    });
+
+    test("taking over keeps the first tab's edits", async ({ page, context }) => {
+      await openStored(page, 'plain.pdf');
+      await addText(page, { text: 'first' });
+      const b = await secondTab(context, page.url());
+      await expect(readOnlyNotice(b)).toBeVisible();
+      // The edits are stored unsaved, but they are the other tab's: this one is never dirty.
+      expect(await dirty(b)).toBe(false);
+      // Added just before taking over, so it may still be waiting to be written.
+      await addText(page, { text: 'second' });
+      await editHere(b).click();
+      await expect(readOnlyNotice(page)).toBeVisible();
+      await expect.poll(async () => (await objects(b)).map((o) => o.text)).toEqual(['first', 'second']);
+      expect(await dirty(b)).toBe(true);
+      // The first tab no longer edits or stores: what the second adds is what is kept.
+      expect(await dirty(page)).toBe(false);
+      // Below the first tab's two boxes.
+      placed.set(b, 2);
+      await addText(b, { text: 'third' });
+      await page.waitForTimeout(700);
+      await b.close();
+      await editHere(page).click();
+      await expect.poll(async () => (await objects(page)).map((o) => o.text)).toEqual(['first', 'second', 'third']);
+    });
+
+    test('a tab that does not answer loses the document after a while', async ({ page, context }) => {
+      // As if frozen in the background: it never hears the other tab ask.
+      await page.addInitScript(() => {
+        const Channel = BroadcastChannel;
+        window.BroadcastChannel = class extends Channel {
+          constructor(name: string) {
+            super(`${name}-deaf`);
+          }
+        };
+      });
+      await page.goto('/');
+      await openStored(page, 'plain.pdf');
+      await addText(page, { text: 'kept' });
+      await page.waitForTimeout(700);
+      const b = await secondTab(context, page.url());
+      await expect(readOnlyNotice(b)).toBeVisible();
+      await editHere(b).click();
+      await expect(textTool(b)).not.toHaveAttribute('aria-disabled', 'true', { timeout: 10_000 });
+      await expect(readOnlyNotice(page)).toBeVisible();
+      await expect.poll(async () => (await objects(b)).map((o) => o.text)).toEqual(['kept']);
+    });
+  });
+
+  test('a late edits write never replaces newer stored edits', async ({ page }) => {
+    await openStored(page, 'plain.pdf');
+    const { id } = (await currentAddress(page))!;
+    // Edits stored by a newer write (another tab's), stamped later than anything this tab writes.
+    const newer = Date.now() + 1_000_000_000;
+    await page.evaluate(
+      ({ id, newer }) =>
+        new Promise<void>((resolve, reject) => {
+          const request = indexedDB.open('leaflet');
+          request.onerror = () => reject(request.error);
+          request.onsuccess = () => {
+            const tx = request.result.transaction('edits', 'readwrite');
+            tx.objectStore('edits').put({ v: 2, objects: [], dirty: false, at: newer }, id);
+            tx.oncomplete = () => {
+              request.result.close();
+              resolve();
+            };
+          };
+        }),
+      { id, newer },
+    );
+    await addText(page, { text: 'late' });
+    await page.waitForTimeout(700);
+    expect((await storedEdits(page))[id]).toMatchObject({ objects: [], at: newer });
+  });
+
+  test.describe('handing over while saving', () => {
+    test.skip(({ browserName }) => browserName === 'webkit', 'WebKit downloads are flaky in Playwright');
+
+    test('a save in progress finishes before the other tab takes over', async ({ page, context }) => {
+      await openStored(page, 'plain.pdf');
+      await addText(page, { text: 'saved' });
+      // Hold the save in the engine, so the other tab asks while it runs.
+      await page.evaluate(() => {
+        const post = Worker.prototype.postMessage;
+        Worker.prototype.postMessage = function (this: Worker, message: unknown, ...rest: unknown[]) {
+          const send = () => (post as (...args: unknown[]) => void).call(this, message, ...rest);
+          if ((message as { op?: string })?.op === 'save') setTimeout(send, 1000);
+          else send();
+        } as Worker['postMessage'];
+      });
+      const other = await context.newPage();
+      await other.addInitScript(() => {
+        (window as unknown as { __leafletTestHooks: boolean }).__leafletTestHooks = true;
+      });
+      await other.goto(page.url());
+      await expect(other.getByText('This document is open for editing in another tab.')).toBeVisible();
+      const downloading = page.waitForEvent('download');
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
+      await other.getByRole('button', { name: 'Edit here instead' }).click();
+      await downloading;
+      await expect(page.getByText('This document is open for editing in another tab.')).toBeVisible();
+      await expect.poll(async () => (await objects(other)).map((o) => o.text)).toEqual(['saved']);
+      // The edits arrived as saved, and the entry knows the saved file.
+      expect(await dirty(other)).toBe(false);
+      expect(await storedRow(page)).toMatchObject({ savedSha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
+    });
+  });
+
+  test.describe('unlocked copies', () => {
+    test.skip(({ browserName }) => browserName === 'webkit', 'WebKit downloads are flaky in Playwright');
+
+    test('saving an unlocked copy starts storing edits', async ({ page }) => {
+      await openFixture(page, 'user-password.pdf');
+      await unlock(page);
+      await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
+      await addText(page, { text: 'boxed' });
+      const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save' }).click()]);
+      const saved = createHash('sha256').update(readFileSync(await download.path())).digest('hex');
+      await expect
+        .poll(() => storedRow(page))
+        .toMatchObject({ name: 'user-password (unlocked).pdf', locked: false, savedSha256: saved });
+      await expect.poll(async () => Object.values(await storedEdits(page)).map((e) => e.objects.map((o) => o.text))).toEqual([['boxed']]);
+      // Edits from now on are stored too.
+      await addText(page, { text: 'after' });
+      await page.waitForTimeout(700);
+      await page.reload();
+      await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+      await expect.poll(async () => (await objects(page)).map((o) => o.text)).toEqual(['boxed', 'after']);
+      // The stored bytes are the unlocked original, without the boxes drawn in.
+      expect((await storedRow(page)).sha256).not.toBe(saved);
+      // Opening the saved file resumes the entry, its box still a box.
+      await page.getByRole('button', { name: 'Back to start' }).click();
+      await page.locator('input[type="file"]').setInputFiles({
+        name: 'user-password (unlocked).pdf',
+        mimeType: 'application/pdf',
+        buffer: readFileSync(await download.path()),
+      });
+      await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
+      await expect.poll(async () => (await objects(page)).map((o) => o.text)).toEqual(['boxed', 'after']);
+      expect(await storedRecents(page)).toHaveLength(1);
+    });
+  });
+
+  test('a v1 entry still opens after the upgrade', async ({ page }) => {
+    // Any page of the site that isn't the app, so the database is made by version 1's code alone.
+    await page.goto('/favicon.svg');
+    const bytes = [...readFileSync(fileURLToPath(new URL('../fixtures/out/plain.pdf', import.meta.url)))];
+    await page.evaluate(
+      (bytes) =>
+        new Promise<void>((resolve, reject) => {
+          const request = indexedDB.open('leaflet', 1);
+          request.onupgradeneeded = () => {
+            const db = request.result;
+            db.createObjectStore('recents', { keyPath: 'id' }).createIndex('sha256', 'sha256');
+            db.createObjectStore('thumbnails');
+            db.createObjectStore('files');
+          };
+          request.onerror = () => reject(request.error);
+          request.onsuccess = () => {
+            const db = request.result;
+            const tx = db.transaction(['recents', 'files'], 'readwrite');
+            const data = new Uint8Array(bytes);
+            tx.objectStore('files').put(data.buffer, 'seedentry2');
+            tx.objectStore('recents').put({
+              v: 1,
+              id: 'seedentry2',
+              name: 'old.pdf',
+              size: data.byteLength,
+              sha256: 'feed',
+              locked: false,
+              pageCount: 1,
+              openedAt: Date.now() - 60_000,
+              page: 1,
+              zoom: null,
+              hasThumbnail: false,
+              handle: null,
+            });
+            tx.oncomplete = () => {
+              db.close();
+              resolve();
+            };
+            tx.onerror = () => reject(tx.error);
+          };
+        }),
+      bytes,
+    );
+    await page.goto('/#doc=seedentry2&page=1');
+    await expect(toolbarName(page, 'old.pdf')).toBeVisible();
+    await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
+    // Written back as version 2 once something about it changes.
+    await expect.poll(() => storedRow(page)).toMatchObject({ v: 2, id: 'seedentry2', savedSha256: null });
+    // And it takes edits like any other.
+    await addText(page, { text: 'on an old entry' });
+    await page.waitForTimeout(700);
+    await page.reload();
+    await expect.poll(async () => (await objects(page)).map((o) => o.text)).toEqual(['on an old entry']);
+  });
+
+  test('a newer version in another tab asks this tab to reload', async ({ page }) => {
+    await openStored(page, 'plain.pdf');
+    await addText(page, { text: 'mine' });
+    await expect(page.getByText('Leaflet was updated in another tab. Reload to keep saving your changes.')).toHaveCount(0);
+    // What a newer Leaflet does on startup: open the database at a higher version.
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          const request = indexedDB.open('leaflet', 99);
+          request.onerror = () => reject(request.error);
+          request.onsuccess = () => {
+            request.result.close();
+            resolve();
+          };
+        }),
+    );
+    await expect(page.getByText('Leaflet was updated in another tab. Reload to keep saving your changes.')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Reload', exact: true })).toBeVisible();
+  });
+
+  test.describe('saving with edits', () => {
+    test.skip(({ browserName }) => browserName === 'webkit', 'WebKit downloads are flaky in Playwright');
+
+    test('saving keeps the original stored with the edits, and the saved file resumes it', async ({ page }) => {
+      await openStored(page, 'plain.pdf');
+      const before = await storedRow(page);
+      await addText(page, { text: 'Drawn once' });
+      const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save' }).click()]);
+      await expect.poll(() => dirty(page)).toBe(false);
+      // The stored bytes are still the original, and the saved file's hash is remembered.
+      await expect.poll(() => storedRow(page)).toMatchObject({ sha256: before.sha256, size: before.size, savedSha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
+      const address = await currentAddress(page);
+      await page.reload();
+      await expect(toolbarName(page, 'plain.pdf')).toBeVisible();
+      await expect.poll(async () => (await objects(page)).map((o) => o.text)).toEqual(['Drawn once']);
+      expect(await dirty(page)).toBe(false);
+      // Opening the saved file from disk resumes the entry, with its box still a box.
+      await page.getByRole('button', { name: 'Back to start' }).click();
+      await page.locator('input[type="file"]').setInputFiles({
+        name: 'plain.pdf',
+        mimeType: 'application/pdf',
+        buffer: readFileSync(await download.path()),
+      });
+      await expect(toolbarName(page, 'plain.pdf')).toBeVisible();
+      await expect.poll(async () => (await objects(page)).map((o) => o.text)).toEqual(['Drawn once']);
+      expect((await currentAddress(page))?.id).toBe(address?.id);
+      expect(await storedRecents(page)).toHaveLength(1);
+    });
+
+    test('a save whose edits cannot be stored keeps the saved file instead', async ({ page }) => {
+      await openStored(page, 'plain.pdf');
+      await breakEditsStore(page);
+      await addText(page, { text: 'Drawn in' });
+      const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save' }).click()]);
+      const saved = createHash('sha256').update(readFileSync(await download.path())).digest('hex');
+      // The entry is the saved file, boxes drawn in, with no edits to draw them again.
+      await expect.poll(() => storedRow(page)).toMatchObject({ sha256: saved, savedSha256: null });
+      expect(await storedEdits(page)).toEqual({});
+      await page.reload();
+      await expect(toolbarName(page, 'plain.pdf')).toBeVisible();
+      await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
+      expect(await objects(page)).toEqual([]);
+    });
+
+    test('opening a saved file whose edits are gone starts a new entry', async ({ page }) => {
+      await openStored(page, 'plain.pdf');
+      const first = (await currentAddress(page))?.id;
+      await addText(page, { text: 'Drawn once' });
+      const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save' }).click()]);
+      await expect.poll(() => storedRow(page)).toMatchObject({ savedSha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
+      await page.getByRole('button', { name: 'Back to start' }).click();
+      await expect(landingHeading(page)).toBeVisible();
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            for (const key of Object.keys(localStorage)) if (key.startsWith('leaflet.edits.')) localStorage.removeItem(key);
+            const request = indexedDB.open('leaflet');
+            request.onerror = () => reject(request.error);
+            request.onsuccess = () => {
+              const tx = request.result.transaction('edits', 'readwrite');
+              tx.objectStore('edits').clear();
+              tx.oncomplete = () => {
+                request.result.close();
+                resolve();
+              };
+            };
+          }),
+      );
+      await page.locator('input[type="file"]').setInputFiles({ name: 'plain.pdf', mimeType: 'application/pdf', buffer: readFileSync(await download.path()) });
+      await expect(toolbarName(page, 'plain.pdf')).toBeVisible();
+      await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
+      expect(await objects(page)).toEqual([]);
+      await expect.poll(async () => (await storedRecents(page)).length).toBe(2);
+      expect((await currentAddress(page))?.id).not.toBe(first);
+    });
+
+    test('edits made while saving stay unsaved, and undo back to the save is clean', async ({ page }) => {
+      await openStored(page, 'plain.pdf');
+      await addText(page, { text: 'saved' });
+      // Hold the save in the engine, so another box is added while it runs.
+      await page.evaluate(() => {
+        const post = Worker.prototype.postMessage;
+        Worker.prototype.postMessage = function (this: Worker, message: unknown, ...rest: unknown[]) {
+          const send = () => (post as (...args: unknown[]) => void).call(this, message, ...rest);
+          if ((message as { op?: string })?.op === 'save') setTimeout(send, 800);
+          else send();
+        } as Worker['postMessage'];
+      });
+      const downloading = page.waitForEvent('download');
+      // Exact: the box's own name ("saved") would match too.
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
+      await addText(page, { text: 'during the save' });
+      await downloading;
+      await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+      expect(await dirty(page)).toBe(true);
+      const undo = page.getByRole('button', { name: 'Undo' });
+      await undo.click();
+      expect(await dirty(page)).toBe(false);
+      await undo.click();
+      expect(await dirty(page)).toBe(true);
+    });
+  });
+
+  test.describe('saving then leaving', () => {
+    test.skip(({ browserName }) => browserName === 'webkit', 'WebKit downloads are flaky in Playwright');
+
+    test('leaving while a save finishes still shows each box once', async ({ page }) => {
+      await openStored(page, 'plain.pdf');
+      const original = (await storedRow(page)).sha256;
+      await addText(page, { text: 'Once only' });
+      await page.waitForTimeout(600);
+      // Hashing the saved file takes a moment, so leaving lands between writing the file and storing it.
+      await page.evaluate(() => {
+        const digest = crypto.subtle.digest.bind(crypto.subtle);
+        crypto.subtle.digest = async (...args: Parameters<SubtleCrypto['digest']>) => {
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          return digest(...args);
+        };
+      });
+      await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save' }).click()]);
+      await page.getByRole('button', { name: 'Back to start' }).click();
+      await expect(landingHeading(page)).toBeVisible();
+      await page.waitForTimeout(1500);
+      await page.goForward();
+      await expect(toolbarName(page, 'plain.pdf')).toBeVisible();
+      await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
+      await page.waitForTimeout(300);
+      const row = await storedRow(page);
+      const boxes = (await objects(page)).length;
+      // Either the original with the box as an edit, or the saved file with it drawn in: never both.
+      const drawnIn = row.sha256 === original ? 0 : 1;
+      expect(drawnIn + boxes).toBe(1);
+    });
+  });
+
+  /** Every row of the `edits` store, by id. */
+  const storedEdits = (page: Page) =>
+    page.evaluate(
+      () =>
+        new Promise<Record<string, { objects: Box[]; dirty: boolean; at: number }>>((resolve, reject) => {
+          const request = indexedDB.open('leaflet');
+          request.onerror = () => reject(request.error);
+          request.onsuccess = () => {
+            const db = request.result;
+            const store = db.transaction('edits').objectStore('edits');
+            const keys = store.getAllKeys();
+            const values = store.getAll();
+            values.onsuccess = () => {
+              db.close();
+              resolve(Object.fromEntries(keys.result.map((k, i) => [String(k), values.result[i]])));
+            };
+            values.onerror = () => reject(values.error);
+          };
+        }),
+    );
+
+  /** From now on every write to the `edits` store fails, as when the disk is full. */
+  const breakEditsStore = (page: Page) =>
+    page.evaluate(() => {
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (this: IDBObjectStore, ...args: Parameters<IDBObjectStore['put']>) {
+        if (this.name === 'edits') throw new DOMException('full', 'QuotaExceededError');
+        return put.apply(this, args);
+      };
+    });
+
+  test('a failed edits write warns before leaving', async ({ page }) => {
+    await openStored(page, 'plain.pdf');
+    const unsafe = () => page.evaluate(() => (window as unknown as { __leafletTest: { unsafeToLeave(): boolean } }).__leafletTest.unsafeToLeave());
+    const leaveBlocked = () =>
+      page.evaluate(() => {
+        const event = new Event('beforeunload', { cancelable: true });
+        dispatchEvent(event);
+        return event.defaultPrevented;
+      });
+    await addText(page, { text: 'stored fine' });
+    await page.waitForTimeout(100);
+    expect(await unsafe()).toBe(false);
+    expect(await leaveBlocked()).toBe(false);
+    await breakEditsStore(page);
+    await page.waitForTimeout(600);
+    await addText(page, { text: 'not stored' });
+    await expect.poll(unsafe).toBe(true);
+    expect(await leaveBlocked()).toBe(true);
+  });
+
+  test('stashed and stored edits: the newer wins, a tie goes to the stored copy', async ({ page }) => {
+    await openStored(page, 'plain.pdf');
+    const id = (await currentAddress(page))!.id;
+    await page.getByRole('button', { name: 'Back to start' }).click();
+    await expect(landingHeading(page)).toBeVisible();
+    const box = (text: string) => ({ id: 'b1', type: 'text', page: 0, x: 72, y: 72, width: null, text, style: { font: 'arimo', bold: false, italic: false, size: 12, align: 'left' }, color: '#2A1E17' });
+    const seed = (stored: number, stash: number) =>
+      page.evaluate(
+        ({ id, stored, stash, idbBox, stashBox }) =>
+          new Promise<void>((resolve, reject) => {
+            localStorage.setItem(`leaflet.edits.${id}`, JSON.stringify({ v: 2, objects: [stashBox], dirty: true, at: stash }));
+            const request = indexedDB.open('leaflet');
+            request.onerror = () => reject(request.error);
+            request.onsuccess = () => {
+              const tx = request.result.transaction('edits', 'readwrite');
+              tx.objectStore('edits').put({ v: 2, objects: [idbBox], dirty: true, at: stored }, id);
+              tx.oncomplete = () => {
+                request.result.close();
+                resolve();
+              };
+            };
+          }),
+        { id, stored, stash, idbBox: box('stored'), stashBox: box('stashed') },
+      );
+    let loads = 0;
+    const reopen = async () => {
+      // A fresh load each time (a new query), not just a new fragment, so each case opens it once.
+      await page.goto(`/?load=${++loads}#doc=${id}&page=1`);
+      await expect(toolbarName(page, 'plain.pdf')).toBeVisible();
+    };
+    const stash = () => page.evaluate((id) => localStorage.getItem(`leaflet.edits.${id}`), id);
+
+    // Newer stash: shown, then moved into IndexedDB and removed.
+    await seed(1000, 2000);
+    await reopen();
+    await expect.poll(async () => (await objects(page)).map((o) => o.text)).toEqual(['stashed']);
+    await expect.poll(async () => (await storedEdits(page))[id]).toMatchObject({ at: 2000, objects: [{ text: 'stashed' }] });
+    await expect.poll(stash).toBeNull();
+
+    // A tie goes to IndexedDB.
+    await seed(3000, 3000);
+    await reopen();
+    await expect.poll(async () => (await objects(page)).map((o) => o.text)).toEqual(['stored']);
+
+    // An older stash loses too.
+    await seed(5000, 4000);
+    await reopen();
+    await expect.poll(async () => (await objects(page)).map((o) => o.text)).toEqual(['stored']);
+  });
+
+  test('documents with unsaved edits are never evicted', async ({ page }) => {
+    await openStored(page, 'plain.pdf');
+    await addText(page, { text: 'keep me' });
+    for (const [i, name] of ['rotated.pdf', 'signed.pdf', 'revised.pdf', 'owner-restricted.pdf', 'large.pdf'].entries()) {
+      await page.waitForTimeout(20);
+      await openFixture(page, name);
+      await expect(toolbarName(page, name)).toBeVisible();
+      await expect.poll(async () => (await storedRecents(page)).length).toBe(Math.min(i + 2, 5));
+    }
+    await page.waitForTimeout(300);
+    const kept = (await storedRecents(page)).map((r) => r.name).sort();
+    // The oldest clean one went instead.
+    expect(kept).toEqual(['large.pdf', 'owner-restricted.pdf', 'plain.pdf', 'revised.pdf', 'signed.pdf']);
+  });
+
+  test('orphaned edits are kept for a while, then swept', async ({ page }) => {
+    await openStored(page, 'plain.pdf');
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          localStorage.setItem('leaflet.edits.orphanedit', JSON.stringify({ v: 2, objects: [], dirty: true, at: Date.now() }));
+          const request = indexedDB.open('leaflet');
+          request.onerror = () => reject(request.error);
+          request.onsuccess = () => {
+            const tx = request.result.transaction('edits', 'readwrite');
+            tx.objectStore('edits').put({ v: 2, objects: [], dirty: true, at: Date.now() }, 'orphanedit');
+            tx.oncomplete = () => {
+              request.result.close();
+              resolve();
+            };
+          };
+        }),
+    );
+    const there = async () => ({
+      stored: 'orphanedit' in (await storedEdits(page)),
+      stashed: await page.evaluate(() => localStorage.getItem('leaflet.edits.orphanedit') !== null),
+    });
+    await page.reload();
+    await expect(toolbarName(page, 'plain.pdf')).toBeVisible();
+    await page.waitForTimeout(1000);
+    expect(await there()).toEqual({ stored: true, stashed: true });
+    await laterClock(page);
+    await page.reload();
+    await expect.poll(there).toEqual({ stored: false, stashed: false });
+  });
+
+  test('an upgrade blocked by another tab does not hold up opening', async ({ page, context }) => {
+    // Another tab, frozen or old, holding a version 1 connection that never closes.
+    const holder = await context.newPage();
+    await holder.goto('/favicon.svg');
+    await holder.evaluate(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          const request = indexedDB.open('leaflet', 1);
+          request.onupgradeneeded = () => {
+            const db = request.result;
+            db.createObjectStore('recents', { keyPath: 'id' }).createIndex('sha256', 'sha256');
+            db.createObjectStore('thumbnails');
+            db.createObjectStore('files');
+          };
+          request.onerror = () => reject(request.error);
+          request.onsuccess = () => {
+            (window as unknown as { held: IDBDatabase }).held = request.result;
+            resolve();
+          };
+        }),
+    );
+    await openFixture(page, 'plain.pdf');
+    await expect(toolbarName(page, 'plain.pdf')).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
+    // Once that tab lets go, storing works again.
+    await holder.evaluate(() => (window as unknown as { held: IDBDatabase }).held.close());
+    await openFixture(page, 'rotated.pdf');
+    await expect(toolbarName(page, 'rotated.pdf')).toBeVisible();
+    await expect.poll(async () => (await storedRecents(page)).map((r) => r.name)).toContain('rotated.pdf');
+  });
+
+  test('a database from a newer version marks storage stale', async ({ page }) => {
+    await page.goto('/favicon.svg');
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          const request = indexedDB.open('leaflet', 99);
+          request.onerror = () => reject(request.error);
+          request.onsuccess = () => {
+            request.result.close();
+            resolve();
+          };
+        }),
+    );
+    await page.goto('/');
+    await openFixture(page, 'plain.pdf');
+    await expect(toolbarName(page, 'plain.pdf')).toBeVisible();
+    await expect
+      .poll(() => page.evaluate(() => (window as unknown as { __leafletTest: { storageStale(): boolean } }).__leafletTest.storageStale()))
+      .toBe(true);
+  });
+
+  test('reloading for a newer version stashes the edits without a leave warning', async ({ page }) => {
+    await openStored(page, 'plain.pdf');
+    const id = (await currentAddress(page))!.id;
+    await addText(page, { text: 'handed over' });
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          const request = indexedDB.open('leaflet', 99);
+          request.onerror = () => reject(request.error);
+          request.onsuccess = () => {
+            request.result.close();
+            resolve();
+          };
+        }),
+    );
+    const dialogs: string[] = [];
+    page.on('dialog', (dialog) => {
+      dialogs.push(dialog.type());
+      void dialog.accept();
+    });
+    await Promise.all([page.waitForEvent('load'), page.getByRole('button', { name: 'Reload', exact: true }).click()]);
+    expect(dialogs).toEqual([]);
+    const stash = await page.evaluate((id) => localStorage.getItem(`leaflet.edits.${id}`), id);
+    expect(JSON.parse(stash!)).toMatchObject({ v: 2, dirty: true, objects: [{ text: 'handed over' }] });
+  });
+
+  test('while another tab holds up storage, opening still works and a stored document says so', async ({ page, context }) => {
+    // A stored version 1 document, and a tab holding its version 1 connection open, never closing it.
+    const holder = await context.newPage();
+    await holder.goto('/favicon.svg');
+    const bytes = [...readFileSync(fileURLToPath(new URL('../fixtures/out/plain.pdf', import.meta.url)))];
+    await holder.evaluate(
+      (bytes) =>
+        new Promise<void>((resolve, reject) => {
+          const request = indexedDB.open('leaflet', 1);
+          request.onupgradeneeded = () => {
+            const db = request.result;
+            db.createObjectStore('recents', { keyPath: 'id' }).createIndex('sha256', 'sha256');
+            db.createObjectStore('thumbnails');
+            db.createObjectStore('files');
+          };
+          request.onerror = () => reject(request.error);
+          request.onsuccess = () => {
+            const db = request.result;
+            (window as unknown as { held: IDBDatabase }).held = db;
+            const tx = db.transaction(['recents', 'files'], 'readwrite');
+            const data = new Uint8Array(bytes);
+            tx.objectStore('files').put(data.buffer, 'seedentry2');
+            tx.objectStore('recents').put({
+              v: 1, id: 'seedentry2', name: 'old.pdf', size: data.byteLength, sha256: 'feed', locked: false,
+              pageCount: 1, openedAt: Date.now(), page: 1, zoom: null, hasThumbnail: false, handle: null,
+            });
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+          };
+        }),
+      bytes,
+    );
+    // The stored document can't be read yet: say why, not that it is gone.
+    await page.goto('/#doc=seedentry2&page=1');
+    await expect(page.getByText('Another Leaflet tab is holding up storage. Close other Leaflet tabs, then reload.')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText("That document isn't on this device anymore. Open it again.")).toHaveCount(0);
+    // Opening files keeps working, unstored, without waiting again.
+    for (const name of ['rotated.pdf', 'signed.pdf']) {
+      await openFixture(page, name);
+      await expect(toolbarName(page, name)).toBeVisible({ timeout: 2000 });
+    }
+    // Once that tab lets go, the waiting connection is used and storing works again.
+    await holder.evaluate(() => (window as unknown as { held: IDBDatabase }).held.close());
+    await openFixture(page, 'revised.pdf');
+    await expect(toolbarName(page, 'revised.pdf')).toBeVisible();
+    await expect.poll(async () => (await storedRecents(page)).map((r) => r.name).sort()).toEqual(['old.pdf', 'revised.pdf']);
   });
 });

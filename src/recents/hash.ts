@@ -7,14 +7,20 @@ export async function sha256(bytes: Uint8Array): Promise<string> {
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+/** A file's size and hex SHA-256, as an entry records it. */
+export type Fingerprint = { size: number; sha256: string };
+
 /**
  * True when `file` (read back through a stored file handle) still holds exactly what the stored
- * entry holds. False when another app changed it, or there is no hash to compare against.
+ * entry holds: `stored`, or any one of a list (the original and the last saved file). False when
+ * another app changed it, or there is no hash to compare against.
  */
-export async function matchesStored(file: Blob, stored: { size: number; sha256: string }): Promise<boolean> {
-  if (!stored.sha256 || file.size !== stored.size) return false;
+export async function matchesStored(file: Blob, stored: Fingerprint | Fingerprint[]): Promise<boolean> {
+  const candidates = (Array.isArray(stored) ? stored : [stored]).filter((s) => s.sha256 && s.size === file.size);
+  if (candidates.length === 0) return false;
   try {
-    return (await sha256(new Uint8Array(await file.arrayBuffer()))) === stored.sha256;
+    const hash = await sha256(new Uint8Array(await file.arrayBuffer()));
+    return candidates.some((s) => s.sha256 === hash);
   } catch {
     return false;
   }

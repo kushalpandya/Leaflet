@@ -20,9 +20,9 @@ export function startRouter(): () => void {
       session.leave({ push: false });
     }
   };
-  // The tab may be unloaded (iOS does this to background tabs): keep the last page read.
-  // iOS can discard a hidden tab without pagehide, so hiding counts too.
-  const hidden = () => session.flushPosition();
+  // The tab may be unloaded (iOS does this to background tabs): keep the last page read and the
+  // edits. iOS can discard a hidden tab without pagehide, so hiding counts too.
+  const hidden = () => session.flush({ hiding: true });
   const visibility = () => {
     if (document.visibilityState === 'hidden') hidden();
   };

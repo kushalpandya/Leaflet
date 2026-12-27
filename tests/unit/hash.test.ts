@@ -17,3 +17,12 @@ test('a file on disk matches its stored entry only with the same size and hash',
   // No hash to compare against (an insecure context when it was stored): never assume a match.
   expect(await matchesStored(new Blob([bytes('abc')]), { size: 3, sha256: '' })).toBe(false);
 });
+
+test('a file matches when it holds any of the stored versions', async () => {
+  const original = { size: 3, sha256: await sha256(bytes('abc')) };
+  const saved = { size: 4, sha256: await sha256(bytes('abcd')) };
+  expect(await matchesStored(new Blob([bytes('abcd')]), [original, saved])).toBe(true);
+  expect(await matchesStored(new Blob([bytes('abc')]), [original, saved])).toBe(true);
+  expect(await matchesStored(new Blob([bytes('abce')]), [original, saved])).toBe(false);
+  expect(await matchesStored(new Blob([bytes('abc')]), [])).toBe(false);
+});

@@ -12,6 +12,8 @@
   let offlineReady = $state(false);
   let updateWaiting = $state(false);
   let installHint = $state(false);
+  /** A new version took over (another tab chose Reload) while this tab had unsaved edits. */
+  let reloadPending = $state(false);
   let updateSW: ((reload?: boolean) => Promise<void>) | null = null;
 
   function readDismissed(): boolean {
@@ -33,8 +35,9 @@
 
   function reload() {
     // Reloading would throw away unsaved edits, so the button is disabled while dirty.
-    if (session.dirty || !updateSW) return;
-    void updateSW(true);
+    if (session.dirty) return;
+    if (reloadPending) location.reload();
+    else void updateSW?.(true);
   }
 
   $effect(() => {
@@ -48,6 +51,16 @@
       onNeedRefresh() {
         updateWaiting = true;
       },
+      // The new version is in control, usually because another tab chose Reload. Reloading now would
+      // throw away this tab's unsaved edits, so then it waits for the user, as an update does.
+      onNeedReload() {
+        if (session.dirty) {
+          reloadPending = true;
+          updateWaiting = true;
+        } else {
+          location.reload();
+        }
+      },
     });
     installHint = shouldShowInstallHint({
       isTouchApple: isTouchApple(),
@@ -59,9 +72,15 @@
   });
 </script>
 
-{#if offlineReady || updateWaiting || installHint}
+{#if offlineReady || updateWaiting || installHint || session.needsReload}
   <div class="pwa">
-    {#if updateWaiting}
+    {#if session.needsReload}
+      <!-- Storage moved on to a newer version: this tab can't store edits until it reloads. -->
+      <div class="message" role="alert">
+        <p>{copy.reloadToKeepSaving}</p>
+        <button type="button" class="action" onclick={() => session.reloadForUpdate()}>{copy.reload}</button>
+      </div>
+    {:else if updateWaiting}
       <div class="message" role="status">
         <p>{copy.updateAvailable}</p>
         <button type="button" class="action" disabled={session.dirty} onclick={reload}>{copy.updateReload}</button>

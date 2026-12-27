@@ -104,6 +104,29 @@ test('phone layout puts tools at the bottom', async ({ page }) => {
   expect((await save.boundingBox())!.y).toBeLessThan(80);
 });
 
+test('wide screens put the format row directly under the top bar, one line', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openFixture(page, 'plain.pdf');
+  const bar = (await page.getByRole('toolbar', { name: 'Document toolbar' }).boundingBox())!;
+  const format = page.getByRole('toolbar', { name: 'Text format' });
+  const row = (await format.boundingBox())!;
+  expect(Math.abs(row.y - (bar.y + bar.height))).toBeLessThanOrEqual(1);
+  expect(row.height).toBeLessThan(56);
+  expect(await format.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  // Every control is 36 px tall (Smaller, the size and Larger together as one field).
+  const heights = await format
+    .locator('[data-item]')
+    .evaluateAll((els) =>
+      els
+        .filter((el) => el.getClientRects().length > 0)
+        .map((el) => (el.closest('.size') ?? el).getBoundingClientRect().height),
+    );
+  expect(new Set(heights)).toEqual(new Set([36]));
+  // Pages start under it.
+  const viewer = (await page.getByRole('region', { name: 'Document pages' }).boundingBox())!;
+  expect(viewer.y).toBeGreaterThanOrEqual(row.y + row.height - 1);
+});
+
 test('phone tab order reaches Save before the bottom tools', async ({ page }, testInfo) => {
   test.skip(!!testInfo.project.use.isMobile || testInfo.project.name === 'ipad', 'no Tab key on touch devices');
   await page.setViewportSize({ width: 390, height: 844 });

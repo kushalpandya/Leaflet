@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script lang="ts">
-  import { tick, untrack } from 'svelte';
+  import { tick, untrack, type Snippet } from 'svelte';
   import copy from '../app/copy';
   import type { EngineClient } from '../engine/client';
   import type { PageSize } from '../engine/types';
@@ -39,9 +39,11 @@
     onpagechange?: (index: number) => void;
     /** Called with the zoom once the document is placed and whenever it changes; null while it is the automatic fit. */
     onzoomchange?: (zoom: number | null) => void;
+    /** Drawn over each page: its 0-based index and CSS pixels per point. */
+    overlay?: Snippet<[number, number]>;
   };
 
-  let { engine, pages, docId, zoom = $bindable(1), initialPage = 0, initialZoom = null, onpagechange, onzoomchange }: Props = $props();
+  let { engine, pages, docId, zoom = $bindable(1), initialPage = 0, initialZoom = null, onpagechange, onzoomchange, overlay }: Props = $props();
 
   /** Rendered pages kept at once; also the most pages ever painted. CACHE_BYTES bounds them too. */
   const CACHE_SIZE = 8;
@@ -422,7 +424,9 @@
     style:transform-origin="{gestureOrigin.x}px {gestureOrigin.y}px"
   >
     {#each boxes as box (box.index)}
-      <PageCanvas {box} bitmap={bitmapFor(box.index)} />
+      <PageCanvas {box} bitmap={bitmapFor(box.index)}>
+        {@render overlay?.(box.index, effectiveZoom)}
+      </PageCanvas>
     {/each}
   </div>
 </div>

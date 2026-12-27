@@ -3,8 +3,10 @@
 // open document also has an address (`#doc=<id>&page=<n>`) and, where the browser allows, a
 // stored copy, so reload and Back/Forward bring it back.
 import copy from './copy';
+import { editor, layoutFor, typingKey } from '../edit/editor.svelte';
+import { EditModel } from '../edit/model.svelte';
 import { createEngine, type EngineClient } from '../engine/client';
-import type { DocInfo, OpenOutcome } from '../engine/types';
+import type { DocInfo, OpenOutcome, PageObject } from '../engine/types';
 import {
   canShareFiles,
   canWriteHandle,
@@ -15,20 +17,29 @@ import {
   unlockedName,
 } from '../files/save';
 import { formatAddress, newDocId, parseAddress, type Address } from '../recents/address';
-import { matchesStored, sha256 } from '../recents/hash';
+import { matchesStored, sha256, type Fingerprint } from '../recents/hash';
 import {
   clearRecents,
   findBySha,
+  editsStamp,
+  getEdits,
   getRecent,
   hasRecent,
+  onStorageStale,
+  putEdits,
   putRecent,
   putThumbnail,
+  removeEdits,
   removeRecent,
   replaceBytes,
+  stashEdits,
+  storageStale,
   updateRecent,
-  type RecentMeta,
+  type RecentMetaV2,
+  type StoredEdits,
 } from '../recents/store';
 import { makeThumbnail } from '../recents/thumbnail';
+import { fontInfo } from '../text/fonts';
 
 export type SessionState =
   | { kind: 'empty' }
@@ -60,6 +71,12 @@ type Pending = {
   initialZoom: number | null;
   /** The stored entry has no thumbnail yet: make one once the document shows, unless it is locked. */
   needsThumbnail: boolean;
+  /** Edits may be stored with the entry: false for a locked document (until an unlocked copy is saved). */
+  storeEdits: boolean;
+  /** Edits stored with the entry, to show again. */
+  edits: StoredEdits | null;
+  /** Another tab is editing the document: show it read-only. */
+  readOnly?: boolean;
 };
 
 /** Where the reader is in a document; written to the address and the stored entry. */
@@ -67,6 +84,23 @@ type Position = { id: string; page: number; zoom: number | null; dirty: boolean 
 
 /** Page and zoom are written to the address and storage at most this often. */
 const POSITION_THROTTLE_MS = 500;
+/** Edits are written to storage at most this often (and at once when the tab hides or the document closes). */
+const EDITS_THROTTLE_MS = 500;
+/** The saved revision of edits stored as unsaved: no revision of a fresh model is ever this. */
+const UNSAVED = -1;
+/**
+ * How long opening a document waits for its edit lock before showing it read-only: a tab that is
+ * reloading, or just left it, may still hold the lock for a moment.
+ */
+const CLAIM_WAIT_MS = 1000;
+/**
+ * How long Edit here instead waits for the tab editing the document to store its edits and let go.
+ * A tab frozen in the background (iOS) never answers: after this the lock is taken from it.
+ */
+const HANDOVER_TIMEOUT_MS = 3000;
+
+/** Messages between tabs on the `leaflet` BroadcastChannel, about one document's edit lock. */
+type TabMessage = { type: 'release'; id: string } | { type: 'released'; id: string };
 
 class Session {
   #state = $state<SessionState>({ kind: 'empty' });
@@ -85,7 +119,7 @@ class Session {
    * What the open document's file held when it was stored, for a file handle restored from
    * storage: the file may have been changed by another app since, and then isn't overwritten.
    */
-  #handleCheck: { size: number; sha256: string } | null = null;
+  #handleCheck: Fingerprint[] | null = null;
   /** Passwords that unlocked a stored document, by its id. Only ever in this tab's memory. */
   #passwords = new Map<string, string>();
   /** The last storage write queued per document, so writes for one document happen in order. */
@@ -97,6 +131,46 @@ class Session {
   #hashWrites = new Set<Promise<void>>();
   #position: Position | null = null;
   #positionTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The open document's edits. A fresh model per document. */
+  #edits = $state.raw<EditModel>(new EditModel());
+  /** The edits' revision when last saved (or opened); `dirty` compares against it. */
+  #savedRevision = $state(0);
+  /** Where the open document's edits are stored, or null when they can't be (locked, not remembered). */
+  #editsTarget = $state.raw<{ id: string; docId: number } | null>(null);
+  /** The last edits write failed, so a reload would lose them. */
+  #editsFailed = $state(false);
+  #editsPending = false;
+  /** The edits changed (or were saved) since the document opened, so a closing tab stashes them. */
+  #editsTouched = false;
+  #editsTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Edits writes in flight (they skip the per-document queue, see putEdits). */
+  #editWrites = new Set<Promise<void>>();
+  /** Another tab upgraded storage: nothing more can be stored from this tab. */
+  #stale = $state(storageStale());
+  /** Set by reloadForUpdate: the next beforeunload needn't warn. */
+  #unloadPass = false;
+  /** Another tab edits the open document: this one only shows it. */
+  #readOnly = $state(false);
+  /** Edit here instead is taking the document over from another tab. */
+  #takingOver = $state(false);
+  /** The open document's edit lock (`leaflet-doc-<id>`) while this tab holds it. */
+  #lock: { id: string; docId: number; release: () => void } | null = null;
+  #channel: BroadcastChannel | null = null;
+  /** Edit here instead waiting for the holder to let go, by document id. */
+  #releaseWaiters = new Map<string, () => void>();
+  /** The latest save started, until it finishes, so a handover can wait for it. */
+  #saveRun: { docId: number; done: Promise<void> } | null = null;
+  /** Opens (docIds) that became read-only: another tab owns their entry, so a save here leaves it be. */
+  #handedOver = new Set<number>();
+
+  constructor() {
+    this.#edits = this.#newEdits();
+    onStorageStale(() => (this.#stale = true));
+    if (typeof BroadcastChannel !== 'undefined') {
+      this.#channel = new BroadcastChannel('leaflet');
+      this.#channel.onmessage = (event: MessageEvent<TabMessage>) => this.#tabMessage(event.data);
+    }
+  }
 
   get state(): SessionState {
     return this.#state;
@@ -106,9 +180,48 @@ class Session {
     return this.#fileHandle;
   }
 
-  /** Always false in plan 1; later plans set it when the document is edited. */
+  /** True when the open document has edits since it was last saved (or opened). */
   get dirty(): boolean {
-    return false;
+    return this.#state.kind === 'ready' && this.#edits.revision !== this.#savedRevision;
+  }
+
+  /** The open document's edits: the objects on its pages, with undo and redo. */
+  get edits(): EditModel {
+    return this.#edits;
+  }
+
+  /**
+   * True when leaving the page would lose edits: they are unsaved and can't be stored (a password
+   * document, storage off or full, a failed write, or storage taken over by a newer tab).
+   */
+  get unsafeToLeave(): boolean {
+    return !this.#readOnly && this.dirty && (this.#editsTarget === null || this.#editsFailed || this.#stale);
+  }
+
+  /** True once a newer Leaflet in another tab upgraded storage. */
+  get storageStale(): boolean {
+    return this.#stale;
+  }
+
+  /**
+   * True when another tab is editing the open document: this tab shows it with the editing tools
+   * disabled, until Edit here instead (editHere) takes it over.
+   */
+  get readOnly(): boolean {
+    return this.#readOnly;
+  }
+
+  /** True while editHere is taking the document over. */
+  get takingOver(): boolean {
+    return this.#takingOver;
+  }
+
+  /**
+   * True when a newer Leaflet in another tab upgraded storage while this document has edits: they
+   * can't be stored from this tab anymore, so it should reload.
+   */
+  get needsReload(): boolean {
+    return this.#stale && this.#editsTarget !== null && (this.dirty || this.#edits.objects.length > 0);
   }
 
   /**
@@ -127,7 +240,8 @@ class Session {
 
   /**
    * Opens a file the user chose, gives it an address and remembers it. A file with the same bytes
-   * as a remembered one reuses that entry, its address and its last page.
+   * as a remembered one (its original, or the file it was last saved to) reuses that entry, its
+   * address, its last page and its edits.
    */
   async openFile(file: File, handle?: FileSystemFileHandle): Promise<void> {
     const docId = this.#begin(file.name, null);
@@ -150,33 +264,58 @@ class Session {
     // A store still in progress (the same file opened or saved a moment ago) is found once it is written.
     await Promise.all(this.#hashWrites);
     if (docId !== this.#docCounter) return;
-    const existing = await findBySha(hash);
+    let existing = await findBySha(hash);
     if (docId !== this.#docCounter) return;
+    let opened = outcome;
+    let edits: StoredEdits | null = null;
+    if (existing) {
+      // Edits written a moment ago (the same document left just now) are read once written.
+      await Promise.all(this.#editWrites);
+      const stored = existing.sha256 === hash ? await getEdits(existing.id) : await getRecent(existing.id);
+      if (docId !== this.#docCounter) return;
+      if (typeof stored === 'object' && stored !== null && 'bytes' in stored && stored.edits) {
+        // The file is the entry's last save, with its edits drawn in. Edit the stored original with
+        // the edits on top instead, so a save never draws them a second time.
+        const reopened = await this.#openInEngine(stored.bytes, docId);
+        if (!reopened) return;
+        opened = reopened;
+        edits = stored.edits;
+      } else if (existing.sha256 === hash) {
+        edits = stored as StoredEdits | null;
+      } else {
+        // The stored original or its edits are gone: the file as opened starts a new entry.
+        existing = null;
+      }
+    }
 
     const id = existing?.id ?? newDocId();
     const own = handle ?? null;
-    const locked = outcome.status === 'needs-password';
+    const locked = opened.status === 'needs-password';
     if (existing) {
       void this.#queue(id, () => updateRecent(id, { openedAt: Date.now(), name }, own));
     } else {
-      const meta: RecentMeta = {
-        v: 1,
+      const meta: RecentMetaV2 = {
+        v: 2,
         id,
         name,
         size: file.size,
         sha256: hash,
         locked,
         // A locked document's page count is content of a protected file, so it isn't stored.
-        pageCount: outcome.status === 'ok' ? outcome.info.pages.length : null,
+        pageCount: opened.status === 'ok' ? opened.info.pages.length : null,
         openedAt: Date.now(),
         page: 1,
         zoom: null,
         hasThumbnail: false,
+        savedSha256: null,
+        savedSize: null,
       };
       // The File itself, so the bytes are written from disk without another copy in memory.
       this.#queueHashWrite(id, async () => {
         const result = await putRecent(meta, file, own);
         if (result === 'stored') return;
+        // Nowhere to keep edits either: leaving with unsaved ones now warns first.
+        if (this.#editsTarget?.id === id && this.#editsTarget.docId === docId) this.#editsTarget = null;
         // Not stored, so the address would only claim it vanished after a reload: drop it.
         // Keep the entry's state: from the landing page, Back to start still goes Back to it.
         if (parseAddress(location.hash)?.id === id) history.replaceState(history.state, '', landingUrl());
@@ -196,9 +335,13 @@ class Session {
       initialPage: page - 1,
       initialZoom: existing?.zoom ?? null,
       needsThumbnail: !locked && !existing?.hasThumbnail,
+      storeEdits: !locked,
+      edits: locked ? null : edits,
     };
-    if (outcome.status === 'ok') this.#ready(pending, outcome.info);
-    else await this.#askPassword(pending);
+    if (opened.status === 'ok') {
+      if (!(await this.#claimFor(pending))) return;
+      this.#ready(pending, opened.info);
+    } else await this.#askPassword(pending);
   }
 
   /**
@@ -212,13 +355,19 @@ class Session {
     if (docId !== this.#docCounter) return;
     const recent = await getRecent(id);
     if (docId !== this.#docCounter) return;
+    if (recent === 'busy') {
+      // Likely stored, but another tab is holding up storage: not the same as gone.
+      this.#state = { kind: 'error', message: copy.errorStorageBusy };
+      return;
+    }
     if (!recent) {
       this.#state = { kind: 'error', message: copy.errorNotOnDevice };
       return;
     }
-    const { meta, bytes, handle } = recent;
+    const { meta, bytes, handle, edits } = recent;
     this.#state = { kind: 'loading', name: meta.name, recentId: id };
-    this.#handleCheck = handle ? { size: meta.size, sha256: meta.sha256 } : null;
+    // The file behind the handle may hold the original or the last save (written in place).
+    this.#handleCheck = handle ? fingerprints(meta) : null;
 
     const outcome = await this.#openInEngine(bytes, docId);
     if (!outcome) return;
@@ -232,9 +381,13 @@ class Session {
       initialPage: page ?? meta.page - 1,
       initialZoom: meta.zoom,
       needsThumbnail: !meta.locked && !meta.hasThumbnail,
+      storeEdits: !meta.locked,
+      edits: meta.locked ? null : edits,
     };
-    if (outcome.status === 'ok') this.#ready(pending, outcome.info);
-    else await this.#askPassword(pending);
+    if (outcome.status === 'ok') {
+      if (!(await this.#claimFor(pending))) return;
+      this.#ready(pending, outcome.info);
+    } else await this.#askPassword(pending);
   }
 
   /**
@@ -259,9 +412,11 @@ class Session {
     await clearRecents();
   }
 
-  /** Resolves once every queued storage write (documents, thumbnails, positions) has finished. */
+  /** Resolves once every queued storage write (documents, thumbnails, positions, edits) has finished. */
   async settled(): Promise<void> {
-    while (this.#writes.size > 0) await Promise.all(this.#writes.values());
+    while (this.#writes.size > 0 || this.#editWrites.size > 0) {
+      await Promise.all([...this.#writes.values(), ...this.#editWrites]);
+    }
   }
 
   async submitPassword(password: string): Promise<void> {
@@ -291,14 +446,38 @@ class Session {
    * Saves a full rewrite of the open document. Some originals are never overwritten and get a new
    * copy instead: one that had a password or restrictions (`report (unlocked).pdf`), and one that
    * was signed (the rewrite breaks the signature) or repaired (it may have lost content), named
-   * `report (copy).pdf`. The stored entry then holds what was saved.
+   * `report (copy).pdf`. The edits are drawn into the saved file. The stored entry keeps the
+   * original bytes and its edits (remembering the saved file's hash); without edits, it holds
+   * what was saved.
    */
-  async save(): Promise<void> {
+  save(): Promise<void> {
+    const docId = this.#state.kind === 'ready' ? this.#state.docId : null;
+    const done = this.#saveNow();
+    if (docId !== null) {
+      const run = { docId, done };
+      this.#saveRun = run;
+      void done.then(() => {
+        if (this.#saveRun === run) this.#saveRun = null;
+      });
+    }
+    return done;
+  }
+
+  async #saveNow(): Promise<void> {
     const state = this.#state;
     const engine = this.#engine;
     if (state.kind !== 'ready' || !engine || this.#savingDocId === state.docId) return;
     const { docId, recentId } = state;
     const isCurrent = () => this.#state.kind === 'ready' && this.#state.docId === docId;
+    // What is saved is the edits as they are now; edits made while saving stay unsaved.
+    const model = this.#edits;
+    const objects = model.objects;
+    const revision = model.revision;
+    // Decided now: by the time the file is written the document may have been left. The saved file
+    // has the edits drawn in, so the entry keeps the original and the edits (stored as saved), never
+    // the saved bytes: reopening would draw them twice.
+    const target = this.#editsTarget;
+    const storeOriginal = objects.length > 0 && target !== null && target.id === recentId && target.docId === docId;
     this.#savingDocId = docId;
     this.#saveFailed = false;
     try {
@@ -327,9 +506,13 @@ class Session {
         canShareFiles: canShareFiles(),
         isTouchApple: isTouchApple(),
       });
-      const bytes = await engine.save();
+      const bytes = await engine.save([...objects]);
       // Another file was opened meanwhile; these bytes may belong to either, so drop them.
       if (!isCurrent()) return;
+      // A password document's entry becomes its unlocked original plus the edits (Goal 15), so the
+      // boxes stay boxes. Asked for now, while this document is the one open in the engine.
+      const toUnlocked = info.wasEncrypted && recentId !== null;
+      const original = toUnlocked && objects.length > 0 && !storeOriginal ? engine.original().catch(() => null) : Promise.resolve(null);
       const result = await saveFile(bytes, name, strategy, handle ?? undefined);
       if (result !== 'saved' || !isCurrent() || this.#state.kind !== 'ready') return;
       if (asCopy) this.#state = { ...this.#state, name };
@@ -338,13 +521,41 @@ class Session {
       // refused) leaves the file behind the handle as it was, so it no longer matches what is stored.
       const written = strategy === 'overwrite' ? handle : null;
       // The file on disk now holds exactly what was saved.
-      if (written && this.#handleCheck) this.#handleCheck = { size: bytes.byteLength, sha256: hash };
+      if (written && this.#handleCheck) this.#handleCheck = [{ size: bytes.byteLength, sha256: hash }];
+      if (this.#edits === model) this.#savedRevision = revision;
+      // Only while the document is still the one being edited: otherwise its edits weren't written now.
+      const editsWritten = this.#editsTarget === target ? this.#writeEditsNow() : Promise.resolve(false);
       if (recentId) {
+        // An unlocked copy has no password, so its page count is no longer a secret.
+        const renamed = asCopy ? (unlocked ? { name, locked: false, pageCount: info.pages.length } : { name }) : {};
         this.#queueHashWrite(recentId, async () => {
+          // Another tab edits this document (now, or since this save started): its entry is that tab's.
+          if (this.#handedOver.has(docId)) return;
+          // Only once the edits are stored: the original alone would lose the saved boxes.
+          if (storeOriginal && (await editsWritten)) {
+            await updateRecent(recentId, { ...renamed, savedSha256: hash || null, savedSize: bytes.byteLength }, written);
+            return;
+          }
+          const unlockedOriginal = await original;
+          if (toUnlocked && (objects.length === 0 || unlockedOriginal)) {
+            // Without boxes the saved file is the unlocked original; with them, the worker's decrypted copy.
+            const kept = unlockedOriginal ?? bytes;
+            const keptHash = unlockedOriginal ? await sha256(unlockedOriginal).catch(() => '') : hash;
+            if (!(await replaceBytes(recentId, kept, keptHash, null))) return;
+            await updateRecent(recentId, unlockedOriginal ? { ...renamed, savedSha256: hash || null, savedSize: bytes.byteLength } : renamed);
+            await this.#startStoringEdits(recentId, docId);
+            return;
+          }
+          if (objects.length > 0) {
+            // The entry is about to hold the saved file, boxes drawn in. Any stored edits would draw
+            // them a second time: stop storing them and remove them.
+            if (target && this.#editsTarget === target) this.#editsTarget = null;
+            await removeEdits(recentId);
+          }
           await replaceBytes(recentId, bytes, hash, written);
-          if (!asCopy) return;
-          // An unlocked copy has no password, so its page count is no longer a secret.
-          await updateRecent(recentId, unlocked ? { name, locked: false, pageCount: info.pages.length } : { name });
+          if (asCopy) await updateRecent(recentId, renamed);
+          // replaceBytes dropped the thumbnail; the page shown now is what was saved.
+          if (!info.wasEncrypted) this.#storeThumbnail(recentId, docId, info);
         });
       }
     } catch {
@@ -352,6 +563,19 @@ class Session {
     } finally {
       if (this.#savingDocId === docId) this.#savingDocId = null;
     }
+  }
+
+  /**
+   * Starts storing the open document's edits, for a password document whose entry just became its
+   * unlocked original. Not when another tab holds its edit lock (it switched first): then this tab
+   * keeps not storing them.
+   */
+  async #startStoringEdits(id: string, docId: number): Promise<void> {
+    if (docId !== this.#docCounter || this.#editsTarget !== null || this.#readOnly) return;
+    if (!(await this.#claim(id, docId, 'now')) || docId !== this.#docCounter || this.#readOnly) return;
+    this.#editsTarget = { id, docId };
+    this.#editsFailed = false;
+    await this.#writeEditsNow();
   }
 
   /** Gives up on the file waiting for a password. A file just opened is forgotten again. */
@@ -382,7 +606,7 @@ class Session {
   leave({ push = true }: { push?: boolean } = {}): void {
     const kind = this.#state.kind;
     if (kind === 'empty') return;
-    this.flushPosition();
+    this.flush();
     this.#reset();
     this.#state = { kind: 'empty' };
     if (push) {
@@ -400,7 +624,7 @@ class Session {
   async close(): Promise<void> {
     const kind = this.#state.kind;
     if (kind !== 'ready' && kind !== 'password') return;
-    this.flushPosition();
+    this.flush();
     this.#reset();
     this.#state = { kind: 'empty' };
     await this.#engine?.close().catch(() => {});
@@ -422,6 +646,51 @@ class Session {
     this.#positionChanged(position);
   }
 
+  /**
+   * Writes everything still waiting for a throttle (position and edits). With `hiding`, the tab is
+   * going away (or may be discarded while hidden): edits are also stashed synchronously, since an
+   * IndexedDB write started now may never land.
+   */
+  flush({ hiding = false }: { hiding?: boolean } = {}): void {
+    // Text still being composed in a box is part of the edits from here on.
+    editor.commit();
+    this.flushPosition();
+    if (this.#editsTimer !== null) clearTimeout(this.#editsTimer);
+    this.#editsTimer = null;
+    const target = this.#editsTarget;
+    if (hiding && this.#editsTouched && target && target.docId === this.#docCounter) {
+      const at = editsStamp();
+      stashEdits(target.id, this.#edits.objects, this.dirty, at);
+      this.#editsPending = true;
+      this.#writeEdits(at);
+    } else {
+      this.#writeEdits();
+    }
+  }
+
+  /**
+   * Reloads the page for a newer Leaflet (storage went stale): the edits are stashed first, which
+   * the newer version reads, so the leave-page warning is skipped when they were stashed.
+   */
+  reloadForUpdate(): void {
+    editor.commit();
+    this.flushPosition();
+    const target = this.#editsTarget;
+    let safe = !this.dirty;
+    if (target && target.docId === this.#docCounter) {
+      safe = stashEdits(target.id, this.#edits.objects, this.dirty, editsStamp()) || safe;
+    }
+    this.#unloadPass = safe;
+    location.reload();
+  }
+
+  /** True once, right after reloadForUpdate stashed the edits: the leave-page warning isn't needed. */
+  takeUnloadPass(): boolean {
+    const pass = this.#unloadPass;
+    this.#unloadPass = false;
+    return pass;
+  }
+
   /** Writes a page or zoom change still waiting for the throttle, for example as the tab goes away. */
   flushPosition(): void {
     if (this.#positionTimer !== null) clearTimeout(this.#positionTimer);
@@ -440,6 +709,7 @@ class Session {
     if (info.restricted) all.push(copy.noticeRestricted);
     if (info.wasEncrypted) all.push(copy.noticeUnlocked);
     if (this.#notRemembered === state.docId) all.push(copy.noticeNotRemembered);
+    all.push(...textNotices(this.#edits.objects));
     const shown = all.filter((n) => !this.#dismissed.includes(n));
     // A save error comes first: it is the newest and needs action.
     return this.#saveFailed ? [copy.saveFailed, ...shown] : shown;
@@ -457,7 +727,7 @@ class Session {
 
   /** Starts a new open: earlier results are dropped from here on. Returns its docId. */
   #begin(name: string, recentId: string | null): number {
-    this.flushPosition();
+    this.flush();
     this.#reset();
     this.#state = { kind: 'loading', name, recentId };
     return this.#docCounter;
@@ -474,6 +744,64 @@ class Session {
     this.#notRemembered = null;
     this.#position = null;
     this.#handleCheck = null;
+    if (this.#editsTimer !== null) clearTimeout(this.#editsTimer);
+    this.#editsTimer = null;
+    this.#editsPending = false;
+    this.#editsTouched = false;
+    this.#editsTarget = null;
+    this.#editsFailed = false;
+    this.#edits = this.#newEdits();
+    this.#savedRevision = this.#edits.revision;
+    this.#readOnly = false;
+    this.#takingOver = false;
+    this.#releaseLock();
+    editor.reset();
+  }
+
+  /** A fresh, empty edit model whose changes are stored (once the document is ready). */
+  #newEdits(): EditModel {
+    return new EditModel((model) => {
+      if (model === this.#edits) this.#editsChanged();
+    });
+  }
+
+  /** Writes now if nothing was written in the last EDITS_THROTTLE_MS, otherwise when that ends. */
+  #editsChanged(): void {
+    if (!this.#editsTarget) return;
+    this.#editsPending = true;
+    this.#editsTouched = true;
+    if (this.#editsTimer !== null) return;
+    this.#writeEdits();
+    this.#editsTimer = setTimeout(this.#editsTick, EDITS_THROTTLE_MS);
+  }
+
+  #editsTick = (): void => {
+    this.#editsTimer = null;
+    if (!this.#editsPending) return;
+    this.#writeEdits();
+    this.#editsTimer = setTimeout(this.#editsTick, EDITS_THROTTLE_MS);
+  };
+
+  /** Writes the edits and whether they are saved straight away (after a save, the flag changed). */
+  #writeEditsNow(): Promise<boolean> {
+    if (!this.#editsTarget) return Promise.resolve(false);
+    this.#editsPending = true;
+    this.#editsTouched = true;
+    return this.#writeEdits();
+  }
+
+  /** Writes the edits if a write is pending. Resolves whether it landed (false when nothing was written). */
+  #writeEdits(at?: number): Promise<boolean> {
+    const target = this.#editsTarget;
+    if (!this.#editsPending || !target || target.docId !== this.#docCounter) return Promise.resolve(false);
+    this.#editsPending = false;
+    const result = putEdits(target.id, this.#edits.objects, this.dirty, at);
+    const write = result.then((ok) => {
+      if (this.#editsTarget === target) this.#editsFailed = !ok;
+    });
+    this.#editWrites.add(write);
+    void write.then(() => this.#editWrites.delete(write));
+    return result;
   }
 
   /** Opens `bytes` (transferred) in the engine. Null when the open failed or became stale. */
@@ -533,10 +861,212 @@ class Session {
     const initialPage = Math.max(0, Math.min(pending.initialPage, info.pages.length - 1));
     this.#pending = null;
     this.#fileHandle = handle;
+    if (pending.edits) this.#edits.load(pending.edits.objects);
+    // Edits stored before a reload were unsaved if they were then.
+    this.#savedRevision = pending.edits?.dirty ? UNSAVED : this.#edits.revision;
+    // Never for a document that needed a password: its edits are its content (Goal 15).
+    const storable = recentId !== null && pending.storeEdits && !info.wasEncrypted && this.#notRemembered !== docId;
+    // A read-only tab stores nothing: the tab editing the document does.
+    this.#readOnly = pending.readOnly === true;
+    if (this.#readOnly) {
+      this.#handedOver.add(docId);
+      // The editing tab owns the edits and whether they are saved: a read-only tab is never dirty.
+      this.#savedRevision = this.#edits.revision;
+    }
+    this.#editsTarget = storable && !this.#readOnly ? { id: recentId, docId } : null;
     this.#position = recentId ? { id: recentId, page: initialPage + 1, zoom: initialZoom, dirty: false } : null;
     this.#state = { kind: 'ready', name, info, docId, recentId, initialPage, initialZoom };
     // Not for a document that needed a password: its first page is content of a protected file.
     if (recentId && pending.needsThumbnail && !info.wasEncrypted) this.#storeThumbnail(recentId, docId, info);
+  }
+
+  /**
+   * Takes the open document over from the tab editing it: asks that tab to store its edits and let
+   * go, takes the edit lock (from a tab that doesn't answer within HANDOVER_TIMEOUT_MS too), then
+   * shows the stored edits and edits from here.
+   */
+  async editHere(): Promise<void> {
+    const state = this.#state;
+    const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+    if (state.kind !== 'ready' || !this.#readOnly || this.#takingOver || !state.recentId || !locks) return;
+    const { docId, recentId: id } = state;
+    const isCurrent = () => this.#state.kind === 'ready' && this.#state.docId === docId;
+    this.#takingOver = true;
+    try {
+      let held = false;
+      try {
+        held = (await locks.query()).held?.some((lock) => lock.name === lockName(id)) ?? false;
+      } catch {
+        held = true;
+      }
+      if (held) {
+        const released = new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, HANDOVER_TIMEOUT_MS);
+          this.#releaseWaiters.set(id, () => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+        this.#post({ type: 'release', id });
+        await released;
+        this.#releaseWaiters.delete(id);
+      }
+      if (!isCurrent()) return;
+      // Taken even from a tab that never answered; it becomes read-only once it runs again.
+      if (!(await this.#claim(id, docId, 'steal'))) return;
+      // What the other tab stored as it let go (it may have stashed them).
+      const stored = await getEdits(id);
+      if (!isCurrent()) return;
+      editor.reset();
+      this.#edits.load(stored?.objects ?? []);
+      this.#savedRevision = stored?.dirty ? UNSAVED : this.#edits.revision;
+      this.#editsFailed = false;
+      this.#editsTouched = false;
+      this.#editsPending = false;
+      this.#editsTarget = { id, docId };
+      this.#readOnly = false;
+    } finally {
+      if (isCurrent()) this.#takingOver = false;
+    }
+  }
+
+  /**
+   * Takes the edit lock for a document about to show, unless it has no edits to store (no recent
+   * entry, or a password document). False when the open became stale meanwhile. When another tab
+   * holds the lock past CLAIM_WAIT_MS, `pending` becomes read-only; when it lets go sooner, the
+   * edits it stored are read again.
+   */
+  async #claimFor(pending: Pending): Promise<boolean> {
+    const { recentId: id, docId } = pending;
+    if (!id || !pending.storeEdits) return true;
+    if (await this.#claim(id, docId, 'now')) return docId === this.#docCounter;
+    if (docId !== this.#docCounter) return false;
+    if (await this.#claim(id, docId, 'wait')) {
+      // Let go by a tab that just stored its edits (a reload, or another tab leaving the document).
+      const edits = await getEdits(id);
+      if (docId !== this.#docCounter) return false;
+      pending.edits = edits;
+      return true;
+    }
+    if (docId !== this.#docCounter) return false;
+    pending.readOnly = true;
+    return true;
+  }
+
+  /**
+   * Asks for document `id`'s edit lock: at once or not at all (`now`), waiting up to CLAIM_WAIT_MS
+   * (`wait`), or taken from whichever tab holds it (`steal`). True when held, or when the browser
+   * has no Web Locks (then every tab edits; the last write wins). It is held until #releaseLock.
+   */
+  #claim(id: string, docId: number, mode: 'now' | 'wait' | 'steal'): Promise<boolean> {
+    const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+    if (!locks) return Promise.resolve(true);
+    const options: LockOptions =
+      mode === 'now'
+        ? { ifAvailable: true }
+        : mode === 'steal'
+          ? { steal: true }
+          : typeof AbortSignal.timeout === 'function'
+            ? { signal: AbortSignal.timeout(CLAIM_WAIT_MS) }
+            : { ifAvailable: true };
+    return new Promise<boolean>((resolve) => {
+      let release!: () => void;
+      const held = new Promise<void>((r) => (release = r));
+      const lock = { id, docId, release };
+      locks
+        .request(lockName(id), options, (granted) => {
+          // Not granted, or no longer wanted: let go at once.
+          if (!granted || docId !== this.#docCounter) {
+            resolve(false);
+            return;
+          }
+          this.#releaseLock();
+          this.#lock = lock;
+          resolve(true);
+          return held;
+        })
+        .then(
+          () => {},
+          () => {
+            // Taken by another tab (it waited for this one long enough), or the wait timed out.
+            if (this.#lock === lock) this.#lockLost();
+            resolve(false);
+          },
+        );
+    });
+  }
+
+  #releaseLock(): void {
+    const lock = this.#lock;
+    this.#lock = null;
+    lock?.release();
+  }
+
+  #post(message: TabMessage): void {
+    try {
+      this.#channel?.postMessage(message);
+    } catch {
+      // A closed channel: the other tab takes the lock after its timeout.
+    }
+  }
+
+  #tabMessage(message: TabMessage): void {
+    if (message?.type === 'released') this.#releaseWaiters.get(message.id)?.();
+    else if (message?.type === 'release') void this.#handOver(message.id);
+  }
+
+  /**
+   * Another tab asked to edit the document this tab is editing: typing ends, the edits are stored
+   * (and stashed, in case the write doesn't land), the lock goes, and this tab becomes read-only.
+   */
+  async #handOver(id: string): Promise<void> {
+    let lock = this.#lock;
+    if (!lock || lock.id !== id || lock.docId !== this.#docCounter) return;
+    // A save in progress finishes first, with its entry write, so the edits handed over are stored
+    // as saved and the entry records the saved file. The taker's timeout still bounds the wait.
+    const run = this.#saveRun;
+    if (run && run.docId === lock.docId) await run.done;
+    await this.#writes.get(id);
+    lock = this.#lock;
+    if (!lock || lock.id !== id || lock.docId !== this.#docCounter) return;
+    this.#stopTyping();
+    this.flush({ hiding: true });
+    this.#becomeReadOnly();
+    await Promise.all(this.#editWrites);
+    if (this.#lock === lock) this.#releaseLock();
+    this.#post({ type: 'released', id });
+  }
+
+  /** The lock was taken while this tab didn't answer (frozen in the background): stop editing. */
+  #lockLost(): void {
+    this.#lock = null;
+    // Anything typed since is not stored: the other tab owns the edits now.
+    this.#editsTarget = null;
+    this.#stopTyping();
+    this.#becomeReadOnly();
+  }
+
+  /** Ends typing as Escape would, without leaving an empty box behind. */
+  #stopTyping(): void {
+    editor.commit();
+    const id = editor.editing;
+    if (id !== null) {
+      const obj = this.#edits.objects.find((o) => o.id === id);
+      if (obj && obj.text.trim() === '') this.#edits.remove(id, typingKey(id));
+    }
+    this.#edits.seal();
+    editor.reset();
+  }
+
+  /** From here on this tab only shows the document: nothing is stored, and leaving loses nothing. */
+  #becomeReadOnly(): void {
+    if (this.#editsTimer !== null) clearTimeout(this.#editsTimer);
+    this.#editsTimer = null;
+    this.#editsPending = false;
+    this.#editsTarget = null;
+    this.#savedRevision = this.#edits.revision;
+    this.#readOnly = true;
+    this.#handedOver.add(this.#docCounter);
   }
 
   /** Renders and stores the list's thumbnail for the document now open, and its page count. Best effort. */
@@ -652,13 +1182,40 @@ class Session {
   }
 }
 
+/**
+ * Notices about the text boxes' characters: a box drawn in a fallback font names both fonts, and
+ * characters no bundled font has get one notice for the whole document. Each message once.
+ */
+function textNotices(objects: readonly PageObject[]): string[] {
+  const out = new Set<string>();
+  let unsupported = false;
+  for (const obj of objects) {
+    const layout = layoutFor(obj);
+    if (layout.missing.length > 0) unsupported = true;
+    if (layout.font !== obj.style.font) out.add(copy.noticeFallbackFont(fontInfo(obj.style.font).name, fontInfo(layout.font).name));
+  }
+  return unsupported ? [...out, copy.noticeUnsupportedScript] : [...out];
+}
+
+/** What the file behind an entry's handle may hold: the stored original, or the last save written in place. */
+function fingerprints(meta: RecentMetaV2): Fingerprint[] {
+  const known: Fingerprint[] = [{ size: meta.size, sha256: meta.sha256 }];
+  if (meta.savedSha256 && meta.savedSize !== null) known.push({ size: meta.savedSize, sha256: meta.savedSha256 });
+  return known;
+}
+
 /** True when the file behind `handle` still holds what was stored. */
-async function handleMatches(handle: FileSystemFileHandle, stored: { size: number; sha256: string }): Promise<boolean> {
+async function handleMatches(handle: FileSystemFileHandle, stored: Fingerprint[]): Promise<boolean> {
   try {
     return await matchesStored(await handle.getFile(), stored);
   } catch {
     return false;
   }
+}
+
+/** The Web Lock a tab holds while it edits document `id`. */
+function lockName(id: string): string {
+  return `leaflet-doc-${id}`;
 }
 
 /** History state for a document entry pushed from the landing page, so leaving can go Back to it. */

@@ -68,6 +68,14 @@ export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDoc
         const bytes = saveWithObjects(original, request.objects, fonts);
         return { value: bytes, transfer: [bytes.buffer] };
       }
+      case 'original': {
+        // A copy: saves keep starting from the dispatcher's own.
+        current();
+        if (notSavable !== null) throw new Error(`This document can't be saved: ${notSavable}`);
+        if (!original) throw new Error('No document is open');
+        const bytes = original.slice();
+        return { value: bytes, transfer: [bytes.buffer] };
+      }
       case 'fonts':
         for (const [key, bytes] of Object.entries(request.files)) {
           // Named by its PostScript name, which becomes its BaseFont in saved PDFs.

@@ -3,7 +3,7 @@
   import { onDestroy, onMount, tick } from 'svelte';
   import copy from '../app/copy';
   import { session } from '../app/session.svelte';
-  import { getThumbnail, listRecents, type RecentMeta } from '../recents/store';
+  import { getThumbnail, listRecents, type RecentListing } from '../recents/store';
   import { relativeTime } from '../recents/time';
 
   type Props = {
@@ -17,7 +17,7 @@
 
   let { onopen, onempty, disabled = false }: Props = $props();
 
-  let entries = $state<RecentMeta[]>([]);
+  let entries = $state<RecentListing[]>([]);
   /** Object URLs of the loaded thumbnails, by document id. */
   let thumbnails = $state<Record<string, string>>({});
   /** Ticks every minute so "Opened 5 minutes ago" stays true while the page is open. */
@@ -51,6 +51,7 @@
 
   async function remove(id: string): Promise<void> {
     const index = entries.findIndex((r) => r.id === id);
+    if (entries[index]?.unsaved && !confirm(copy.confirmRemoveUnsaved)) return;
     entries = entries.filter((r) => r.id !== id);
     if (thumbnails[id]) forget(id, thumbnails[id]);
     await focusAfterRemoving(index);
@@ -59,6 +60,7 @@
   }
 
   async function clearAll(): Promise<void> {
+    if (entries.some((r) => r.unsaved) && !confirm(copy.confirmClearUnsaved)) return;
     entries = [];
     for (const [id, url] of Object.entries(thumbnails)) forget(id, url);
     await focusAfterRemoving(0);

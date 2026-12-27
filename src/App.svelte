@@ -4,10 +4,15 @@
   import { onMount, tick } from 'svelte';
   import { startRouter } from './app/router';
   import { session } from './app/session.svelte';
+  import { deselect, endEditing, forgetMissing, nudge, objectById, redo, removeSelected, toggleUnderline, undo } from './edit/actions';
+  import { editor } from './edit/editor.svelte';
+  import ObjectLayer from './edit/ObjectLayer.svelte';
+    import { isTypingTarget, matchShortcut } from './edit/shortcuts';
   import { onDropFile, onLaunchFile, pickFile, PDF_ACCEPT } from './files/open';
   import Landing from './landing/Landing.svelte';
   import { isOpenShortcut } from './landing/shortcut';
   import EditorBar from './ui/EditorBar.svelte';
+  import FormatBar from './edit/FormatBar.svelte';
   import Notice from './ui/Notice.svelte';
   import PasswordDialog from './ui/PasswordDialog.svelte';
   import PwaStatus from './ui/PwaStatus.svelte';
@@ -48,11 +53,72 @@
 
   // Cmd+O or Ctrl+O opens Leaflet's picker instead of the browser's own Open dialog.
   function keydown(event: KeyboardEvent) {
-    if (!isOpenShortcut(event, navigator.platform)) return;
-    event.preventDefault();
-    // The password dialog is modal, so finish or cancel it first; and let an opening file finish.
-    if (current.kind !== 'password' && current.kind !== 'loading' && !event.repeat) void open();
+    if (isOpenShortcut(event, navigator.platform)) {
+      event.preventDefault();
+      // The password dialog is modal, so finish or cancel it first; and let an opening file finish.
+      if (current.kind !== 'password' && current.kind !== 'loading' && !event.repeat) void open();
+      return;
+    }
+    if (viewing) editingKey(event);
   }
+
+  /** The editing shortcuts, while a document is open. */
+  function editingKey(event: KeyboardEvent) {
+    // Another tab edits the document: nothing here changes it.
+    if (event.defaultPrevented || session.readOnly) return;
+    const action = matchShortcut(event, navigator.platform);
+    if (!action) return;
+    const target = event.target as Element | null;
+    const inBox = target instanceof Element && target.closest('[data-text-editor]') !== null;
+    // Fields keep their own keys, undo included; the box being typed in only gives up undo, redo and underline.
+    if (isTypingTarget(target) && !(inBox && (action === 'undo' || action === 'redo' || action === 'underline'))) return;
+    // Text an input method is still composing belongs to it.
+    if (event.isComposing) return;
+    switch (action) {
+      case 'undo':
+      case 'redo':
+        event.preventDefault();
+        if (action === 'undo') undo();
+        else redo();
+        return;
+      case 'underline':
+        // Only with a box selected: otherwise the browser's own shortcut stands.
+        if (toggleUnderline()) event.preventDefault();
+        return;
+      case 'delete':
+        if (editor.selected === null) return;
+        event.preventDefault();
+        removeSelected();
+        return;
+      case 'tool-text':
+        event.preventDefault();
+        editor.setTool(editor.tool === 'text' ? 'select' : 'text');
+        return;
+      case 'escape':
+        if (editor.editing !== null) endEditing();
+        else if (editor.selected !== null) deselect();
+        else if (editor.tool !== 'select') editor.setTool('select');
+        else return;
+        event.preventDefault();
+        return;
+      default: {
+        if (editor.selected === null) return;
+        event.preventDefault();
+        const by = event.shiftKey ? 10 : 1;
+        const [dx, dy] = { 'nudge-up': [0, -by], 'nudge-down': [0, by], 'nudge-left': [-by, 0], 'nudge-right': [by, 0] }[action];
+        nudge(dx, dy);
+      }
+    }
+  }
+
+  /** The selected box, for the format row. */
+  const selectedObject = $derived(viewing ? objectById(editor.selected) : undefined);
+
+  // An undo, a redo or another tab's edits can take the selected box away.
+  $effect(() => {
+    void session.edits.objects;
+    forgetMissing();
+  });
 
   // Back to the landing page, with focus on the way to open another file. The document stays
   // remembered, and the engine frees it in the background.
@@ -64,6 +130,20 @@
 
   // The address names the document to show: on load, and on Back and Forward.
   onMount(() => startRouter());
+
+  // Edits that can't be stored (a password document, storage off or full) would be lost by leaving:
+  // the browser asks first. Only listening while that is so, since the listener alone can keep
+  // some browsers from caching the page for Back and Forward.
+  $effect(() => {
+    if (!session.unsafeToLeave) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      if (session.takeUnloadPass()) return;
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  });
 
   // A PDF opened with the installed app from the operating system.
   onLaunchFile((picked) => void session.openFile(picked.file, picked.handle));
@@ -89,30 +169,51 @@
       onsave={() => void session.save()}
       onfit={() => viewer?.fitWidth()}
       onclose={() => void leave()}
+      tool={editor.tool}
+      ontool={(tool, keep) => {
+        if (session.readOnly) return;
+        if (tool === 'text') endEditing();
+        editor.setTool(tool, keep);
+      }}
+      canUndo={session.edits.canUndo}
+      canRedo={session.edits.canRedo}
+      onundo={undo}
+      onredo={redo}
+      readOnly={session.readOnly}
     />
+    <!-- Under the top bar on wide screens; over the bottom tool bar on phones (it orders itself last). -->
+    <FormatBar obj={selectedObject} disabled={session.readOnly} />
     <main class="content">
-      {#if notices.length > 0}
+      {#if notices.length > 0 || session.readOnly}
         <div class="notices">
+          {#if session.readOnly}
+            <!-- Not dismissable: it says why the tools are disabled, and offers the way out. -->
+            <Notice
+              message={copy.readOnlyOtherTab}
+              action={{ label: copy.editHereInstead, onclick: () => void session.editHere(), busy: session.takingOver }}
+            />
+          {/if}
           {#each notices as notice (notice)}
             <Notice message={notice} ondismiss={() => session.dismissNotice(notice)} />
           {/each}
         </div>
       {/if}
-      <div class="workspace">
-        <div class="viewer">
-          <Viewer
-            bind:this={viewer}
-            bind:zoom
-            engine={session.engine}
-            pages={current.info.pages}
-            docId={current.docId}
-            initialPage={current.initialPage}
-            initialZoom={current.initialZoom}
-            onpagechange={(index) => session.pageChanged(index)}
-            onzoomchange={(z) => session.zoomChanged(z)}
-          />
-        </div>
-        <!-- Stage 2: the properties panel for the selection goes here, as an <aside> right of the viewer. -->
+      <div class="viewer">
+        <Viewer
+          bind:this={viewer}
+          bind:zoom
+          engine={session.engine}
+          pages={current.info.pages}
+          docId={current.docId}
+          initialPage={current.initialPage}
+          initialZoom={current.initialZoom}
+          onpagechange={(index) => session.pageChanged(index)}
+          onzoomchange={(z) => session.zoomChanged(z)}
+        >
+          {#snippet overlay(index: number, scale: number)}
+            <ObjectLayer {index} page={current.info.pages[index]} {scale} />
+          {/snippet}
+        </Viewer>
       </div>
     </main>
     {#if dragging}
@@ -176,12 +277,6 @@
     padding: 0.5rem;
     padding-left: calc(0.5rem + env(safe-area-inset-left));
     padding-right: calc(0.5rem + env(safe-area-inset-right));
-  }
-
-  .workspace {
-    flex: 1;
-    min-height: 0;
-    display: flex;
   }
 
   .viewer {

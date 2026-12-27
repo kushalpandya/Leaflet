@@ -1,14 +1,17 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import type { PageBox } from './layout';
 
   type Props = {
     box: PageBox;
     /** The page image to show, or null to show only the sized placeholder. Owned by the Viewer's cache. */
     bitmap: ImageBitmap | null;
+    /** Drawn over the page (the objects added to it). */
+    children?: Snippet;
   };
 
-  let { box, bitmap }: Props = $props();
+  let { box, bitmap, children }: Props = $props();
 
   let canvas = $state<HTMLCanvasElement | null>(null);
   let painted = $state(false);
@@ -47,6 +50,7 @@
   {#if bitmap}
     <canvas bind:this={canvas}></canvas>
   {/if}
+  {@render children?.()}
 </div>
 
 <style>

@@ -2,13 +2,14 @@
 // Recent documents kept in this browser: the original bytes in the Origin Private File System, and
 // the metadata, thumbnail and file handle in IndexedDB. Storage is best effort: nothing here throws.
 // Reads resolve null or an empty list and writes resolve false when the browser refuses.
+import type { PageObject } from '../engine/types';
 import { sha256 } from './hash';
-import { fitsAfter, pickEvictions, writeThenEvict } from './policy';
+import { fitsAfter, oldEnoughToSweep, pickEvictions, writeThenEvict } from './policy';
 
 export { sha256 };
 
-/** One remembered document. `page` is the 1-based page last read, as in its address. */
-export type RecentMeta = {
+/** One remembered document, as version 1 (plan 1c) stored it. `page` is the 1-based page last read. */
+export type RecentMetaV1 = {
   v: 1;
   id: string;
   name: string;
@@ -23,14 +24,47 @@ export type RecentMeta = {
   hasThumbnail: boolean;
 };
 
+/**
+ * Version 2 (stage 2a): a document saved with edits keeps its original bytes (the edits are stored
+ * beside it, see StoredEdits), and remembers the last saved file's hash and size, so opening either
+ * file from disk finds the entry. Both null when the stored bytes are what was last saved.
+ */
+export type RecentMetaV2 = Omit<RecentMetaV1, 'v'> & {
+  v: 2;
+  savedSha256: string | null;
+  savedSize: number | null;
+};
+
+/** Any stored version. Read through `toCurrent`; every function here returns the current version. */
+export type RecentMeta = RecentMetaV1 | RecentMetaV2;
+
+/** A listed document, with whether its stored edits are unsaved. */
+export type RecentListing = RecentMetaV2 & { unsaved: boolean };
+
+/**
+ * A document's edits, kept in their own store (key: the document's id) so writing them is one put
+ * that needs no read first. `dirty` is true when they differ from what was last saved. `at` orders
+ * writes, so the newer of the stored copy and the stash (see stashEdits) wins.
+ */
+export type StoredEdits = { v: 2; objects: PageObject[]; dirty: boolean; at: number };
+
+/** An entry of any version as the current version. Older rows are upgraded when they are next written. */
+export function toCurrent(meta: RecentMeta): RecentMetaV2 {
+  if (meta.v === 2) return meta;
+  return { ...meta, v: 2, savedSha256: null, savedSize: null };
+}
+
 /** What IndexedDB holds per document: the metadata plus the file handle, where the browser has one. */
 type Row = RecentMeta & { handle: FileSystemFileHandle | null };
-type Patch = Partial<Omit<RecentMeta, 'v' | 'id'>>;
+type CurrentRow = RecentMetaV2 & { handle: FileSystemFileHandle | null };
+type Patch = Partial<Omit<RecentMetaV2, 'v' | 'id'>>;
 
 const DB_NAME = 'leaflet';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const RECENTS = 'recents';
 const THUMBNAILS = 'thumbnails';
+/** Edits per document (StoredEdits). New in version 2. */
+const EDITS = 'edits';
 /** Bytes for browsers whose Origin Private File System can't write (Safari before 26, some private modes). */
 const FILES = 'files';
 const DIRECTORY = 'recents';
@@ -42,45 +76,147 @@ const writing = new Set<string>();
 export type PutResult = 'stored' | 'full' | 'failed';
 
 let opening: Promise<IDBDatabase> | null = null;
+/**
+ * The open connection, once there is one, so a transaction can start in the same task as the
+ * caller: a write made while the tab is going away (pagehide) must not wait for a promise to settle.
+ */
+let connected: IDBDatabase | null = null;
+
+/** How long to wait for another tab's turn with the recents before going ahead without it. */
+const LOCK_TIMEOUT_MS = 3000;
 
 /**
- * Runs `body` while no other tab of this origin is adding a document or sweeping, so one tab's
- * sweep never deletes another's bytes mid-write and two tabs adding at once still keep at most
- * MAX_RECENTS. Without the Web Locks API it just runs.
+ * Runs `body` while no other tab of this origin is adding a document, sweeping or clearing, so one
+ * tab's sweep never deletes another's bytes mid-write and two tabs adding at once still keep at
+ * most MAX_RECENTS. A tab stalled holding the lock (frozen in the background) can't hold up opening:
+ * after LOCK_TIMEOUT_MS this runs anyway. Without the Web Locks API it just runs.
  */
 async function exclusive<T>(body: () => Promise<T>): Promise<T> {
   const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
   if (!locks || typeof locks.request !== 'function') return body();
+  const signal = typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(LOCK_TIMEOUT_MS) : undefined;
   let result!: T;
-  await locks.request('leaflet-recents', async () => {
-    result = await body();
-  });
+  let ran = false;
+  try {
+    await locks.request('leaflet-recents', signal ? { signal } : {}, async () => {
+      ran = true;
+      result = await body();
+    });
+  } catch (err) {
+    // Only a lock that never came is run without it; a failing body is the caller's to handle.
+    if (ran) throw err;
+    return body();
+  }
   return result;
 }
 
+/** Set once another tab upgraded the database past this version: this tab can't store anything now. */
+let stale = false;
+const staleListeners = new Set<() => void>();
+
+/** True once a newer Leaflet in another tab upgraded storage, so this tab's changes can't be stored. */
+export function storageStale(): boolean {
+  return stale;
+}
+
+/** Calls `listener` when storage goes stale (see storageStale). Returns a function that stops listening. */
+export function onStorageStale(listener: () => void): () => void {
+  staleListeners.add(listener);
+  return () => staleListeners.delete(listener);
+}
+
+function markStale(): void {
+  if (stale) return;
+  stale = true;
+  for (const listener of staleListeners) listener();
+}
+
+/** How long an open may stay blocked (another tab, perhaps frozen, holding an older connection) before it fails. */
+const BLOCKED_TIMEOUT_MS = 3000;
+
+/**
+ * Set while an open has been blocked longer than BLOCKED_TIMEOUT_MS. That open stays pending (a
+ * second open would only queue behind it and never hear `blocked`), and every call fails at once
+ * until it settles: a late success is adopted as the connection.
+ */
+let blocked = false;
+
+/** True while another tab is holding up storage (see `blocked`). */
+export function storageBusy(): boolean {
+  return blocked;
+}
+
+function busyError(): DOMException {
+  return new DOMException('Another tab is holding the database', 'TimeoutError');
+}
+
+/** Makes `db` the connection: reopened next time if another tab upgrades past it or it is lost. */
+function adopt(db: IDBDatabase): void {
+  // An upgrade past this version means this (older) tab can no longer open it at all.
+  db.onversionchange = (event) => {
+    db.close();
+    opening = null;
+    connected = null;
+    if (event.newVersion !== null && event.newVersion > DB_VERSION) markStale();
+  };
+  db.onclose = () => {
+    opening = null;
+    connected = null;
+  };
+  connected = db;
+}
+
 function database(): Promise<IDBDatabase> {
+  if (blocked) return Promise.reject(busyError());
   if (!opening) {
     opening = new Promise<IDBDatabase>((resolve, reject) => {
       const request = indexedDB.open(DB_NAME, DB_VERSION);
-      request.onupgradeneeded = () => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      // An upgrade waits until every other tab closes its connection. A frozen tab never does, so
+      // after a while callers stop waiting (they store nothing) while this open stays pending.
+      request.onblocked = () => {
+        timer ??= setTimeout(() => {
+          blocked = true;
+          reject(busyError());
+        }, BLOCKED_TIMEOUT_MS);
+      };
+      request.onupgradeneeded = (event) => {
         const db = request.result;
-        db.createObjectStore(RECENTS, { keyPath: 'id' }).createIndex('sha256', 'sha256');
-        db.createObjectStore(THUMBNAILS);
-        db.createObjectStore(FILES);
+        // Only what each version added, so existing stores and rows are kept.
+        if (event.oldVersion < 1) {
+          db.createObjectStore(RECENTS, { keyPath: 'id' }).createIndex('sha256', 'sha256');
+          db.createObjectStore(THUMBNAILS);
+          db.createObjectStore(FILES);
+        }
+        if (event.oldVersion < 2) {
+          // Rows are upgraded lazily (toCurrent); rows without a saved hash are simply not in the index.
+          request.transaction!.objectStore(RECENTS).createIndex('savedSha256', 'savedSha256');
+          db.createObjectStore(EDITS);
+        }
       };
       request.onsuccess = () => {
+        clearTimeout(timer);
         const db = request.result;
-        // Another tab upgrading the schema, or the browser dropping the connection: reopen next time.
-        db.onversionchange = () => {
-          db.close();
-          opening = null;
-        };
-        db.onclose = () => (opening = null);
+        adopt(db);
+        if (blocked) {
+          // Unblocked after callers gave up: from now on they use this connection.
+          blocked = false;
+          opening = Promise.resolve(db);
+        }
         resolve(db);
       };
-      request.onerror = () => reject(request.error);
+      request.onerror = () => {
+        clearTimeout(timer);
+        blocked = false;
+        // The database is at a newer version than this code knows: a newer Leaflet upgraded it.
+        if (request.error?.name === 'VersionError') markStale();
+        reject(request.error);
+      };
     });
-    opening.catch(() => (opening = null));
+    const attempt = opening;
+    attempt.catch(() => {
+      if (opening === attempt) opening = null;
+    });
   }
   return opening;
 }
@@ -91,7 +227,7 @@ async function transact<T>(
   mode: IDBTransactionMode,
   body: (tx: IDBTransaction) => IDBRequest<T> | void,
 ): Promise<T> {
-  const db = await database();
+  const db = connected ?? (await database());
   return new Promise<T>((resolve, reject) => {
     const tx = db.transaction(stores, mode);
     let request: IDBRequest<T> | void;
@@ -108,9 +244,9 @@ async function transact<T>(
   });
 }
 
-function withoutHandle(row: Row): RecentMeta {
+function withoutHandle(row: Row): RecentMetaV2 {
   const { handle: _, ...meta } = row;
-  return meta;
+  return toCurrent(meta);
 }
 
 async function allRows(): Promise<Row[]> {
@@ -122,7 +258,7 @@ async function getRow(id: string): Promise<Row | undefined> {
 }
 
 /** Writes a row; a handle the browser can't store is dropped rather than losing the row. */
-async function putRow(row: Row): Promise<void> {
+async function putRow(row: CurrentRow): Promise<void> {
   try {
     await transact(RECENTS, 'readwrite', (tx) => void tx.objectStore(RECENTS).put(row));
   } catch (err) {
@@ -167,13 +303,15 @@ async function writeBytes(id: string, data: Uint8Array | Blob): Promise<void> {
   }
   // A Blob first: Safari keeps it on disk, without reading the file into memory here. Some
   // IndexedDB implementations (Playwright's WebKit) refuse Blobs, so then the bytes themselves.
+  // Wrapped with the time written, so the orphan sweep can leave bytes another tab is still storing.
   const blob = data instanceof Blob ? data : new Blob([data as Uint8Array<ArrayBuffer>]);
   try {
-    await transact(FILES, 'readwrite', (tx) => void tx.objectStore(FILES).put(blob, id));
+    const stored: StoredBytes = { at: Date.now(), data: blob };
+    await transact(FILES, 'readwrite', (tx) => void tx.objectStore(FILES).put(stored, id));
   } catch (err) {
     if (isQuotaError(err)) throw err;
-    const buffer = await toBuffer(data);
-    await transact(FILES, 'readwrite', (tx) => void tx.objectStore(FILES).put(buffer, id));
+    const stored: StoredBytes = { at: Date.now(), data: await toBuffer(data) };
+    await transact(FILES, 'readwrite', (tx) => void tx.objectStore(FILES).put(stored, id));
   }
   // The new bytes are in IndexedDB; reading prefers the private file system, so its old copy goes.
   // If it won't go, undo the new copy instead, so reading never returns bytes the entry doesn't describe.
@@ -201,6 +339,18 @@ function isQuotaError(err: unknown): boolean {
   return err instanceof DOMException && err.name === 'QuotaExceededError';
 }
 
+/**
+ * Bytes in the `files` store: `{ at, data }` with the time written. Version 1 stored the Blob or
+ * ArrayBuffer bare, which reading still accepts (with no time, so the sweep treats it as old).
+ */
+type StoredBytes = { at: number; data: Blob | ArrayBuffer };
+type AnyStoredBytes = StoredBytes | Blob | ArrayBuffer;
+
+function unwrapBytes(stored: AnyStoredBytes): { at: number | null; data: Blob | ArrayBuffer } {
+  if (stored instanceof Blob || stored instanceof ArrayBuffer) return { at: null, data: stored };
+  return { at: typeof stored.at === 'number' ? stored.at : null, data: stored.data };
+}
+
 async function readBytes(id: string): Promise<Uint8Array | null> {
   try {
     const file = await (await directory()).getFileHandle(id);
@@ -209,9 +359,10 @@ async function readBytes(id: string): Promise<Uint8Array | null> {
     // Not in the private file system: perhaps stored in IndexedDB instead.
   }
   try {
-    const stored = await transact<Blob | ArrayBuffer | undefined>(FILES, 'readonly', (tx) => tx.objectStore(FILES).get(id));
-    if (stored instanceof Blob) return new Uint8Array(await stored.arrayBuffer());
-    return stored ? new Uint8Array(stored) : null;
+    const stored = await transact<AnyStoredBytes | undefined>(FILES, 'readonly', (tx) => tx.objectStore(FILES).get(id));
+    if (!stored) return null;
+    const { data } = unwrapBytes(stored);
+    return new Uint8Array(data instanceof Blob ? await data.arrayBuffer() : data);
   } catch {
     return null;
   }
@@ -225,27 +376,184 @@ async function removeFile(id: string): Promise<void> {
   }
 }
 
-/** Every remembered document, most recently opened first. */
-export async function listRecents(): Promise<RecentMeta[]> {
+/** The newest `dirty` flag per document, from stored edits and stashes. */
+async function unsavedFlags(): Promise<Map<string, boolean>> {
+  const latest = new Map<string, { dirty: boolean; at: number }>();
   try {
-    return (await allRows()).map(withoutHandle).sort((a, b) => b.openedAt - a.openedAt);
+    await transact(EDITS, 'readonly', (tx) => {
+      const cursor = tx.objectStore(EDITS).openCursor();
+      cursor.onsuccess = () => {
+        const at = cursor.result;
+        if (!at) return;
+        if (isEdits(at.value)) latest.set(String(at.key), { dirty: at.value.dirty, at: at.value.at });
+        at.continue();
+      };
+    });
+  } catch {
+    // Only the stashes are known.
+  }
+  for (const id of stashedIds()) {
+    const stash = readStash(id);
+    if (stash && stash.at > (latest.get(id)?.at ?? -Infinity)) latest.set(id, stash);
+  }
+  return new Map([...latest].map(([id, { dirty }]) => [id, dirty]));
+}
+
+/** Every remembered document, most recently opened first. */
+export async function listRecents(): Promise<RecentListing[]> {
+  try {
+    const rows = await allRows();
+    const unsaved = await unsavedFlags();
+    return rows
+      .map((row) => ({ ...withoutHandle(row), unsaved: unsaved.get(row.id) ?? false }))
+      .sort((a, b) => b.openedAt - a.openedAt);
   } catch {
     return [];
   }
 }
 
+/**
+ * A remembered document with its bytes and edits. Null when it isn't stored (or storage fails);
+ * 'busy' when another tab is holding up storage, so it may well be stored but can't be read now.
+ */
 export async function getRecent(
   id: string,
-): Promise<{ meta: RecentMeta; bytes: Uint8Array; handle: FileSystemFileHandle | null } | null> {
+): Promise<{ meta: RecentMetaV2; bytes: Uint8Array; handle: FileSystemFileHandle | null; edits: StoredEdits | null } | null | 'busy'> {
   try {
     const row = await getRow(id);
     if (!row) return null;
     const bytes = await readBytes(id);
     if (!bytes) return null;
-    return { meta: withoutHandle(row), bytes, handle: row.handle ?? null };
+    return { meta: withoutHandle(row), bytes, handle: row.handle ?? null, edits: await getEdits(id) };
+  } catch {
+    return blocked ? 'busy' : null;
+  }
+}
+
+/**
+ * A document's edits, or null when it has none (or storage fails): the stored copy, or the stash
+ * when that is newer (then it is stored now, and the stash goes once that lands).
+ */
+export async function getEdits(id: string): Promise<StoredEdits | null> {
+  let stored: StoredEdits | null = null;
+  try {
+    const row = await transact<StoredEdits | undefined>(EDITS, 'readonly', (tx) => tx.objectStore(EDITS).get(id));
+    if (isEdits(row)) stored = row;
+  } catch {
+    // Perhaps the stash has them.
+  }
+  const stash = readStash(id);
+  // Later writes must order after anything already written (another tab's clock may run ahead).
+  lastStamp = Math.max(lastStamp, stored?.at ?? 0, stash?.at ?? 0);
+  if (stash && (!stored || stash.at > stored.at)) {
+    // Moved into IndexedDB; putEdits removes the stash only once that has landed.
+    void putEdits(id, stash.objects, stash.dirty, stash.at);
+    return stash;
+  }
+  return stored;
+}
+
+/** A new write order stamp: the time, but always later than the last one. */
+let lastStamp = 0;
+export function editsStamp(): number {
+  lastStamp = Math.max(Date.now(), lastStamp + 1);
+  return lastStamp;
+}
+
+/**
+ * Stores a document's edits, replacing any stored before unless those are newer (by `at`): read and
+ * write in one transaction, so a late write (from a tab frozen in the background, say) never
+ * replaces newer edits; it is dropped and counts as stored. Once it lands, a stash at least as old is
+ * removed. Edits written for a document that is removed meanwhile are swept away on a later start.
+ * False when the browser refused.
+ */
+export async function putEdits(id: string, objects: PageObject[], dirty: boolean, at = editsStamp()): Promise<boolean> {
+  try {
+    const stored: StoredEdits = { v: 2, objects, dirty, at };
+    await transact(EDITS, 'readwrite', (tx) => {
+      const store = tx.objectStore(EDITS);
+      const existing = store.get(id);
+      existing.onsuccess = () => {
+        const row: unknown = existing.result;
+        if (!(isEdits(row) && row.at > at)) store.put(stored, id);
+        tx.commit?.();
+      };
+    });
+  } catch {
+    return false;
+  }
+  const stash = readStash(id);
+  if (stash && stash.at <= at) removeStash(id);
+  return true;
+}
+
+/** Forgets a document's stored and stashed edits. */
+export async function removeEdits(id: string): Promise<void> {
+  removeStash(id);
+  try {
+    await transact(EDITS, 'readwrite', (tx) => void tx.objectStore(EDITS).delete(id));
+  } catch {
+    // Best effort.
+  }
+}
+
+/** localStorage keys of stashed edits: this plus the document's id. */
+const STASH_PREFIX = 'leaflet.edits.';
+
+/**
+ * Keeps a document's edits in localStorage, synchronously, for a tab that is going away: browsers
+ * (Chromium, WebKit) drop IndexedDB writes started as a page unloads, but keep localStorage. Read
+ * back by getEdits, which moves them into IndexedDB. Never for a document that needed a password.
+ * The key and JSON format (StoredEdits) are a contract: newer versions must keep reading them, since
+ * a tab reloading onto a newer Leaflet hands its edits over this way. True when stashed.
+ */
+export function stashEdits(id: string, objects: PageObject[], dirty: boolean, at: number): boolean {
+  try {
+    const stash: StoredEdits = { v: 2, objects, dirty, at };
+    localStorage.setItem(STASH_PREFIX + id, JSON.stringify(stash));
+    return true;
+  } catch {
+    // Blocked or full: the IndexedDB write may still land.
+    return false;
+  }
+}
+
+function readStash(id: string): StoredEdits | null {
+  try {
+    const text = localStorage.getItem(STASH_PREFIX + id);
+    const stash: unknown = text === null ? null : JSON.parse(text);
+    return isEdits(stash) ? stash : null;
   } catch {
     return null;
   }
+}
+
+function removeStash(id: string): void {
+  try {
+    localStorage.removeItem(STASH_PREFIX + id);
+  } catch {
+    // Blocked: nothing could be stashed either.
+  }
+}
+
+/** Ids with stashed edits. */
+function stashedIds(): string[] {
+  try {
+    return Object.keys(localStorage)
+      .filter((key) => key.startsWith(STASH_PREFIX))
+      .map((key) => key.slice(STASH_PREFIX.length));
+  } catch {
+    return [];
+  }
+}
+
+function isEdits(value: unknown): value is StoredEdits {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    Array.isArray((value as StoredEdits).objects) &&
+    typeof (value as StoredEdits).at === 'number'
+  );
 }
 
 /** Whether a document is remembered. False when storage fails too. */
@@ -257,13 +565,18 @@ export async function hasRecent(id: string): Promise<boolean> {
   }
 }
 
-export async function findBySha(sha256: string): Promise<RecentMeta | null> {
+/**
+ * The document whose stored bytes, or last saved file, have this hash. Compare its `sha256` to tell
+ * which: a match on the saved file means the stored bytes are the original, without the edits drawn in.
+ */
+export async function findBySha(sha256: string): Promise<RecentMetaV2 | null> {
   if (!sha256) return null;
   try {
-    const row = await transact<Row | undefined>(RECENTS, 'readonly', (tx) =>
-      tx.objectStore(RECENTS).index('sha256').get(sha256),
-    );
-    return row ? withoutHandle(row) : null;
+    for (const index of ['sha256', 'savedSha256']) {
+      const row = await transact<Row | undefined>(RECENTS, 'readonly', (tx) => tx.objectStore(RECENTS).index(index).get(sha256));
+      if (row) return withoutHandle(row);
+    }
+    return null;
   } catch {
     return null;
   }
@@ -277,7 +590,7 @@ export async function findBySha(sha256: string): Promise<RecentMeta | null> {
  * written without another copy in memory.
  */
 export async function putRecent(
-  meta: RecentMeta,
+  meta: RecentMetaV2,
   bytes: Uint8Array | Blob,
   handle: FileSystemFileHandle | null,
 ): Promise<PutResult> {
@@ -289,13 +602,17 @@ export async function putRecent(
 }
 
 async function putRecentNow(
-  meta: RecentMeta,
+  meta: RecentMetaV2,
   bytes: Uint8Array | Blob,
   handle: FileSystemFileHandle | null,
 ): Promise<PutResult> {
   let evictions: string[];
   try {
-    const others = (await allRows()).filter((row) => row.id !== meta.id);
+    const unsaved = await unsavedFlags();
+    // Documents with unsaved edits are never evicted (pickEvictions).
+    const others = (await allRows())
+      .filter((row) => row.id !== meta.id)
+      .map((row) => ({ id: row.id, openedAt: row.openedAt, size: row.size, unsaved: unsaved.get(row.id) ?? false }));
     const estimate = await storageEstimate();
     evictions = pickEvictions(others, meta.size, estimate);
     if (!fitsAfter(others, evictions, meta.size, estimate)) return 'full';
@@ -324,26 +641,41 @@ export async function updateRecent(id: string, patch: Patch, handle?: FileSystem
   try {
     const row = await getRow(id);
     if (!row) return;
-    await putRow({ ...row, ...patch, ...(handle === undefined ? {} : { handle }) });
+    const { handle: stored, ...meta } = row;
+    await putRow({ ...toCurrent(meta), ...patch, handle: handle === undefined ? (stored ?? null) : handle });
   } catch {
     // Best effort.
   }
 }
 
-/** Swaps the stored bytes for a document that was saved, so the entry matches what is on disk. */
+/**
+ * Swaps the stored bytes for a document that was saved, so the entry matches what is on disk. Its
+ * thumbnail goes too (the save may have changed page 1), so the next open makes a fresh one.
+ * Resolves whether the new bytes were stored (false when the entry is gone or the write failed).
+ */
 export async function replaceBytes(
   id: string,
   bytes: Uint8Array,
   sha256: string,
   handle?: FileSystemFileHandle | null,
-): Promise<void> {
+): Promise<boolean> {
   try {
-    if (!(await getRow(id))) return;
+    if (!(await getRow(id))) return false;
     await writeBytes(id, bytes);
-    await updateRecent(id, { size: bytes.byteLength, sha256 }, handle);
+  } catch {
+    return false;
+  }
+  try {
+    await updateRecent(
+      id,
+      { size: bytes.byteLength, sha256, savedSha256: null, savedSize: null, hasThumbnail: false },
+      handle,
+    );
+    await transact(THUMBNAILS, 'readwrite', (tx) => void tx.objectStore(THUMBNAILS).delete(id));
   } catch {
     // Best effort.
   }
+  return true;
 }
 
 /** Stored as raw bytes and a type, since some browsers' IndexedDB can't hold a Blob. */
@@ -373,27 +705,40 @@ export async function getThumbnail(id: string): Promise<Blob | null> {
 
 export async function removeRecent(id: string): Promise<void> {
   try {
-    await transact([RECENTS, THUMBNAILS, FILES], 'readwrite', (tx) => {
+    await transact([RECENTS, THUMBNAILS, FILES, EDITS], 'readwrite', (tx) => {
       tx.objectStore(RECENTS).delete(id);
       tx.objectStore(THUMBNAILS).delete(id);
       tx.objectStore(FILES).delete(id);
+      tx.objectStore(EDITS).delete(id);
     });
   } catch {
     // Best effort.
   }
+  removeStash(id);
   await removeFile(id);
 }
 
+/** Forgets every document. Under the lock, so it never runs in the middle of another tab adding one. */
 export async function clearRecents(): Promise<void> {
   try {
-    await transact([RECENTS, THUMBNAILS, FILES], 'readwrite', (tx) => {
+    await exclusive(clearRecentsNow);
+  } catch {
+    // Best effort.
+  }
+}
+
+async function clearRecentsNow(): Promise<void> {
+  try {
+    await transact([RECENTS, THUMBNAILS, FILES, EDITS], 'readwrite', (tx) => {
       tx.objectStore(RECENTS).clear();
       tx.objectStore(THUMBNAILS).clear();
       tx.objectStore(FILES).clear();
+      tx.objectStore(EDITS).clear();
     });
   } catch {
     // Best effort.
   }
+  for (const id of stashedIds()) removeStash(id);
   try {
     await (await navigator.storage.getDirectory()).removeEntry(DIRECTORY, { recursive: true });
   } catch {
@@ -402,8 +747,9 @@ export async function clearRecents(): Promise<void> {
 }
 
 /**
- * Deletes stored bytes and thumbnails that have no entry: left behind by a tab closed mid-write,
- * or by a browser that cleared IndexedDB but not the private file system.
+ * Deletes stored bytes, thumbnails and edits that have no entry: left behind by a tab closed
+ * mid-write, edits written just as their document was removed, or a browser that cleared IndexedDB
+ * but not the private file system.
  */
 export async function sweepOrphans(): Promise<void> {
   try {
@@ -413,6 +759,11 @@ export async function sweepOrphans(): Promise<void> {
   }
 }
 
+/**
+ * When a sweep runs without the lock (it timed out waiting), another tab may be mid-write: its bytes
+ * and edits are there but its row isn't yet. So bytes and edits written in the last SWEEP_GRACE_MS
+ * are never swept; thumbnails are only written once their row exists.
+ */
 async function sweepOrphansNow(): Promise<void> {
   let known: Set<string>;
   try {
@@ -420,14 +771,26 @@ async function sweepOrphansNow(): Promise<void> {
   } catch {
     return;
   }
+  const now = Date.now();
   const orphan = (id: string) => !known.has(id) && !writing.has(id);
   // A document stored while the sweep runs isn't in `known`: check again right before deleting,
   // checking `writing` last, after the await, so a write starting now is seen too.
   const stillOrphan = async (id: string) => !(await getRow(id)) && !writing.has(id);
-  for (const store of [FILES, THUMBNAILS]) {
+  for (const id of stashedIds().filter(orphan)) {
+    if (oldEnoughToSweep(readStash(id)?.at ?? null, now) && (await stillOrphan(id))) removeStash(id);
+  }
+  /** When each value of a store was written, or null when unknown. */
+  const writtenAt: Record<string, (value: unknown) => number | null> = {
+    [FILES]: (value) => unwrapBytes(value as AnyStoredBytes).at,
+    [THUMBNAILS]: () => null,
+    [EDITS]: (value) => (isEdits(value) ? value.at : null),
+  };
+  for (const store of [FILES, THUMBNAILS, EDITS]) {
     try {
       const keys = await transact<IDBValidKey[]>(store, 'readonly', (tx) => tx.objectStore(store).getAllKeys());
       for (const id of keys.map(String).filter(orphan)) {
+        const value = await transact<unknown>(store, 'readonly', (tx) => tx.objectStore(store).get(id));
+        if (!oldEnoughToSweep(value === undefined ? null : writtenAt[store](value), now)) continue;
         if (await stillOrphan(id)) await transact(store, 'readwrite', (tx) => void tx.objectStore(store).delete(id));
       }
     } catch {
@@ -440,6 +803,12 @@ async function sweepOrphansNow(): Promise<void> {
     const names: string[] = [];
     for await (const name of dir.keys()) names.push(name);
     for (const name of names.filter(orphan)) {
+      const modified = await dir
+        .getFileHandle(name)
+        .then((file) => file.getFile())
+        .then((file) => file.lastModified)
+        .catch(() => null);
+      if (!oldEnoughToSweep(modified, now)) continue;
       if (await stillOrphan(name)) await removeFile(name);
     }
   } catch {

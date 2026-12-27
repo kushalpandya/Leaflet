@@ -37,6 +37,27 @@ test('keeps a password-protected document open for unlock and allows retries', (
   expect(info?.wasEncrypted).toBe(true);
 });
 
+test('hands out a copy of the unlocked original, which opens without a password', async () => {
+  const { openPdf } = await import('../../src/engine/document');
+  const handle = createDispatcher();
+  handle({ id: 1, op: 'open', bytes: fixture('user-password.pdf') });
+  handle({ id: 2, op: 'unlock', password: 'open1' });
+  const got = handle({ id: 3, op: 'original' });
+  const bytes = value<Uint8Array>(got);
+  expect(got.transfer).toEqual([bytes.buffer]);
+  const reopened = openPdf(bytes);
+  expect(reopened.outcome.status).toBe('ok');
+  reopened.doc?.destroy();
+  // A copy: the dispatcher still saves from its own.
+  expect(handle({ id: 4, op: 'save', objects: [] }).response.ok).toBe(true);
+  expect(handle({ id: 5, op: 'original' }).response.ok).toBe(true);
+});
+
+test('has no original to hand out without a document', () => {
+  const handle = createDispatcher();
+  expect(handle({ id: 1, op: 'original' }).response.ok).toBe(false);
+});
+
 test('turns failures into error responses instead of throwing', () => {
   const handle = createDispatcher();
   const noDoc = handle({ id: 1, op: 'render', index: 0, scale: 1 });
