@@ -46,3 +46,7 @@ The first time you open Leaflet, it saves itself on your device and shows "Ready
 ## Licence
 
 Leaflet is open source under the GNU Affero General Public License, version 3. See [LICENSE](LICENSE) for the full text.
+
+### Fonts
+
+Leaflet comes with these fonts, all under the SIL Open Font License 1.1: Arimo, Tinos and Cousine (Steve Matteson and Google), Inter (Rasmus Andersson), Roboto and Roboto Mono (Christian Robertson and Google), Open Sans (Steve Matteson), Lora (Cyreal), Merriweather (Sorkin Type), Playfair Display (Claus Eggers Sørensen) and Caveat (Impallari Type). Their licences are in [public/fonts/LICENSES](public/fonts/LICENSES). Lora, Merriweather and Playfair Display are included unchanged; the others are trimmed to the characters Leaflet uses.

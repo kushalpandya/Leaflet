@@ -44,7 +44,8 @@ export default defineConfig({
         file_handlers: [{ action: '.', accept: { 'application/pdf': ['.pdf'] } }],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,wasm,svg,png,woff2}'],
+        // ttf: the bundled fonts in public/fonts, drawn on screen and embedded in saved PDFs.
+        globPatterns: ['**/*.{js,css,html,wasm,svg,png,woff2,ttf}'],
         // The MuPDF engine is about 10 MB uncompressed.
         maximumFileSizeToCacheInBytes: 16 * 1024 * 1024,
         // The link preview image is only for crawlers; the app never shows it.

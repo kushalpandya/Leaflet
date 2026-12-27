@@ -12,4 +12,10 @@ test('works offline after the first visit', async ({ page, context }) => {
   await page.reload();
   await openFixture(page, 'plain.pdf');
   await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
+  // The bundled fonts are precached too: one loads with FontFace while offline.
+  const loaded = await page.evaluate(async () => {
+    const face = new FontFace('offline-check', `url("${new URL('fonts/caveat/bold.ttf', document.baseURI).href}")`);
+    return (await face.load()).status;
+  });
+  expect(loaded).toBe('loaded');
 });
