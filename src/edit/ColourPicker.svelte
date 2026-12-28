@@ -28,7 +28,7 @@
 
 <script lang="ts">
   import { tick } from 'svelte';
-  import { anchorPopup, backToTyping, keepTyping } from './typing';
+  import { anchorPopup, backToTyping, keepTyping, popupToBody } from './typing';
 
   type Props = {
     /** The current colour, `#RRGGBB`; null (only with `allowNone`) for none. */
@@ -108,6 +108,17 @@
     all[(to + all.length) % all.length]?.focus();
   }
 
+  // The pop-up sits at the end of the page's body, so Tab past either end of it would leave the row:
+  // it closes and focus goes back to the colour button (the box being typed in, when one is).
+  function popupKey(e: KeyboardEvent) {
+    if (e.key !== 'Tab' || !popup) return;
+    const stops = [...popup.querySelectorAll<HTMLElement>('button, input')];
+    const edge = e.shiftKey ? stops[0] : stops[stops.length - 1];
+    if (document.activeElement !== edge) return;
+    e.preventDefault();
+    hide(true);
+  }
+
   // Focus leaving the pop-up for somewhere else closes it.
   function focusout(e: FocusEvent) {
     const to = e.relatedTarget as Node | null;
@@ -164,7 +175,9 @@
 </button>
 
 {#if open}
-  <div bind:this={popup} class="popup" role="dialog" aria-label={label} onfocusout={focusout}>
+  <!-- Its keys are Tab at either end (popupKey); focus is always on one of its controls, never the dialog. -->
+  <!-- svelte-ignore a11y_interactive_supports_focus -->
+  <div bind:this={popup} {@attach popupToBody(() => button)} class="popup" role="dialog" aria-label={label} onfocusout={focusout} onkeydown={popupKey}>
     {#if allowNone}
       <button
         type="button"

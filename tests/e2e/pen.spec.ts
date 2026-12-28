@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { test, expect, type Browser, type Locator, type Page, type TestInfo } from '@playwright/test';
 import type { PageObject, PenObject } from '../../src/engine/types';
-import { captureSaves, openBytes, openFixture, savedBytes } from './helpers';
+import { captureSaves, expectUnclipped, openBytes, openFixture, savedBytes } from './helpers';
 
 // Drawing with the pen and the highlighter. The model is read through the test hook (positions in
 // points); every change goes through the UI. markup.pdf's page 1 has three lines of text at the top
@@ -151,8 +151,11 @@ test('the options bars hold a colour and a weight, with the tool\'s own palette 
   await bar.getByRole('button', { name: 'Colour', exact: true }).click();
   const swatches = page.getByRole('dialog', { name: 'Colour', exact: true }).locator('.swatch');
   expect(await swatches.evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')))).toEqual(['Roast', 'Black', 'White', 'Caramel', 'Sage', 'Red', 'Blue', 'Sand']);
+  // Never clipped by the bar, which scrolls sideways (Safari clips a fixed pop-up inside it).
+  await expectUnclipped(page.getByRole('dialog', { name: 'Colour', exact: true }));
   await page.keyboard.press('Escape');
   await bar.getByRole('button', { name: /^Thickness/ }).click();
+  await expectUnclipped(page.getByRole('listbox', { name: 'Thickness' }));
   const weights = page.getByRole('listbox', { name: 'Thickness' }).getByRole('option');
   expect(await weights.evaluateAll((els) => els.map((el) => el.textContent?.trim()))).toEqual(['1 pt', '2 pt', '3 pt', '5 pt', '8 pt']);
   await page.keyboard.press('Escape');

@@ -1,9 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { expect, type Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 
 const OUT = fileURLToPath(new URL('../fixtures/out/', import.meta.url));
+
+/**
+ * Asserts that no ancestor of the pop-up clips its overflow. Safari clips a fixed pop-up to a fixed
+ * ancestor that scrolls (the format and options bars), which Playwright's WebKit neither paints nor
+ * hit-tests, so the cause is what is checked.
+ */
+export async function expectUnclipped(popup: Locator): Promise<void> {
+  const clippers = await popup.evaluate((el) => {
+    const out: string[] = [];
+    for (let a = el.parentElement; a && a !== document.body; a = a.parentElement) {
+      const s = getComputedStyle(a);
+      if (s.overflowX !== 'visible' || s.overflowY !== 'visible') out.push(a.className || a.tagName);
+    }
+    return out;
+  });
+  expect(clippers).toEqual([]);
+}
 
 /** Loads the app if needed, then opens a fixture through the app's file input. */
 export async function openFixture(page: Page, name: string): Promise<void> {

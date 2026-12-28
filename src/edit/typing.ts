@@ -44,6 +44,21 @@ export function toBody(el: HTMLElement): () => void {
   return () => el.remove();
 }
 
+/**
+ * {@attach}: moves a format or options bar pop-up to the page's body while it is open, keeping the bar's
+ * control size (`--control`) from `from`. The bars are fixed and scroll sideways, and Safari clips a fixed
+ * pop-up to such an ancestor. Marked `data-keeps-editing`, so focus in it never ends typing in a box.
+ */
+export function popupToBody(from: () => HTMLElement | null) {
+  return (el: HTMLElement): (() => void) => {
+    const anchor = from();
+    const control = anchor ? getComputedStyle(anchor).getPropertyValue('--control').trim() : '';
+    if (control) el.style.setProperty('--control', control);
+    el.dataset.keepsEditing = '';
+    return toBody(el);
+  };
+}
+
 /** Moves focus among `items` for ArrowDown, ArrowUp, Home and End (wrapping), `at` being where it is now. True when the key was one of these. */
 export function menuNavigate(e: KeyboardEvent, items: HTMLElement[], at: number): boolean {
   const to = e.key === 'ArrowDown' ? at + 1 : e.key === 'ArrowUp' ? at - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : null;

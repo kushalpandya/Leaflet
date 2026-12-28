@@ -3,7 +3,7 @@
   import { tick } from 'svelte';
   import copy from '../app/copy';
   import { THICKNESSES } from '../engine/shapes';
-  import { anchorPopup, backToTyping, keepTyping } from './typing';
+  import { anchorPopup, backToTyping, keepTyping, popupToBody } from './typing';
 
   type Props = {
     /** The current weight in points (any value a file may carry, not only a preset). */
@@ -142,7 +142,7 @@
 {#if open}
   <!-- Its own keys (arrows, Home, End, Enter); Escape is handled while open, above. -->
   <!-- svelte-ignore a11y_interactive_supports_focus -->
-  <div bind:this={list} class="list" role="listbox" aria-label={label} onkeydown={listKey}>
+  <div bind:this={list} {@attach popupToBody(() => button)} class="list" role="listbox" aria-label={label} onkeydown={listKey}>
     {#each weights as thickness, i (thickness)}
       <div
         bind:this={options[i]}

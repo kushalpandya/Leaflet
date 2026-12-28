@@ -237,8 +237,9 @@
 
   function focusout(e: FocusEvent) {
     // Only focus moving elsewhere counts: a removal may report null, which the teardown must still see.
-    const to = e.relatedTarget as Node | null;
-    if (to && !row?.contains(to)) focusInside = false;
+    // Its pop-ups live in the page's body (data-keeps-editing) and count as inside.
+    const to = e.relatedTarget as Element | null;
+    if (to && !row?.contains(to) && !to.closest?.('[data-keeps-editing]')) focusInside = false;
   }
 
   function keydown(e: KeyboardEvent) {

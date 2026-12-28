@@ -3,7 +3,7 @@ import { test, expect, type Locator, type Page, type TestInfo } from '@playwrigh
 import { PDFDocument } from 'mupdf';
 import type { TextObject } from '../../src/engine/types';
 import { layoutText } from '../../src/text/layout';
-import { captureSaves, openFixture, savedBytes, storedRecentIds } from './helpers';
+import { captureSaves, expectUnclipped, openFixture, savedBytes, storedRecentIds } from './helpers';
 
 // Reading the model (positions in points) goes through the test-only hook; every action is the UI.
 test.beforeEach(async ({ page }) => {
@@ -1108,6 +1108,49 @@ test('font menu: label not clipped, options in their own face, keyboard', async 
     await expect(button).toBeFocused();
     await expect(button).toContainText('Tinos');
   }
+});
+
+test('the font list and colour pop-up are never clipped by the format row', async ({ page }, info) => {
+  await openDoc(page, 'plain.pdf');
+  await addBox(page, { x: 100, y: 100 }, 'Clip', info);
+  await fontButton(page).click();
+  const list = page.getByRole('listbox', { name: 'Font' });
+  await expect(list).toBeVisible();
+  await expectUnclipped(list);
+  await page.keyboard.press('Escape');
+  await row(page).getByRole('button', { name: 'Text colour' }).click();
+  const popup = page.getByRole('dialog', { name: 'Text colour' });
+  await expect(popup).toBeVisible();
+  await expectUnclipped(popup);
+  // Its swatches keep the row's size: 44 px on phones, 36 px beside a box.
+  const side = (await popup.locator('.swatch').first().boundingBox())!.width;
+  expect(side).toBe(page.viewportSize()!.width < 768 ? 44 : 36);
+  // Typing goes on while the custom colour field has focus, and a pick still styles the box.
+  await popup.getByLabel('Custom colour').fill('#123456');
+  await expect(editor(page)).toHaveCount(1);
+  await expect.poll(async () => (await objects(page))[0].color).toBe('#123456');
+});
+
+test('Tab out of the colour pop-up closes it and goes back to its button', async ({ page }, info) => {
+  test.skip(isTouch(info), 'keyboard');
+  await openDoc(page, 'plain.pdf');
+  await addBox(page, { x: 100, y: 100 }, 'Tab', info);
+  await page.keyboard.press('Escape');
+  const button = row(page).getByRole('button', { name: 'Text colour' });
+  const popup = page.getByRole('dialog', { name: 'Text colour' });
+  await button.focus();
+  await page.keyboard.press('Enter');
+  await expect(popup).toBeVisible();
+  await expect(popup.locator('button').first()).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(popup).toHaveCount(0);
+  await expect(button).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(popup).toBeVisible();
+  await popup.getByLabel('Custom colour').focus();
+  await page.keyboard.press('Tab');
+  await expect(popup).toHaveCount(0);
+  await expect(button).toBeFocused();
 });
 
 /** Presses Tab (or Shift+Tab) until `target` has focus; fails after 30 presses. */

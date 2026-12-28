@@ -5,7 +5,7 @@
   import { ensureFont } from '../text/fontface';
   import { FONT_MENU, fontInfo, fontKey, type FontFamilyId } from '../text/fonts';
   import { layoutText } from '../text/layout';
-  import { anchorPopup, backToTyping, keepTyping } from './typing';
+  import { anchorPopup, backToTyping, keepTyping, popupToBody } from './typing';
 
   type Props = {
     value: FontFamilyId;
@@ -169,7 +169,7 @@
 {#if open}
   <!-- Its own keys (arrows, Home, End, Enter, letters); Escape is handled while open, above. -->
   <!-- svelte-ignore a11y_interactive_supports_focus -->
-  <div bind:this={list} class="list" role="listbox" aria-label={copy.propFont} onkeydown={listKey}>
+  <div bind:this={list} {@attach popupToBody(() => button)} class="list" role="listbox" aria-label={copy.propFont} onkeydown={listKey}>
     {#each FONT_MENU as font, i (font.id)}
       <div
         bind:this={options[i]}
