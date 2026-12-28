@@ -124,6 +124,11 @@
         event.preventDefault();
         editor.setTool(editor.tool === 'text' ? 'select' : 'text');
         return;
+      case 'tool-edittext':
+        event.preventDefault();
+        endEditing();
+        editor.setTool(editor.tool === 'edittext' ? 'select' : 'edittext');
+        return;
       case 'tool-pen':
       case 'tool-highlighter': {
         // Drawing modes toggle: arming one ends typing and clears the selection.
@@ -225,7 +230,7 @@
           armTool(tool);
           return;
         }
-        if (tool === 'text' || tool === 'comment') endEditing();
+        if (tool === 'text' || tool === 'comment' || tool === 'edittext') endEditing();
         editor.setTool(tool, keep);
       }}
       canUndo={session.edits.canUndo}

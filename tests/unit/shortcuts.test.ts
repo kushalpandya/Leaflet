@@ -109,6 +109,19 @@ test('the shape tool adds no key of its own: R still means rotate and Escape is 
   }
 });
 
+test('E arms Edit text, with no modifier', () => {
+  for (const platform of [MAC, WIN]) {
+    expect(matchShortcut(key('e'), platform)).toBe('tool-edittext');
+    expect(matchShortcut(key('E'), platform)).toBe('tool-edittext');
+    expect(matchShortcut(key('у', {}, 'KeyE'), platform)).toBe('tool-edittext');
+    expect(matchShortcut(key('E', { shiftKey: true }), platform)).toBeNull();
+    expect(matchShortcut(key('e', { metaKey: true }), platform)).toBeNull();
+    expect(matchShortcut(key('e', { ctrlKey: true }), platform)).toBeNull();
+    expect(matchShortcut(key('e', { altKey: true }), platform)).toBeNull();
+    expect(matchShortcut(key('t'), platform)).toBe('tool-text');
+  }
+});
+
 test('P arms the Pen and H the Highlighter, with no modifier', () => {
   for (const platform of [MAC, WIN]) {
     expect(matchShortcut(key('p'), platform)).toBe('tool-pen');

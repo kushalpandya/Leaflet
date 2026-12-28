@@ -5,11 +5,12 @@
   import { WHITEOUT_FILL } from '../engine/geometry';
   import type { ViewStroke } from '../engine/pen';
   import { selectQuads } from '../engine/markup';
-  import { isItem, isLine, isRedact, type MarkupKind, type PageSize, type PageText } from '../engine/types';
-  import { addStroke, deselect, drawRedaction, drawShape, markPage, markText, markupColorOf, placeComment, placeRedaction, placeShape, placeText } from './actions';
+  import { isItem, isLine, isRedact, type MarkupKind, type PageSize, type PageText, type TextRun } from '../engine/types';
+  import { addStroke, deselect, drawRedaction, editRun, drawShape, markPage, markText, markupColorOf, placeComment, placeRedaction, placeShape, placeText } from './actions';
   import FieldLayer from '../forms/FieldLayer.svelte';
   import { editor } from './editor.svelte';
   import EditMask from './EditMask.svelte';
+  import { runAt } from './edittext';
   import FormatBar from './FormatBar.svelte';
   import ItemBox from './ItemBox.svelte';
   import LineBox from './LineBox.svelte';
@@ -98,7 +99,24 @@
     return [Math.max(0, Math.min(at.x, page.width)), Math.max(0, Math.min(at.y, page.height)), e.pointerType === 'pen' ? e.pressure : 0.5];
   }
 
+  // Edit text armed: the run under a mouse gets a dashed outline (a finger has no hover; its tap picks).
+  // The mouse's last point on this page; the run under it follows from the runs, so one that arrives under a still mouse is outlined.
+  let mouseAt = $state.raw<{ x: number; y: number } | null>(null);
+  // A line already edited has its own box, which takes the click, so only the page's own text is outlined.
+  const hover = $derived.by((): TextRun | null => {
+    if (!mouseAt || editor.tool !== 'edittext') return null;
+    const edited = new Set<string>();
+    for (const o of objects) if (o.type === 'text' && o.source) edited.add(o.source.key);
+    const runs = session.peekRuns(index)?.runs ?? [];
+    const run = runAt(runs, mouseAt.x, mouseAt.y);
+    return run && !edited.has(run.key) ? run : null;
+  });
+
   function onpointermove(e: PointerEvent) {
+    if (editor.tool === 'edittext' && e.pointerType === 'mouse') {
+      mouseAt = pointOf(e);
+      return;
+    }
     const s = stroke;
     if (s && e.pointerId === s.pointer) {
       // Every sample the browser coalesced into this event, so a fast stroke stays smooth.
@@ -213,6 +231,7 @@
     if (editor.tool !== 'shape' && editor.tool !== 'redact') draw = null;
     if (editor.tool !== 'pen' && editor.tool !== 'highlighter') stroke = null;
     if (editor.tool !== 'markup') mark = null;
+    if (editor.tool !== 'edittext') mouseAt = null;
     if (!editor.draws) penDrawing = false;
   });
 
@@ -243,6 +262,20 @@
       void markPage(index, pointOf(e));
       return;
     }
+    // Edit text: a click or tap on a run of the page's own text edits it; anywhere else nothing happens.
+    if (editor.tool === 'edittext') {
+      const at = pointOf(e);
+      const runs = session.peekRuns(index);
+      const run = runs && runAt(runs.runs, at.x, at.y);
+      if (!runs || !run) return;
+      mouseAt = null;
+      const id = editRun(index, run, runs.fonts, at.x);
+      if (id === '') return;
+      // Focus within the click itself: iOS opens the keyboard only then.
+      flushSync();
+      document.querySelector<HTMLElement>(`[data-object-id="${id}"] [data-text-editor]`)?.focus({ preventScroll: true });
+      return;
+    }
     if (editor.tool !== 'text' && editor.tool !== 'comment') {
       deselect();
       return;
@@ -262,7 +295,7 @@
 <!-- Inert while another tab edits the document: the boxes show, but can't be selected or changed. -->
 <div
   bind:this={layer}
-  class={['layer', { placing: editor.tool === 'text' || editor.tool === 'comment', drawing: editor.draws, marking: editor.tool === 'markup' }]}
+  class={['layer', { picking: editor.tool === 'edittext', overrun: hover !== null, placing: editor.tool === 'text' || editor.tool === 'comment', drawing: editor.draws, marking: editor.tool === 'markup' }]}
   data-scale={scale}
   inert={session.readOnly}
   {onclick}
@@ -271,6 +304,7 @@
   {onpointerup}
   onpointercancel={ondrawcancel}
   onlostpointercapture={ondrawcancel}
+  onpointerleave={() => (mouseAt = null)}
 >
   <!-- Under everything: where the page's own text was replaced, the paper hides the original glyphs. -->
   {#each objects as obj (obj.id)}
@@ -308,6 +342,16 @@
       {/if}
     {/if}
   {/each}
+  {#if hover && editor.tool === 'edittext'}
+    <div
+      class="run-hover"
+      aria-hidden="true"
+      style:left="{hover.box[0] * scale}px"
+      style:top="{hover.box[1] * scale}px"
+      style:width="{(hover.box[2] - hover.box[0]) * scale}px"
+      style:height="{(hover.box[3] - hover.box[1]) * scale}px"
+    ></div>
+  {/if}
   {#if stroke}
     <PenPreview
       points={stroke.points}
@@ -356,6 +400,23 @@
 
   .placing {
     cursor: text;
+  }
+
+  /* Edit text: the I-beam over a run, the plain pointer elsewhere. */
+  .picking {
+    cursor: default;
+  }
+
+  .picking.overrun {
+    cursor: text;
+  }
+
+  /* The run a click would edit. */
+  .run-hover {
+    position: absolute;
+    box-sizing: border-box;
+    border: 1.5px dashed var(--accent);
+    pointer-events: none;
   }
 
   .drawing {

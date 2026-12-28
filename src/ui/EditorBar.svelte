@@ -162,6 +162,21 @@
           <path d="M5.5 7V5h13v2M12 5v14M9 19h6" />
         </svg>
       </button>
+      <!-- A click toggles the tool for one pick of the page's own text; a double-click keeps it on, as for Text. -->
+      <button
+        type="button"
+        class="icon tool stroke"
+        aria-pressed={tool === 'edittext'}
+        aria-disabled={readOnly}
+        aria-label={copy.toolEditText}
+        title={copy.toolEditText}
+        onclick={() => !readOnly && ontool(tool === 'edittext' ? 'select' : 'edittext')}
+        ondblclick={() => !readOnly && ontool('edittext', true)}
+      >
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+          <path d="M4.5 6.5h8M8.5 6.5v8M6.5 14.5h4M17 8l3 3-6.5 6.5-3.8.8.8-3.8Z" />
+        </svg>
+      </button>
       <ImageMenu {readOnly} onpick={onimage} />
       <ShapesMenu {readOnly} armed={tool === 'shape'} onpick={onshape} />
       <!-- Drawing modes: a click arms one, another returns to Select. -->

@@ -972,6 +972,7 @@ test.describe('edits', () => {
   test.describe('two tabs', () => {
     const readOnlyNotice = (page: Page) => page.getByText('This document is open for editing in another tab.');
     const textTool = (page: Page) => page.getByRole('toolbar', { name: 'Document toolbar' }).getByRole('button', { name: 'Text', exact: true });
+    const editTextTool = (page: Page) => page.getByRole('toolbar', { name: 'Document toolbar' }).getByRole('button', { name: 'Edit text', exact: true });
     const editHere = (page: Page) => page.getByRole('button', { name: 'Edit here instead' });
 
     /** A second tab in the same browser, with the test hooks. */
@@ -990,7 +991,11 @@ test.describe('edits', () => {
       const b = await secondTab(context, page.url());
       await expect(readOnlyNotice(b)).toBeVisible();
       await expect(textTool(b)).toHaveAttribute('aria-disabled', 'true');
+      await expect(editTextTool(b)).toHaveAttribute('aria-disabled', 'true');
       await expect(b.getByRole('button', { name: 'Undo' })).toHaveAttribute('aria-disabled', 'true');
+      // The shortcut does nothing there either.
+      await b.keyboard.press('e');
+      await expect(editTextTool(b)).toHaveAttribute('aria-pressed', 'false');
       // Nothing can be selected there, so there is no format bar; the boxes themselves are inert.
       await expect(b.getByRole('toolbar', { name: 'Text format' })).toHaveCount(0);
       await expect(b.locator('.layer').first()).toHaveAttribute('inert');
@@ -1004,6 +1009,33 @@ test.describe('edits', () => {
       await editHere(page).click();
       await expect(readOnlyNotice(b)).toBeVisible();
       await expect(textTool(page)).not.toHaveAttribute('aria-disabled', 'true');
+    });
+
+    test('an emptied edited line, still being typed in, survives the other tab taking over', async ({ page, context }) => {
+      await openStored(page, 'edit.pdf');
+      await editTextTool(page).click();
+      type Hooks = { runs(index: number): { runs: { text: string; x: number; width: number; baseline: number; size: number }[] } | null };
+      await expect.poll(() => page.evaluate(() => (window as unknown as { __leafletTest: Hooks }).__leafletTest.runs(0) !== null)).toBe(true);
+      const run = (await page.evaluate(() => (window as unknown as { __leafletTest: Hooks }).__leafletTest.runs(0)))!.runs.find((r) => r.text === '980.50')!;
+      const scale = Number(await page.locator('[data-page="0"] [data-scale]').getAttribute('data-scale'));
+      const rect = (await page.locator('[data-page="0"]').boundingBox())!;
+      await page.mouse.click(rect.x + (run.x + run.width - 0.5) * scale, rect.y + (run.baseline - run.size * 0.3) * scale);
+      await expect(page.getByRole('textbox', { name: 'Edited text' })).toBeFocused();
+      await page.keyboard.press('ControlOrMeta+a');
+      await page.keyboard.press('Backspace');
+      // Typing is still going on in A when B takes over.
+      const b = await secondTab(context, page.url());
+      await expect(readOnlyNotice(b)).toBeVisible();
+      await editHere(b).click();
+      await expect(readOnlyNotice(page)).toBeVisible();
+      type Edited = Box & { source?: object };
+      const emptied = async () =>
+        ((await objects(b)) as Edited[]).filter((o) => o.source !== undefined).map((o) => o.text);
+      await expect.poll(emptied).toEqual(['']);
+      // The original stays hidden: the mask is there, and the line is still outlined for restoring.
+      await expect(b.locator('[data-edit-mask]')).toHaveCount(1);
+      await expect(b.locator('[data-edited]')).toHaveCount(1);
+      await expect(editTextTool(page)).toHaveAttribute('aria-disabled', 'true');
     });
 
     test("taking over keeps the first tab's edits", async ({ page, context }) => {

@@ -103,7 +103,7 @@ const barLabels = (bar: Locator) =>
 test('the tools row holds Pen then Highlighter after Shapes', async ({ page }) => {
   await openDoc(page);
   const names = await topBar(page).getByRole('group', { name: 'Tools' }).getByRole('button').evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')));
-  expect(names).toEqual(['Undo', 'Redo', 'Select', 'Text', 'Image', 'Shapes', 'Pen', 'Highlighter', 'Markup', 'Comment', 'Redact']);
+  expect(names).toEqual(['Undo', 'Redo', 'Select', 'Text', 'Edit text', 'Image', 'Shapes', 'Pen', 'Highlighter', 'Markup', 'Comment', 'Redact']);
   const [shapes, pen, highlighter] = await Promise.all(['Shapes', 'Pen', 'Highlighter'].map(async (n) => (await button(page, n).boundingBox())!));
   expect(pen.x).toBeGreaterThan(shapes.x);
   expect(highlighter.x).toBeGreaterThan(pen.x);

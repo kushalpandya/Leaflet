@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Editing shortcuts. Undo and redo use the platform's modifier (Cmd on Apple, Ctrl elsewhere); the
-// rest are plain keys (R and Shift+R turn a selected picture, T, P and H arm the Text, Pen and Highlighter tools). The caller ignores everything but undo, redo and underline while the user is typing.
+// rest are plain keys (R and Shift+R turn a selected picture, T, E, P and H arm the Text, Edit text, Pen and Highlighter tools). The caller ignores everything but undo, redo and underline while the user is typing.
 import { isApple } from '../landing/shortcut';
 
 export type Shortcut =
@@ -13,6 +13,7 @@ export type Shortcut =
   | 'nudge-left'
   | 'nudge-right'
   | 'tool-text'
+  | 'tool-edittext'
   | 'tool-pen'
   | 'tool-highlighter'
   | 'rotate-right'
@@ -60,6 +61,7 @@ export function matchShortcut(e: ShortcutKeys, platform: string): Shortcut | nul
   if (e.shiftKey) return null;
   if (e.key === 'Delete' || e.key === 'Backspace') return 'delete';
   if (letter(e) === 't') return 'tool-text';
+  if (letter(e) === 'e') return 'tool-edittext';
   if (letter(e) === 'p') return 'tool-pen';
   if (letter(e) === 'h') return 'tool-highlighter';
   return null;

@@ -49,6 +49,8 @@
   /** The selected comment, whose bar adds the bubble's colour (its tail's tip has a handle, which the bar keeps clear of). */
   const comment = $derived(obj.type === 'comment' ? obj : null);
   const style = $derived(text?.style ?? null);
+  /** An edited line of the page's own text: it keeps the original's look, so its bar has only size and colour, and Restore original in place of Delete. */
+  const edited = $derived(obj.type === 'text' && obj.source ? obj : null);
   const italicAvailable = $derived(style ? fontInfo(style.font).hasItalic : false);
   /** A line or arrow has no rotation (its ends are the rotation). */
   const line = $derived(obj.type === 'line');
@@ -65,9 +67,9 @@
   const bare = $derived(!!style || !!mark);
   /** The control the roving tab stop starts on: the font menu for text, the line colour for a shape or line, the colour for a drawing or a mark, the fill for a Redact (Delete for a Whiteout), Rotate left for the rest. */
   const first = $derived(
-    style ? 'font' : shape ? 'stroke' : pen || mark ? 'colour' : redact ? (redact.kind === 'redact' ? 'fill' : 'delete') : 'rotate-left',
+    edited ? 'smaller' : style ? 'font' : shape ? 'stroke' : pen || mark ? 'colour' : redact ? (redact.kind === 'redact' ? 'fill' : 'delete') : 'rotate-left',
   );
-  const deleteLabel = $derived(comment ? copy.deleteComment : style ? copy.deleteText : shape ? copy.deleteShape : pen ? copy.deleteDrawing : mark ? copy.deleteMarkup : redact ? (redact.kind === 'whiteout' ? copy.deleteWhiteout : copy.deleteRedaction) : copy.deleteImage);
+  const deleteLabel = $derived(edited ? copy.restoreOriginal : comment ? copy.deleteComment : style ? copy.deleteText : shape ? copy.deleteShape : pen ? copy.deleteDrawing : mark ? copy.deleteMarkup : redact ? (redact.kind === 'whiteout' ? copy.deleteWhiteout : copy.deleteRedaction) : copy.deleteImage);
   const INK_NAMES = [copy.inkRoast, copy.inkBlack, copy.inkBlue];
 
   // Roving tab stop: one control in the Tab order, the last one focused; arrow keys move between them.
@@ -309,7 +311,7 @@
   bind:this={row}
   class="format-bar"
   role="toolbar"
-  aria-label={comment ? copy.commentFormat : style ? copy.formatBarLabel : shape ? copy.shapeBarLabel : pen ? copy.drawingFormat : mark ? copy.markupFormat : redact ? (redact.kind === 'whiteout' ? copy.whiteoutFormat : copy.redactFormat) : copy.itemBarLabel}
+  aria-label={edited ? copy.editedTextFormat : comment ? copy.commentFormat : style ? copy.formatBarLabel : shape ? copy.shapeBarLabel : pen ? copy.drawingFormat : mark ? copy.markupFormat : redact ? (redact.kind === 'whiteout' ? copy.whiteoutFormat : copy.redactFormat) : copy.itemBarLabel}
   data-keeps-editing
   onfocusin={focusin}
   onfocusout={focusout}
@@ -318,7 +320,9 @@
 >
   {#if style}
     <div class="group">
-      <FontMenu value={style.font} tabindex={tab('font')} onpick={(font) => setStyle({ font })} />
+      {#if !edited}
+        <FontMenu value={style.font} tabindex={tab('font')} onpick={(font) => setStyle({ font })} />
+      {/if}
       <div class="size">
         <button
           type="button"
@@ -359,6 +363,7 @@
       </div>
     </div>
 
+    {#if !edited}
     <span class="sep" aria-hidden="true"></span>
 
     <div class="group" role="group" aria-label={copy.propStyle}>
@@ -427,6 +432,7 @@
         </button>
       {/each}
     </div>
+    {/if}
 
     <span class="sep" aria-hidden="true"></span>
 
@@ -567,7 +573,11 @@
       onclick={() => removeSelected()}
     >
       <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
-        <path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12M10.5 10.5v5M13.5 10.5v5" />
+        {#if edited}
+          <path d="M4 12a8 8 0 1 0 2.5-5.8M4 4v4.5h4.5M12 8v4l2.5 1.5" />
+        {:else}
+          <path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12M10.5 10.5v5M13.5 10.5v5" />
+        {/if}
       </svg>
     </button>
   </div>
