@@ -6,7 +6,7 @@ import { PDFDocument } from 'mupdf';
 import { createDispatcher, type Dispatcher } from '../../src/engine/dispatch';
 import { fontsFor } from '../../src/engine/objects';
 import type { Response } from '../../src/engine/protocol';
-import type { DocInfo, OpenOutcome, PageObject, RenderedPage } from '../../src/engine/types';
+import type { DocInfo, OpenOutcome, PageObject, PageText, RenderedPage } from '../../src/engine/types';
 import { FONT_MENU } from '../../src/text/fonts';
 import { fixture, pageText } from './helpers';
 
@@ -134,4 +134,17 @@ test('close forgets the restored pages', () => {
   } finally {
     doc.destroy();
   }
+});
+
+test('the text op answers the page text of the open document, and fails cleanly without one', () => {
+  const handle = createDispatcher();
+  const none = handle({ id: 1, op: 'text', index: 0 });
+  expect(none.response.ok).toBe(false);
+  handle({ id: 2, op: 'open', bytes: fixture('markup.pdf') });
+  const { text } = value<{ text: PageText }>(handle({ id: 3, op: 'text', index: 0 }));
+  expect(text.lines.map((l) => l.chars.join(''))).toEqual(['The quick brown fox jumps', 'over the lazy dog again', 'Third line of text here']);
+  expect(value<{ text: PageText }>(handle({ id: 4, op: 'text', index: 1 })).text).toEqual({ lines: [] });
+  expect(handle({ id: 5, op: 'text', index: 9 }).response.ok).toBe(false);
+  handle({ id: 6, op: 'close' });
+  expect(handle({ id: 7, op: 'text', index: 0 }).response.ok).toBe(false);
 });

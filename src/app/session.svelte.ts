@@ -8,7 +8,7 @@ import { editor, layoutFor, typingKey } from '../edit/editor.svelte';
 import { EditModel } from '../edit/model.svelte';
 import { createEngine, EngineError, type EngineClient } from '../engine/client';
 import { imagesFor } from '../engine/objects';
-import type { DocInfo, OpenOutcome, PageObject, RestoredImage } from '../engine/types';
+import type { DocInfo, OpenOutcome, PageObject, PageText, RestoredImage } from '../engine/types';
 import type { PreparedImage } from '../images/prepare';
 import {
   canShareFiles,
@@ -46,6 +46,7 @@ import {
 } from '../recents/store';
 import { makeThumbnail } from '../recents/thumbnail';
 import { fontInfo } from '../text/fonts';
+import { Lru } from '../viewer/lru';
 
 export type SessionState =
   | { kind: 'empty' }
@@ -98,6 +99,8 @@ const POSITION_THROTTLE_MS = 500;
 const EDITS_THROTTLE_MS = 500;
 /** The saved revision of edits stored as unsaved: no revision of a fresh model is ever this. */
 const UNSAVED = -1;
+/** How many pages' text (for marking) the session keeps for the open document. */
+const PAGE_TEXT_CACHE = 20;
 /**
  * How long opening a document waits for its edit lock before showing it read-only: a tab that is
  * reloading, or just left it, may still hold the lock for a moment.
@@ -125,6 +128,10 @@ class Session {
   #imageUnreadable = $state(false);
   /** A photo of a signature had no ink in it; shown as a notice until dismissed. */
   #noInkFound = $state(false);
+  /** A press with a markup tool found no text on its page; shown as a notice until dismissed. */
+  #noTextToMark = $state(false);
+  /** The open document's pages' text for marking, by page: promises, so two presses on one page share one read. */
+  #pageTexts = new Lru<number, Promise<PageText>>(PAGE_TEXT_CACHE);
   /** Pictures whose write to storage failed (a reload would lose them), until a later write of the same one succeeds. */
   #failedImages = $state.raw<ReadonlySet<string>>(new Set());
   /** The document that couldn't be stored for lack of space, or null. */
@@ -765,6 +772,7 @@ class Session {
     all.push(...textNotices(this.#edits.objects));
     if (this.#imageUnreadable) all.push(copy.errorImageUnreadable);
     if (this.#noInkFound) all.push(copy.noInkFound);
+    if (this.#noTextToMark) all.push(copy.noTextToMark);
     const shown = all.filter((n) => !this.#dismissed.includes(n));
     // A save error comes first: it is the newest and needs action.
     return this.#saveError ? [this.#saveError, ...shown] : shown;
@@ -783,6 +791,10 @@ class Session {
     }
     if (notice === copy.noInkFound) {
       this.#noInkFound = false;
+      return;
+    }
+    if (notice === copy.noTextToMark) {
+      this.#noTextToMark = false;
       return;
     }
     if (!this.#dismissed.includes(notice)) this.#dismissed.push(notice);
@@ -838,6 +850,31 @@ class Session {
     this.#dismissed = this.#dismissed.filter((n) => n !== copy.noInkFound);
   }
 
+  /** Shows the notice for a page with no text to mark, until it is dismissed. */
+  noTextToMark(): void {
+    this.#noTextToMark = true;
+    this.#dismissed = this.#dismissed.filter((n) => n !== copy.noTextToMark);
+  }
+
+  /**
+   * The characters of page `index` (0-based) and their quads, for marking text. Kept for the last
+   * `PAGE_TEXT_CACHE` pages of this document (a press and its moves share one read). A read that fails
+   * (no engine, the worker's refusal) gives a page with no text and isn't kept, so the next press asks again.
+   */
+  pageText(index: number): Promise<PageText> {
+    const engine = this.#engine;
+    if (!engine || this.#state.kind !== 'ready') return Promise.resolve({ lines: [] });
+    const cached = this.#pageTexts.get(index);
+    if (cached) return cached;
+    const cache = this.#pageTexts;
+    const read: Promise<PageText> = engine.pageText(index).catch(() => {
+      if (cache.peek(index) === read) cache.delete(index);
+      return { lines: [] };
+    });
+    cache.set(index, read);
+    return read;
+  }
+
   /** Reads the pictures the shown objects name from storage (those not in memory already). */
   #loadImages(): void {
     void images.load(imagesFor([...this.#edits.objects]));
@@ -875,6 +912,8 @@ class Session {
     this.#saveError = null;
     this.#imageUnreadable = false;
     this.#noInkFound = false;
+    this.#noTextToMark = false;
+    this.#pageTexts.clear();
     this.#failedImages = new Set();
     images.reset();
     this.#notRemembered = null;

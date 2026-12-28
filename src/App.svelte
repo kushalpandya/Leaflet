@@ -4,7 +4,7 @@
   import { onMount, tick } from 'svelte';
   import { startRouter } from './app/router';
   import { session } from './app/session.svelte';
-  import { addImageFile, armTool, deselect, endEditing, forgetMissing, nudge, objectById, redo, removeSelected, rotateBy, toggleUnderline, undo } from './edit/actions';
+  import { addImageFile, armMarkup, armTool, deselect, endEditing, forgetMissing, nudge, objectById, redo, removeSelected, rotateBy, toggleUnderline, undo } from './edit/actions';
   import { editor } from './edit/editor.svelte';
   import ObjectLayer from './edit/ObjectLayer.svelte';
   import ToolOptions from './edit/ToolOptions.svelte';
@@ -105,9 +105,9 @@
       }
       case 'rotate-right':
       case 'rotate-left': {
-        // Only for a picture, ink or shape; with a box, a line or nothing selected the key does nothing.
+        // Only for a picture, ink, shape or drawing; with a box, a line, a mark or nothing selected the key does nothing.
         const selected = objectById(editor.selected);
-        if (!selected || selected.type === 'text' || selected.type === 'line') return;
+        if (!selected || selected.type === 'text' || selected.type === 'line' || selected.type === 'markup' || selected.type === 'comment') return;
         event.preventDefault();
         rotateBy(action === 'rotate-right' ? 90 : -90);
         return;
@@ -207,9 +207,10 @@
         endEditing();
         editor.armShape(kind, keep);
       }}
+      onmarkup={(kind) => !session.readOnly && armMarkup(kind)}
     />
-    <!-- The armed Pen's or Highlighter's colour and weight; fixed, so it sits outside the page flow. -->
-    {#if (editor.tool === 'pen' || editor.tool === 'highlighter') && !session.readOnly}
+    <!-- The armed Pen's, Highlighter's or Markup tool's colour (and weight); fixed, so it sits outside the page flow. -->
+    {#if (editor.tool === 'pen' || editor.tool === 'highlighter' || editor.tool === 'markup') && !session.readOnly}
       <ToolOptions />
     {/if}
     <main class="content">

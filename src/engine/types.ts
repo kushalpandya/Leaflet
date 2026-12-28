@@ -195,3 +195,10 @@ export function isComment(o: PageObject): o is CommentObject {
 export function isTextual(o: PageObject): o is TextObject | CommentObject {
   return o.type === 'text' || o.type === 'comment';
 }
+
+/**
+ * A page's characters as MuPDF's structured text reads them, for marking text: lines in reading order,
+ * each with its characters and, per character, 8 numbers (a `Quad`: upper left, upper right, lower left,
+ * lower right) in page view space.
+ */
+export type PageText = { lines: { chars: string[]; quads: number[] }[] };

@@ -3,12 +3,15 @@
   import { flushSync } from 'svelte';
   import { session } from '../app/session.svelte';
   import type { ViewStroke } from '../engine/pen';
-  import { isItem, isLine, type PageSize } from '../engine/types';
-  import { addStroke, deselect, drawShape, placeShape, placeText } from './actions';
+  import { selectQuads } from '../engine/markup';
+  import { isItem, isLine, type MarkupKind, type PageSize, type PageText } from '../engine/types';
+  import { addStroke, deselect, drawShape, markPage, markText, markupColorOf, placeShape, placeText } from './actions';
   import { editor } from './editor.svelte';
   import FormatBar from './FormatBar.svelte';
   import ItemBox from './ItemBox.svelte';
   import LineBox from './LineBox.svelte';
+  import MarkupBox from './MarkupBox.svelte';
+  import MarkupPreview from './MarkupPreview.svelte';
   import PenPreview from './PenPreview.svelte';
   import ShapePreview from './ShapePreview.svelte';
   import TextBox from './TextBox.svelte';
@@ -43,6 +46,13 @@
   // A finger never draws, and a press that never moves still leaves a dot.
   type Stroke = { pointer: number; points: ViewStroke; highlighter: boolean };
   let stroke = $state.raw<Stroke | null>(null);
+  // Marking text with the Markup tool armed: a mouse or pen press starts a selection (the page's text is read as
+  // it starts), moves past the slop show what a drag would mark, and a release marks it. A finger never marks (its
+  // drag scrolls), and a press that never moves marks the word under it through the click that follows (so a tap does too; a pen marks on release, see onpointerup).
+  type Mark = { press: number; kind: MarkupKind; pointer: number; clientX: number; clientY: number; from: { x: number; y: number }; to: { x: number; y: number }; moved: boolean; text: PageText | null };
+  let mark = $state.raw<Mark | null>(null);
+  /** Counts the markup presses: the text read for one press goes to that press's selection, however often the selection object has been replaced since. */
+  let presses = 0;
   /** A drag just drew a shape or stroke: the click that follows it isn't a placing click. */
   let drew = false;
   /** A pen is drawing: its touch events are cancelled (see the listeners below), a finger's never. */
@@ -53,11 +63,20 @@
   function onpointerdown(e: PointerEvent) {
     drew = false;
     const pens = editor.tool === 'pen' || editor.tool === 'highlighter';
-    if ((editor.tool !== 'shape' && !pens) || e.button !== 0 || e.pointerType === 'touch') return;
+    const marking = editor.tool === 'markup';
+    if ((editor.tool !== 'shape' && !pens && !marking) || e.button !== 0 || e.pointerType === 'touch') return;
     // The format bar floats inside this layer: its presses aren't the page's.
     if ((e.target as Element).closest('.format-bar')) return;
     const at = pointOf(e);
-    if (pens) stroke = { pointer: e.pointerId, points: [pointAt(e, at)], highlighter: editor.tool === 'highlighter' };
+    if (marking) {
+      const started: Mark = { press: ++presses, kind: editor.markupKind, pointer: e.pointerId, clientX: e.clientX, clientY: e.clientY, from: at, to: at, moved: false, text: null };
+      mark = started;
+      void markText(index).then((text) => {
+        // Still the same press (a newer one, a release or a tool change ended it): the preview can use the text.
+        // The selection object itself has usually been replaced by moves meanwhile, so the press is matched by its number.
+        if (text && mark?.press === started.press) mark = { ...mark, text };
+      });
+    } else if (pens) stroke = { pointer: e.pointerId, points: [pointAt(e, at)], highlighter: editor.tool === 'highlighter' };
     else draw = { pointer: e.pointerId, clientX: e.clientX, clientY: e.clientY, from: at, to: at, shift: e.shiftKey, moved: false };
     penDrawing = e.pointerType === 'pen';
     // No text selection while dragging.
@@ -83,6 +102,12 @@
       stroke = { ...s, points: [...s.points, ...added] };
       return;
     }
+    const m = mark;
+    if (m && e.pointerId === m.pointer) {
+      if (!m.moved && Math.hypot(e.clientX - m.clientX, e.clientY - m.clientY) < DRAW_SLOP) return;
+      mark = { ...m, moved: true, to: pointOf(e) };
+      return;
+    }
     const d = draw;
     if (!d || e.pointerId !== d.pointer) return;
     if (!d.moved && Math.hypot(e.clientX - d.clientX, e.clientY - d.clientY) < DRAW_SLOP) return;
@@ -100,11 +125,34 @@
       addStroke(index, end[0] === last[0] && end[1] === last[1] ? s.points : [...s.points, end], s.highlighter);
       return;
     }
+    const m = mark;
+    if (m && e.pointerId === m.pointer) {
+      mark = null;
+      penDrawing = false;
+      drew = true;
+      // A press that never moved marks the word under it. A mouse's (or a finger's) click that follows does it; a
+      // pen's may never come (the pen's touchstart is cancelled, and WebKit then sends no click), so it marks here
+      // and the click, if it does come, is ignored (`drew`).
+      if (!m.moved) {
+        if (e.pointerType === 'pen') void markPage(index, m.from, undefined, m.kind);
+        else drew = false;
+        return;
+      }
+      void markPage(index, m.from, pointOf(e), m.kind);
+      return;
+    }
     const d = draw;
     if (!d || e.pointerId !== d.pointer) return;
     draw = null;
     penDrawing = false;
-    if (!d.moved) return;
+    if (!d.moved) {
+      // As for marking: a pen's tap places the default shape here, since its click may never come.
+      if (e.pointerType === 'pen') {
+        drew = true;
+        focusNew(placeShape(index, d.from.x, d.from.y));
+      }
+      return;
+    }
     drew = true;
     const to = pointOf(e);
     focusNew(drawShape(index, d.from.x, d.from.y, to.x, to.y, e.shiftKey));
@@ -113,6 +161,10 @@
   function ondrawcancel(e: PointerEvent) {
     if (stroke && e.pointerId === stroke.pointer) {
       stroke = null;
+      penDrawing = false;
+    }
+    if (mark && e.pointerId === mark.pointer) {
+      mark = null;
       penDrawing = false;
     }
     if (draw && e.pointerId === draw.pointer) {
@@ -142,6 +194,7 @@
   $effect(() => {
     if (editor.tool !== 'shape') draw = null;
     if (editor.tool !== 'pen' && editor.tool !== 'highlighter') stroke = null;
+    if (editor.tool !== 'markup') mark = null;
     if (!editor.draws) penDrawing = false;
   });
 
@@ -167,6 +220,11 @@
       focusNew(placeShape(index, at.x, at.y));
       return;
     }
+    // A click or a finger's tap marks the word under it (a drag's own click was ignored above).
+    if (editor.tool === 'markup') {
+      void markPage(index, pointOf(e));
+      return;
+    }
     if (editor.tool !== 'text') {
       deselect();
       return;
@@ -185,7 +243,7 @@
 <!-- Inert while another tab edits the document: the boxes show, but can't be selected or changed. -->
 <div
   bind:this={layer}
-  class={['layer', { placing: editor.tool === 'text', drawing: editor.draws }]}
+  class={['layer', { placing: editor.tool === 'text', drawing: editor.draws, marking: editor.tool === 'markup' }]}
   data-scale={scale}
   inert={session.readOnly}
   {onclick}
@@ -203,8 +261,13 @@
         <FormatBar {obj} {scale} anchor={elements[obj.id] ?? null} />
       {/if}
     {:else if isItem(obj)}
-      <!-- Marks and comments have no element yet: they are saved and restored, and show nothing here. -->
       <ItemBox {obj} {scale} pageWidth={page.width} pageHeight={page.height} bind:box={elements[obj.id]} />
+      {#if editor.selected === obj.id && !session.readOnly}
+        <FormatBar {obj} {scale} anchor={elements[obj.id] ?? null} />
+      {/if}
+    {:else if obj.type === 'markup'}
+      <!-- Comments have no element yet: they are saved and restored, and show nothing here. -->
+      <MarkupBox {obj} {scale} bind:box={elements[obj.id]} />
       {#if editor.selected === obj.id && !session.readOnly}
         <FormatBar {obj} {scale} anchor={elements[obj.id] ?? null} />
       {/if}
@@ -220,6 +283,15 @@
       points={stroke.points}
       highlighter={stroke.highlighter}
       style={stroke.highlighter ? editor.lastHighlighterStyle : editor.lastPenStyle}
+      pageWidth={page.width}
+      pageHeight={page.height}
+    />
+  {/if}
+  {#if mark?.moved && mark.text}
+    <MarkupPreview
+      quads={selectQuads(mark.text, mark.from, mark.to)}
+      kind={editor.markupKind}
+      color={markupColorOf(editor.markupKind)}
       pageWidth={page.width}
       pageHeight={page.height}
     />
@@ -251,5 +323,10 @@
     cursor: crosshair;
     -webkit-user-select: none;
     user-select: none;
+  }
+
+  /* Marking text: the I-beam, as over text. */
+  .marking {
+    cursor: text;
   }
 </style>

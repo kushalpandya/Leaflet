@@ -2,7 +2,7 @@
 // Promise-based RPC from the UI thread to the engine worker.
 import { fontsFor, imagesFor } from './objects';
 import type { Request, Response } from './protocol';
-import type { DocInfo, OpenOutcome, PageObject, RenderedPage, RestoreResult } from './types';
+import type { DocInfo, OpenOutcome, PageObject, PageText, RenderedPage, RestoreResult } from './types';
 
 export type WorkerLike = Pick<Worker, 'postMessage' | 'addEventListener' | 'terminate'>;
 
@@ -155,6 +155,11 @@ export class EngineClient {
    */
   original(): Promise<Uint8Array> {
     return this.call<Uint8Array>({ op: 'original' });
+  }
+
+  /** The characters of page `index` (0-based) and their quads, for marking text. */
+  async pageText(index: number): Promise<PageText> {
+    return (await this.call<{ text: PageText }>({ op: 'text', index })).text;
   }
 
   /** Hands the worker font files by fontKey. The bytes are transferred. Keys it already has are ignored. */

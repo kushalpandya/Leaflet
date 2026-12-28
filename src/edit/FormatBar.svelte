@@ -6,7 +6,7 @@
   import type { PageObject } from '../engine/types';
   import { fontInfo } from '../text/fonts';
   import type { TextStyle } from '../text/layout';
-  import { nudge, removeSelected, rotateBy, sealHistory, setColor, setInkColor, setPenStyle, setShapeStyle, setStyle, SIZE_MAX, SIZE_MIN } from './actions';
+  import { nudge, removeSelected, rotateBy, sealHistory, setColor, setInkColor, setMarkupColor, setPenStyle, setShapeStyle, setStyle, SIZE_MAX, SIZE_MIN } from './actions';
   import ColourPicker, { HIGHLIGHT_SWATCHES, TEXT_SWATCHES } from './ColourPicker.svelte';
   import { editor } from './editor.svelte';
   import FontMenu from './FontMenu.svelte';
@@ -55,8 +55,13 @@
   const marked = $derived(obj.type === 'shape' || obj.type === 'line' ? obj : null);
   /** The selected pen or highlighter drawing, which has a colour and a weight of its tool's kind. */
   const pen = $derived(obj.type === 'pen' ? obj : null);
-  /** The control the roving tab stop starts on: the font menu for text, the line colour for a shape or line, the colour for a drawing, Rotate left for the rest. */
-  const first = $derived(style ? 'font' : shape ? 'stroke' : pen ? 'colour' : 'rotate-left');
+  /** The selected text mark, which has a colour of its kind's palette and nothing else (it never moves). */
+  const mark = $derived(obj.type === 'markup' ? obj : null);
+  /** Text boxes and marks have no handles past their box, so the bar sits close; pictures, shapes and drawings keep clear of theirs. */
+  const bare = $derived(!!style || !!mark);
+  /** The control the roving tab stop starts on: the font menu for text, the line colour for a shape or line, the colour for a drawing or a mark, Rotate left for the rest. */
+  const first = $derived(style ? 'font' : shape ? 'stroke' : pen || mark ? 'colour' : 'rotate-left');
+  const deleteLabel = $derived(style ? copy.deleteText : shape ? copy.deleteShape : pen ? copy.deleteDrawing : mark ? copy.deleteMarkup : copy.deleteImage);
   const INK_NAMES = [copy.inkRoast, copy.inkBlack, copy.inkBlue];
 
   // Roving tab stop: one control in the Tab order, the last one focused; arrow keys move between them.
@@ -111,8 +116,8 @@
     el.style.visibility = hide ? 'hidden' : 'visible';
     const width = el.offsetWidth;
     const height = el.offsetHeight;
-    const above = style ? 0 : line ? HANDLES_BELOW : HANDLES_ABOVE;
-    const below = style ? 0 : HANDLES_BELOW;
+    const above = bare ? 0 : line ? HANDLES_BELOW : HANDLES_ABOVE;
+    const below = bare ? 0 : HANDLES_BELOW;
     let top = box.top - GAP - above - height;
     if (top < area.top) top = box.bottom + GAP + below;
     // Neither side has room (a box as tall as the viewer): stay inside the viewer.
@@ -129,7 +134,7 @@
     if (wide || !el || !anchor) return;
     const view = viewerOf(el);
     if (!view) return;
-    const over = anchor.getBoundingClientRect().bottom + GAP + (style ? 0 : HANDLES_BELOW) - el.getBoundingClientRect().top;
+    const over = anchor.getBoundingClientRect().bottom + GAP + (bare ? 0 : HANDLES_BELOW) - el.getBoundingClientRect().top;
     if (over <= 0) return;
     // Never so far that the box's own top leaves the viewer.
     const room = anchor.getBoundingClientRect().top - view.getBoundingClientRect().top;
@@ -288,7 +293,7 @@
   bind:this={row}
   class="format-bar"
   role="toolbar"
-  aria-label={style ? copy.formatBarLabel : shape ? copy.shapeBarLabel : pen ? copy.drawingFormat : copy.itemBarLabel}
+  aria-label={style ? copy.formatBarLabel : shape ? copy.shapeBarLabel : pen ? copy.drawingFormat : mark ? copy.markupFormat : copy.itemBarLabel}
   data-keeps-editing
   onfocusin={focusin}
   onfocusout={focusout}
@@ -464,6 +469,17 @@
     <span class="sep" aria-hidden="true"></span>
 
     {@render rotateButtons()}
+  {:else if mark}
+    <div class="group">
+      <ColourPicker
+        color={mark.color}
+        tabindex={tab('colour')}
+        label={copy.colour}
+        swatches={mark.kind === 'highlight' ? HIGHLIGHT_SWATCHES : TEXT_SWATCHES}
+        onsettle={sealHistory}
+        onpick={(color, key) => color && setMarkupColor(color, key)}
+      />
+    </div>
   {:else}
     {@render rotateButtons()}
 
@@ -497,8 +513,8 @@
       class="delete"
       data-item="delete"
       tabindex={tab('delete')}
-      aria-label={style ? copy.deleteText : shape ? copy.deleteShape : pen ? copy.deleteDrawing : copy.deleteImage}
-      title={style ? copy.deleteText : shape ? copy.deleteShape : pen ? copy.deleteDrawing : copy.deleteImage}
+      aria-label={deleteLabel}
+      title={deleteLabel}
       onpointerdown={keepTyping}
       onclick={() => removeSelected()}
     >
@@ -508,25 +524,28 @@
     </button>
   </div>
 
-  <span class="sep nudge-sep" aria-hidden="true"></span>
+  <!-- A mark belongs to its text and never moves: no Move buttons. -->
+  {#if !mark}
+    <span class="sep nudge-sep" aria-hidden="true"></span>
 
-  <!-- Phones: buttons to move the box a point at a time (arrow keys do that elsewhere). -->
-  <div class="group nudges" role="group" aria-label={copy.nudgeLabel}>
-    {#each NUDGES as n (n.key)}
-      <button
-        type="button"
-        class="icon"
-        data-item="move-{n.key}"
-        tabindex={tab(`move-${n.key}`)}
-        aria-label={n.label}
-        title={n.label}
-        onpointerdown={keepTyping}
-        onclick={() => nudge(n.dx, n.dy)}
-      >
-        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><path d={n.path} /></svg>
-      </button>
-    {/each}
-  </div>
+    <!-- Phones: buttons to move the box a point at a time (arrow keys do that elsewhere). -->
+    <div class="group nudges" role="group" aria-label={copy.nudgeLabel}>
+      {#each NUDGES as n (n.key)}
+        <button
+          type="button"
+          class="icon"
+          data-item="move-{n.key}"
+          tabindex={tab(`move-${n.key}`)}
+          aria-label={n.label}
+          title={n.label}
+          onpointerdown={keepTyping}
+          onclick={() => nudge(n.dx, n.dy)}
+        >
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><path d={n.path} /></svg>
+        </button>
+      {/each}
+    </div>
+  {/if}
 </div>
 
 <style>

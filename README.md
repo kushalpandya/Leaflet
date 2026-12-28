@@ -24,6 +24,8 @@ To mark up a page, select **Shapes** and choose a line, arrow, rectangle, ellips
 
 To draw freehand, select **Pen** or **Highlighter**, choose a colour and thickness in the bar that appears, then drag on the page with a mouse or Apple Pencil. A finger still scrolls the page. The highlighter lets the text show through, and strokes you make one after another with the same pen join into one drawing that moves and resizes as a whole. Press P for the pen or H for the highlighter, and Escape when you're done.
 
+To mark text, select **Markup** and choose **Highlight**, **Underline** or **Strike out**, then drag across the words with a mouse or Apple Pencil, or click or tap a word to mark just that one. Choose a colour in the bar that appears. Select a mark to change its colour or delete it.
+
 Changes you haven't saved yet are kept in this browser, so they're still there after a reload or when you come back later. PDFs with a password are the exception: their changes are kept only until you close the tab, and Leaflet warns you before you leave. Once you save an unlocked copy, changes to it are kept like any other. If you open the same document in a second tab, it opens read-only there; select **Edit here instead** to move editing to that tab.
 
 What happens when you save depends on your device:

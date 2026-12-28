@@ -58,6 +58,11 @@ export class Lru<K, V> {
     }
   }
 
+  /** Forgets `k` without calling `onEvict`: the caller dropped it on purpose. */
+  delete(k: K): void {
+    if (this.entries.has(k)) this.remove(k, this.entries.get(k) as V);
+  }
+
   clear(): void {
     const all = [...this.entries];
     this.entries.clear();

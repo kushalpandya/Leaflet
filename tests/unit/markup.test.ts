@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
-import { blends, HIGHLIGHT_COLOURS, HIGHLIGHTER_THICKNESSES, MARKUP_QUADS_MAX, markupPolygons, PEN_THICKNESSES } from '../../src/engine/markup';
-import type { Quad } from '../../src/engine/types';
-import { commentObject, markupObject, penObject, shapeObject } from './helpers';
+import { blends, HIGHLIGHT_COLOURS, HIGHLIGHTER_THICKNESSES, MARKUP_QUADS_MAX, markupPolygons, PEN_THICKNESSES, selectQuads, wordQuads } from '../../src/engine/markup';
+import { pageText } from '../../src/engine/pagetext';
+import type { PageText, Quad } from '../../src/engine/types';
+import { commentObject, docOf, markupObject, penObject, shapeObject } from './helpers';
 
 type Pt = [number, number];
 const area = (poly: Pt[]) => {
@@ -92,5 +93,105 @@ describe('blends', () => {
     expect(blends(penObject())).toBe(false);
     expect(blends(shapeObject())).toBe(false);
     expect(blends(commentObject())).toBe(false);
+  });
+});
+
+describe('selecting page text', () => {
+  const doc = docOf('markup.pdf');
+  const text = pageText(doc, 0);
+  doc.destroy();
+
+  /** The quad of character `at` of line `line`. */
+  const quadOf = (line: number, at: number) => text.lines[line].quads.slice(at * 8, at * 8 + 8);
+  /** Where in line `line` the first `word` starts (its character index). */
+  const startOf = (line: number, word: string) => text.lines[line].chars.join('').indexOf(word);
+  /** The middle of character `at` of line `line`. */
+  const middle = (line: number, at: number) => {
+    const [ulx, uly, , , , , lrx, lry] = quadOf(line, at);
+    return { x: (ulx + lrx) / 2, y: (uly + lry) / 2 };
+  };
+  const expectQuad = (actual: Quad, expected: number[]) => {
+    expect(actual).toHaveLength(8);
+    actual.forEach((n, i) => expect(Math.abs(n - expected[i]), `number ${i}`).toBeLessThanOrEqual(0.5));
+  };
+  /** A line's quad from its first character `a` to its last `b`: [ul of a, ur of b, ll of a, lr of b]. */
+  const span = (line: number, a: number, b: number): number[] => {
+    const first = quadOf(line, a);
+    const last = quadOf(line, b);
+    return [...first.slice(0, 2), ...last.slice(2, 4), ...first.slice(4, 6), ...last.slice(6, 8)];
+  };
+
+  it('marks a drag across two lines with one quad per line, from the first to the last character', () => {
+    const quick = startOf(0, 'quick') + 2;
+    const lazy = startOf(1, 'lazy') + 1;
+    const quads = selectQuads(text, middle(0, quick), middle(1, lazy));
+    expect(quads).toHaveLength(2);
+    // Line 1 from `i` of quick to the last character of `jumps` (no trailing space to leave out here).
+    expectQuad(quads[0], span(0, quick, text.lines[0].chars.length - 1));
+    // Line 2 from the `o` of `over` to the `a` of `lazy`.
+    expectQuad(quads[1], span(1, 0, lazy));
+  });
+
+  it('gives the same quads dragging backwards', () => {
+    const a = middle(0, startOf(0, 'quick') + 2);
+    const b = middle(1, startOf(1, 'lazy') + 1);
+    expect(selectQuads(text, b, a)).toEqual(selectQuads(text, a, b));
+  });
+
+  it('marks three lines for a drag across all of them', () => {
+    const quads = selectQuads(text, middle(0, 0), middle(2, text.lines[2].chars.length - 1));
+    expect(quads).toHaveLength(3);
+    expectQuad(quads[2], span(2, 0, text.lines[2].chars.length - 1));
+  });
+
+  it('leaves white space out at the ends of a line', () => {
+    // From the space after `quick` to the space after `brown`: only `brown` is left.
+    const space = startOf(0, 'quick') + 5;
+    const after = startOf(0, 'brown') + 5;
+    const quads = selectQuads(text, middle(0, space), middle(0, after));
+    expect(quads).toHaveLength(1);
+    const brown = startOf(0, 'brown');
+    expectQuad(quads[0], span(0, brown, brown + 4));
+  });
+
+  it('marks a single character for a press that never moved', () => {
+    const at = middle(0, 5);
+    const quads = selectQuads(text, at, at);
+    expect(quads).toHaveLength(1);
+    expectQuad(quads[0], span(0, 5, 5));
+  });
+
+  it('takes the character nearest a point outside the text', () => {
+    // Above and left of the whole page's text: the first character.
+    const quads = selectQuads(text, { x: 5, y: 5 }, middle(0, 2));
+    expect(quads).toHaveLength(1);
+    expectQuad(quads[0], span(0, 0, 2));
+  });
+
+  it('marks nothing for a page with no characters', () => {
+    const empty: PageText = { lines: [] };
+    expect(selectQuads(empty, { x: 10, y: 10 }, { x: 100, y: 100 })).toEqual([]);
+    expect(wordQuads(empty, { x: 10, y: 10 })).toEqual([]);
+  });
+
+  it('drops lines past the most quads', () => {
+    const lines = Array.from({ length: MARKUP_QUADS_MAX + 5 }, (_, i) => ({
+      chars: ['a'],
+      quads: [0, i * 10, 5, i * 10, 0, i * 10 + 8, 5, i * 10 + 8],
+    }));
+    const quads = selectQuads({ lines }, { x: 1, y: 1 }, { x: 1, y: (MARKUP_QUADS_MAX + 4) * 10 + 4 });
+    expect(quads).toHaveLength(MARKUP_QUADS_MAX);
+  });
+
+  it('gives the word under a point as one quad', () => {
+    const brown = startOf(0, 'brown');
+    const quads = wordQuads(text, middle(0, brown + 2));
+    expect(quads).toHaveLength(1);
+    expectQuad(quads[0], span(0, brown, brown + 4));
+  });
+
+  it('gives nothing for the space between words, or blank paper', () => {
+    expect(wordQuads(text, middle(0, startOf(0, 'quick') + 5))).toEqual([]);
+    expect(wordQuads(text, { x: 500, y: 700 })).toEqual([]);
   });
 });

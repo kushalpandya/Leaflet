@@ -3,7 +3,9 @@
   import copy from '../app/copy';
   import type { ShapeTool, Tool } from '../edit/editor.svelte';
   import ImageMenu from '../edit/ImageMenu.svelte';
+  import MarkupMenu from '../edit/MarkupMenu.svelte';
   import ShapesMenu from '../edit/ShapesMenu.svelte';
+  import type { MarkupKind } from '../engine/types';
   import { ZOOM_MAX, ZOOM_MIN, zoomInStep, zoomOutStep } from '../viewer/layout';
 
   type Props = {
@@ -23,12 +25,14 @@
     canRedo: boolean;
     onundo: () => void;
     onredo: () => void;
-    /** Another tab edits the document: Text, Image, Shapes, Pen, Highlighter, Undo and Redo are disabled. */
+    /** Another tab edits the document: Text, Image, Shapes, Pen, Highlighter, Markup, Undo and Redo are disabled. */
     readOnly?: boolean;
     /** An image file was picked from the Image menu. */
     onimage: (file: File) => void;
     /** A shape was picked from the Shapes menu; `keep` when the button was double-clicked. */
     onshape: (kind: ShapeTool, keep: boolean) => void;
+    /** A kind of mark was picked from the Markup menu. */
+    onmarkup: (kind: MarkupKind) => void;
   };
 
   let {
@@ -47,6 +51,7 @@
     readOnly = false,
     onimage,
     onshape,
+    onmarkup,
   }: Props = $props();
 
   const canUndo = $derived(undoable && !readOnly);
@@ -90,7 +95,8 @@
 
   <!-- Narrow screens: this row is fixed to the bottom and scrolls sideways when it holds more than fits. -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-  <div class="tools" onfocusin={reveal}>
+  <!-- tabindex -1: Firefox makes a row that scrolls a Tab stop of its own unless it is told it is not one (its buttons are the stops). -->
+  <div class="tools" tabindex="-1" onfocusin={reveal}>
     <span class="sep" aria-hidden="true"></span>
     <div class="group" role="group" aria-label={copy.toolsGroup}>
       <button
@@ -174,6 +180,7 @@
           <path d="m9.5 14.8 7-7 3.2 3.2-7 7ZM9.5 14.8 8 19.5h4.7M5 20h14" />
         </svg>
       </button>
+      <MarkupMenu {readOnly} armed={tool === 'markup'} onpick={onmarkup} />
     </div>
   </div>
 

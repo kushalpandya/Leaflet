@@ -85,6 +85,24 @@ test('restore posts the pages to take the earlier drawing out of', async () => {
   await expect(result).resolves.toBeUndefined();
 });
 
+test('pageText posts the page and unwraps the text', async () => {
+  const worker = new FakeWorker();
+  const client = new EngineClient(worker);
+  const result = client.pageText(3);
+  expect(worker.posted[0].message).toMatchObject({ op: 'text', index: 3 });
+  const text = { lines: [{ chars: ['a'], quads: [0, 0, 1, 0, 0, 1, 1, 1] }] };
+  worker.reply({ id: worker.posted[0].message.id, ok: true, value: { text } });
+  await expect(result).resolves.toEqual(text);
+});
+
+test('pageText rejects when the worker reports an error', async () => {
+  const worker = new FakeWorker();
+  const client = new EngineClient(worker);
+  const result = client.pageText(0);
+  worker.reply({ id: worker.posted[0].message.id, ok: false, error: 'No document is open' });
+  await expect(result).rejects.toBeInstanceOf(EngineError);
+});
+
 test('rejects all pending requests if the worker crashes', async () => {
   const worker = new FakeWorker();
   const client = new EngineClient(worker);

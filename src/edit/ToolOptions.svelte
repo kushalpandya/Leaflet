@@ -2,21 +2,26 @@
 <script lang="ts">
   import copy from '../app/copy';
   import { HIGHLIGHTER_THICKNESSES, PEN_THICKNESSES } from '../engine/markup';
-  import { setToolStyle } from './actions';
+  import { markupColorOf, setToolStyle } from './actions';
   import ColourPicker, { HIGHLIGHT_SWATCHES, TEXT_SWATCHES } from './ColourPicker.svelte';
   import { editor } from './editor.svelte';
   import { rovingKeydown, useWide } from './roving.svelte';
   import ThicknessMenu from './ThicknessMenu.svelte';
 
-  // The options bar of an armed drawing tool: its colour and weight for the next stroke. Shown by App
-  // while the Pen or the Highlighter is armed and the document can be edited; arming ends typing and
-  // clears the selection, so this and a box's own bar never show together.
+  // The options bar of an armed drawing or markup tool: its colour (and, for the pens, weight) for the next
+  // stroke or mark. Shown by App while the Pen, the Highlighter or the Markup tool is armed and the document
+  // can be edited; arming ends typing and clears the selection, so this and a box's own bar never show together.
 
   /** Gap between the bar and the top of the viewer, in px. */
   const GAP = 8;
 
+  const markup = $derived(editor.tool === 'markup');
   const highlighter = $derived(editor.tool === 'highlighter');
+  /** Highlights and the highlighter share a palette; the pen, underlines and strike-outs the text swatches. */
+  const light = $derived(highlighter || (markup && editor.markupKind === 'highlight'));
   const style = $derived(highlighter ? editor.lastHighlighterStyle : editor.lastPenStyle);
+  const color = $derived(markup ? markupColorOf(editor.markupKind) : style.color);
+  const label = $derived(markup ? copy.markupOptions : highlighter ? copy.highlighterOptions : copy.penOptions);
 
   let row = $state<HTMLDivElement | null>(null);
   /** The roving tab stop: the control last focused. */
@@ -49,6 +54,7 @@
   $effect(() => {
     void wide;
     void highlighter;
+    void markup;
     const el = row;
     const view = document.querySelector<HTMLElement>('[data-doc-id]');
     if (!el) return;
@@ -79,26 +85,28 @@
   bind:this={row}
   class="tool-options"
   role="toolbar"
-  aria-label={highlighter ? copy.highlighterOptions : copy.penOptions}
+  aria-label={label}
   onfocusin={focusin}
   onkeydown={keydown}
 >
   <div class="group">
     <ColourPicker
-      color={style.color}
+      {color}
       tabindex={tab('colour')}
       label={copy.colour}
-      swatches={highlighter ? HIGHLIGHT_SWATCHES : TEXT_SWATCHES}
-      onpick={(color) => color && setToolStyle({ color })}
+      swatches={light ? HIGHLIGHT_SWATCHES : TEXT_SWATCHES}
+      onpick={(picked) => picked && setToolStyle({ color: picked })}
     />
-    <ThicknessMenu
-      value={style.thickness}
-      tabindex={tab('thickness')}
-      weights={highlighter ? HIGHLIGHTER_THICKNESSES : PEN_THICKNESSES}
-      label={copy.thickness}
-      valueLabel={copy.thicknessValue}
-      onpick={(thickness) => setToolStyle({ thickness })}
-    />
+    {#if !markup}
+      <ThicknessMenu
+        value={style.thickness}
+        tabindex={tab('thickness')}
+        weights={highlighter ? HIGHLIGHTER_THICKNESSES : PEN_THICKNESSES}
+        label={copy.thickness}
+        valueLabel={copy.thicknessValue}
+        onpick={(thickness) => setToolStyle({ thickness })}
+      />
+    {/if}
   </div>
 </div>
 

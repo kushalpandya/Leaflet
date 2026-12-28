@@ -8,6 +8,7 @@
   import { images } from '../images/cache.svelte';
   import { moveTo, resizeItem, rotateTo, select } from './actions';
   import { editor } from './editor.svelte';
+  import { focusOnRemoval } from './removal';
 
   type Props = {
     /** An image, a signature photo, drawn ink, a shape or a pen drawing: placed, moved, resized and rotated as a whole. */
@@ -231,34 +232,8 @@
     }
   }
 
-  // Focus inside the item is kept by hand (removing a focused element fires no event to read it from):
-  // when the item goes away with focus on it (Delete), focus goes to the viewer, which can hold it,
-  // never to another item (focusing one selects it, and the next Delete would remove that too).
-  let focused = false;
-
-  function onfocusin() {
-    focused = true;
-  }
-
-  function onfocusout(e: FocusEvent) {
-    const to = e.relatedTarget as Node | null;
-    if (to && !box?.contains(to)) focused = false;
-  }
-
-  /** Runs once, when the element is mounted; its cleanup runs only when the item goes away (not when it changes). */
-  function watchRemoval(el: HTMLElement) {
-    const view = el.closest<HTMLElement>('[data-doc-id]');
-    return () => {
-      if (!focused) return;
-      focused = false;
-      // After the removal has reached the page, whichever order the teardown ran in.
-      queueMicrotask(() => {
-        const active = document.activeElement;
-        if (active && active !== document.body) return;
-        view?.focus({ preventScroll: true });
-      });
-    };
-  }
+  // When the item goes away with focus on it (Delete), focus goes to the viewer, never to another object.
+  const { onfocusin, onfocusout, watchRemoval } = focusOnRemoval(() => box);
 </script>
 
 <!-- A button (pressed when selected): Tab reaches it, arrow keys move it, Delete removes it. -->
@@ -286,7 +261,7 @@
   {onkeydown}
   {onfocusin}
   {onfocusout}
-  onfocus={(e) => e.target === box && !selected && select(obj.id)}
+  onfocus={(e) => e.target === box && !selected && !armed && select(obj.id)}
 >
   <div class="content" style:clip-path={pageClip}>
     {#if obj.type === 'shape'}

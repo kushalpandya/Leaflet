@@ -250,6 +250,42 @@ test('a click places the default rectangle centred on the point', async ({ page 
   await expect(shapesButton(page)).toHaveAttribute('aria-pressed', 'false');
 });
 
+test('a pen tap places the default rectangle on release without any click, and a click that follows changes nothing', async ({ page }, info) => {
+  test.skip(isTouch(info), 'dispatches the pointer events itself');
+  await openDoc(page);
+  const tap = async (at: { x: number; y: number }, click: boolean) => {
+    const p = await screenPoint(page, at);
+    // An Apple Pencil tap: pointer events from a pen, and (in WebKit, its touchstart being cancelled) maybe no click.
+    await page.evaluate(
+      ({ x, y, click }) => {
+        const layer = document.querySelector<HTMLElement>('[data-page="0"] [data-scale]')!;
+        const pointer = (type: string) =>
+          layer.dispatchEvent(
+            new PointerEvent(type, { pointerType: 'pen', pointerId: 52, isPrimary: true, button: 0, buttons: type === 'pointerup' ? 0 : 1, pressure: 0.5, clientX: x, clientY: y, bubbles: true, cancelable: true }),
+          );
+        pointer('pointerdown');
+        pointer('pointerup');
+        if (click) layer.dispatchEvent(new MouseEvent('click', { clientX: x, clientY: y, bubbles: true, cancelable: true }));
+      },
+      { x: p.x, y: p.y, click },
+    );
+  };
+  await arm(page, 'Rectangle');
+  await tap({ x: 300, y: 300 }, false);
+  await expect(shapeBoxes(page)).toHaveCount(1);
+  const [rect] = await shapes(page);
+  near(rect.x + rect.width / 2, 300);
+  near(rect.y + rect.height / 2, 300);
+  await expect(shapeBoxes(page)).toHaveAttribute('aria-pressed', 'true');
+  // With the click too: one shape, still selected (the click would otherwise clear the selection or place another).
+  await arm(page, 'Ellipse');
+  await tap({ x: 300, y: 450 }, true);
+  await expect(shapeBoxes(page)).toHaveCount(2);
+  await page.waitForTimeout(150);
+  expect(await shapes(page)).toHaveLength(2);
+  await expect(shapeBoxes(page).nth(1)).toHaveAttribute('aria-pressed', 'true');
+});
+
 test('every kind has its default size when placed', async ({ page }, info) => {
   await openDoc(page);
   await arm(page, 'Ellipse');

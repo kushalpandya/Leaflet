@@ -11,6 +11,7 @@ export type Request =
   | { id: number; op: 'images'; files: Record<string, Uint8Array> }
   | { id: number; op: 'restore'; pages: number[] }
   | { id: number; op: 'original' }
+  | { id: number; op: 'text'; index: number }
   | { id: number; op: 'close' };
 /** `fatal` means the engine itself failed (it couldn't load), so every later request would fail too. */
 export type Response =

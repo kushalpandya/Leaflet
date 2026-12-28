@@ -2,11 +2,11 @@
 // What the user is doing with the open document's objects: the active tool, the selected object,
 // the text box being typed in and the style of the last styled box. One per tab; reset whenever another
 // document opens.
-import type { PenObject, ShapeKind, TextObject } from '../engine/types';
+import type { MarkupKind, PenObject, ShapeKind, TextObject } from '../engine/types';
 import { layoutText, type Layout, type TextStyle } from '../text/layout';
 import { DEFAULT_TEXT } from './model.svelte';
 
-export type Tool = 'select' | 'text' | 'shape' | 'pen' | 'highlighter';
+export type Tool = 'select' | 'text' | 'shape' | 'pen' | 'highlighter' | 'markup';
 
 /** What the Shapes tool draws: a box shape, or a line with or without an arrow head. */
 export type ShapeTool = ShapeKind | 'line' | 'arrow';
@@ -55,6 +55,12 @@ class Editor {
   lastPenStyle = $state<PenStyle>(defaultPenStyle());
   /** The same for the Highlighter. */
   lastHighlighterStyle = $state<PenStyle>(defaultHighlighterStyle());
+  /** What the Markup tool marks while it is armed. */
+  markupKind = $state<MarkupKind>('highlight');
+  /** The colour of the next highlight: set by recolouring a highlight or by the options bar; kept in memory for the open document only. */
+  lastHighlightColor = $state('#FFE45C');
+  /** The colour of the next underline or strike-out, kept the same way. */
+  lastLineMarkColor = $state('#B3261E');
   /**
    * The pen or highlighter object the next stroke may join: the one the last stroke made or grew. It
    * only counts while the model still holds this very object (identity), so moving, resizing, restyling
@@ -64,9 +70,9 @@ class Editor {
   /** Commits text the browser holds but the model doesn't yet (an IME composition). Set by the box being edited. */
   #commit: (() => void) | null = null;
 
-  /** A tool that draws on the page with a drag (shapes and the pens): presses on existing objects go to the page. */
+  /** A tool that draws or marks on the page with a drag (shapes, the pens and markup): presses on existing objects go to the page. */
   get draws(): boolean {
-    return this.tool === 'shape' || this.tool === 'pen' || this.tool === 'highlighter';
+    return this.tool === 'shape' || this.tool === 'pen' || this.tool === 'highlighter' || this.tool === 'markup';
   }
 
   setTool(tool: Tool, keep = false): void {
@@ -92,6 +98,9 @@ class Editor {
     this.shapeKind = 'rectangle';
     this.lastPenStyle = defaultPenStyle();
     this.lastHighlighterStyle = defaultHighlighterStyle();
+    this.markupKind = 'highlight';
+    this.lastHighlightColor = '#FFE45C';
+    this.lastLineMarkColor = '#B3261E';
     this.penGroup = null;
     this.#commit = null;
   }

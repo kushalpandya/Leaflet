@@ -442,7 +442,7 @@
   {onclick}
   {ondblclick}
   onkeydown={onboxkeydown}
-  onfocus={(e) => e.target === box && !selected && !editing && select(obj.id)}
+  onfocus={(e) => e.target === box && !selected && !editing && !armed && select(obj.id)}
 >
   <div class="content" style:clip-path={pageClip}>
     <div class="lines" aria-hidden={editing}>

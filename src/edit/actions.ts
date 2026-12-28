@@ -4,6 +4,7 @@
 import { session } from '../app/session.svelte';
 import { clampItem, clampLine, dragBox, dragLine, fitItemSize, normalizeRotation, resizeFromCorner, type Corner } from '../engine/geometry';
 import { INK_COLOURS } from '../engine/ink';
+import { MARKUP_QUADS_MAX, selectQuads, wordQuads } from '../engine/markup';
 import { POINTS_MAX, SIZE_MAX, SIZE_MIN } from '../engine/objects';
 import { canJoin, growPen, limitPoints, penGeometry, thinStroke, type ViewStroke } from '../engine/pen';
 import {
@@ -11,8 +12,12 @@ import {
   isLine,
   type ItemObject,
   type LineObject,
+  type MarkupKind,
+  type MarkupObject,
   type PageObject,
+  type PageText,
   type PenObject,
+  type Quad,
   type ShapeKind,
   type ShapeObject,
   type Stroke,
@@ -382,10 +387,18 @@ export function setPenStyle(patch: Partial<{ color: string; thickness: number }>
   else editor.lastPenStyle = { ...editor.lastPenStyle, ...next };
 }
 
-/** Sets the armed Pen's or Highlighter's colour and weight for the next strokes (no step to undo). Another tool armed: nothing happens. */
+/**
+ * Sets the armed Pen's or Highlighter's colour and weight for the next strokes, or the armed Markup tool's
+ * colour for the next marks of its kind (a weight means nothing there): no step to undo. Another tool armed:
+ * nothing happens.
+ */
 export function setToolStyle(patch: Partial<{ color: string; thickness: number }>): void {
   if (editor.tool === 'pen') editor.lastPenStyle = { ...editor.lastPenStyle, ...patch };
   else if (editor.tool === 'highlighter') editor.lastHighlighterStyle = { ...editor.lastHighlighterStyle, ...patch };
+  else if (editor.tool === 'markup' && patch.color !== undefined) {
+    if (editor.markupKind === 'highlight') editor.lastHighlightColor = patch.color;
+    else editor.lastLineMarkColor = patch.color;
+  }
 }
 
 /** Arms a drawing or markup tool: typing ends and the selection clears, so the tool's options and a box's bar never show together. */
@@ -393,6 +406,69 @@ export function armTool(tool: Tool, keep = false): void {
   endEditing();
   editor.selected = null;
   editor.setTool(tool, keep);
+}
+
+/** Arms the Markup tool for `kind` (highlight, underline or strike-out): the next marks are of that kind. */
+export function armMarkup(kind: MarkupKind): void {
+  editor.markupKind = kind;
+  armTool('markup');
+}
+
+/** The colour the next mark of `kind` gets. */
+export const markupColorOf = (kind: MarkupKind): string => (kind === 'highlight' ? editor.lastHighlightColor : editor.lastLineMarkColor);
+
+/**
+ * Marks `quads` (one per line, see `selectQuads` and `wordQuads`) on `page` with the armed kind, in that kind's
+ * last colour: one step to undo. Nothing is selected and the tool stays armed. Returns the object's id, or null
+ * when there were no quads or the model wouldn't take them.
+ */
+export function placeMarkup(page: number, quads: Quad[], kind: MarkupKind = editor.markupKind): string | null {
+  if (quads.length === 0) return null;
+  const obj: MarkupObject = { id: newDocId(), type: 'markup', page, kind, color: markupColorOf(kind), quads: quads.slice(0, MARKUP_QUADS_MAX) };
+  return session.edits.add(obj) ? obj.id : null;
+}
+
+/**
+ * The characters of page `index` for marking (cached by the session). A page with no text shows the notice that
+ * says so. Null when the document changed, or this tab may no longer edit it, while the text was being read:
+ * nothing should be marked then.
+ */
+export async function markText(index: number): Promise<PageText | null> {
+  const changed = watchDocument();
+  const text = await session.pageText(index);
+  if (changed()) return null;
+  if (text.lines.length === 0) session.noTextToMark();
+  return text;
+}
+
+/**
+ * Marks the text a drag covers on page `index`, from `from` to `to` (points, view space), or, without `to`, the
+ * word at `from` (a click or tap), with `kind` (the armed kind when called, which a press passes so a change of
+ * kind while its text is being read doesn't change the mark). One step to undo; returns the new mark's id or null
+ * when nothing was marked (no text there, the document changed meanwhile, or the Markup tool was disarmed).
+ */
+export async function markPage(
+  index: number,
+  from: { x: number; y: number },
+  to?: { x: number; y: number },
+  kind: MarkupKind = editor.markupKind,
+): Promise<string | null> {
+  const text = await markText(index);
+  if (!text || editor.tool !== 'markup') return null;
+  return placeMarkup(index, to ? selectQuads(text, from, to) : wordQuads(text, from), kind);
+}
+
+/**
+ * Sets the selected mark's colour: one step to undo per call (a run with the same `mergeKey`, a drag in the
+ * custom colour picker, is one). What changed becomes the colour the next marks of its kind take; a pick that
+ * leaves it as it was changes nothing, that colour included. Anything else selected: nothing happens.
+ */
+export function setMarkupColor(color: string, mergeKey?: string): void {
+  const obj = objectById(editor.selected);
+  if (!obj || obj.type !== 'markup' || color === obj.color) return;
+  if (!session.edits.update(obj.id, { color }, mergeKey && `${mergeKey}:${obj.id}`)) return;
+  if (obj.kind === 'highlight') editor.lastHighlightColor = color;
+  else editor.lastLineMarkColor = color;
 }
 
 /** Turns the selected item a quarter turn clockwise (90) or anticlockwise (-90), staying on its page. */
