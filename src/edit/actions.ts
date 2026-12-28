@@ -362,6 +362,24 @@ export function setInkColor(color: string): void {
   if (obj?.type === 'ink') session.edits.update(obj.id, { color });
 }
 
+/**
+ * Sets the selected shape's or line's line colour, thickness and fill: one step to undo per call (a
+ * run with the same `mergeKey`, such as a drag in the custom colour picker, is one). A line has no fill, so
+ * it ignores one. What changed becomes the style new shapes take; a pick that leaves the object as it was
+ * changes nothing, the style for new shapes included. Anything else selected: nothing happens.
+ */
+export function setShapeStyle(patch: Partial<{ stroke: string; thickness: number; fill: string | null }>, mergeKey?: string): void {
+  const obj = objectById(editor.selected);
+  if (!obj || (obj.type !== 'shape' && obj.type !== 'line')) return;
+  const next: Partial<{ stroke: string; thickness: number; fill: string | null }> = {};
+  if (patch.stroke !== undefined && patch.stroke !== obj.stroke) next.stroke = patch.stroke;
+  if (patch.thickness !== undefined && patch.thickness !== obj.thickness) next.thickness = patch.thickness;
+  if (obj.type === 'shape' && patch.fill !== undefined && patch.fill !== obj.fill) next.fill = patch.fill;
+  if (Object.keys(next).length === 0) return;
+  if (!session.edits.update(obj.id, next, mergeKey && `${mergeKey}:${obj.id}`)) return;
+  editor.lastShapeStyle = { ...editor.lastShapeStyle, ...next };
+}
+
 /** Selects `id` (ending typing in another box). */
 export function select(id: string): void {
   if (editor.editing !== null && editor.editing !== id) endEditing();
@@ -378,6 +396,11 @@ export function deselect(): void {
 export function startEditing(id: string): void {
   select(id);
   editor.editing = id;
+}
+
+/** Ends the run of changes that share a merge key (a drag in the custom colour picker), so the next change is a step of its own. */
+export function sealHistory(): void {
+  session.edits.seal();
 }
 
 /**

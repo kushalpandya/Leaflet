@@ -5,10 +5,11 @@
   import type { PageObject } from '../engine/types';
   import { fontInfo } from '../text/fonts';
   import type { TextStyle } from '../text/layout';
-  import { nudge, removeSelected, rotateBy, setColor, setInkColor, setStyle, SIZE_MAX, SIZE_MIN } from './actions';
+  import { nudge, removeSelected, rotateBy, sealHistory, setColor, setInkColor, setShapeStyle, setStyle, SIZE_MAX, SIZE_MIN } from './actions';
   import ColourPicker from './ColourPicker.svelte';
   import { editor } from './editor.svelte';
   import FontMenu from './FontMenu.svelte';
+  import ThicknessMenu from './ThicknessMenu.svelte';
   import { backToTyping, keepTyping } from './typing';
 
   /**
@@ -48,8 +49,10 @@
   /** A line or arrow has no rotation (its ends are the rotation). */
   const line = $derived(obj.type === 'line');
   const shape = $derived(obj.type === 'shape' || line);
-  /** The control the roving tab stop starts on: the font menu for text, Rotate left for the rest (Delete for a line). */
-  const first = $derived(style ? 'font' : line ? 'delete' : 'rotate-left');
+  /** The selected shape or line, which has a line colour, a weight and (shapes only) a fill. */
+  const marked = $derived(obj.type === 'shape' || obj.type === 'line' ? obj : null);
+  /** The control the roving tab stop starts on: the font menu for text, the line colour for a shape or line, Rotate left for the rest. */
+  const first = $derived(style ? 'font' : shape ? 'stroke' : 'rotate-left');
   const INK_NAMES = [copy.inkRoast, copy.inkBlack, copy.inkBlue];
 
   // Roving tab stop: one control in the Tab order, the last one focused; arrow keys move between them.
@@ -272,6 +275,39 @@
   }
 </script>
 
+{#snippet rotateButtons()}
+  <div class="group" role="group" aria-label={copy.rotateHandle}>
+    <button
+      type="button"
+      class="icon"
+      data-item="rotate-left"
+      tabindex={tab('rotate-left')}
+      aria-label={copy.rotateLeft}
+      title={copy.rotateLeft}
+      onpointerdown={keepTyping}
+      onclick={() => rotateBy(-90)}
+    >
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+        <path d="M4.5 5v4.5H9M5.2 9.5A7.5 7.5 0 1 1 4.5 12" />
+      </svg>
+    </button>
+    <button
+      type="button"
+      class="icon"
+      data-item="rotate-right"
+      tabindex={tab('rotate-right')}
+      aria-label={copy.rotateRight}
+      title={copy.rotateRight}
+      onpointerdown={keepTyping}
+      onclick={() => rotateBy(90)}
+    >
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+        <path d="M19.5 5v4.5H15M18.8 9.5A7.5 7.5 0 1 0 19.5 12" />
+      </svg>
+    </button>
+  </div>
+{/snippet}
+
 <!-- svelte-ignore a11y_interactive_supports_focus -->
 <div
   bind:this={row}
@@ -399,67 +435,63 @@
     <span class="sep" aria-hidden="true"></span>
 
     <div class="group">
-      <ColourPicker color={text?.color ?? ''} tabindex={tab('colour')} onpick={setColor} />
+      <ColourPicker color={text?.color ?? ''} tabindex={tab('colour')} onsettle={sealHistory} onpick={(c, key) => c && setColor(c, key)} />
     </div>
+  {:else if marked}
+    <div class="group">
+      <ColourPicker
+        color={marked.stroke}
+        tabindex={tab('stroke')}
+        label={copy.lineColour}
+        item="stroke"
+        onsettle={sealHistory}
+        onpick={(stroke, key) => stroke && setShapeStyle({ stroke }, key)}
+      />
+      <ThicknessMenu value={marked.thickness} tabindex={tab('thickness')} onpick={(thickness) => setShapeStyle({ thickness })} />
+      {#if marked.type === 'shape'}
+        <ColourPicker
+          color={marked.fill}
+          tabindex={tab('fill')}
+          label={copy.fillColour}
+          item="fill"
+          onsettle={sealHistory}
+          allowNone
+          onpick={(fill, key) => setShapeStyle({ fill }, key)}
+        />
+      {/if}
+    </div>
+
+    {#if !line}
+      <span class="sep" aria-hidden="true"></span>
+
+      {@render rotateButtons()}
+    {/if}
   {:else}
-  {#if !line}
-  <div class="group" role="group" aria-label={copy.rotateHandle}>
-    <button
-      type="button"
-      class="icon"
-      data-item="rotate-left"
-      tabindex={tab('rotate-left')}
-      aria-label={copy.rotateLeft}
-      title={copy.rotateLeft}
-      onpointerdown={keepTyping}
-      onclick={() => rotateBy(-90)}
-    >
-      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
-        <path d="M4.5 5v4.5H9M5.2 9.5A7.5 7.5 0 1 1 4.5 12" />
-      </svg>
-    </button>
-    <button
-      type="button"
-      class="icon"
-      data-item="rotate-right"
-      tabindex={tab('rotate-right')}
-      aria-label={copy.rotateRight}
-      title={copy.rotateRight}
-      onpointerdown={keepTyping}
-      onclick={() => rotateBy(90)}
-    >
-      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
-        <path d="M19.5 5v4.5H15M18.8 9.5A7.5 7.5 0 1 0 19.5 12" />
-      </svg>
-    </button>
-  </div>
+    {@render rotateButtons()}
+
+    {#if obj.type === 'ink'}
+      <span class="sep" aria-hidden="true"></span>
+
+      <div class="group" role="group" aria-label={copy.inkColour}>
+        {#each INK_COLOURS as colour, i (colour)}
+          <button
+            type="button"
+            class="icon swatch"
+            data-item="ink-{i}"
+            tabindex={tab(`ink-${i}`)}
+            aria-pressed={obj.color.toUpperCase() === colour}
+            aria-label={INK_NAMES[i]}
+            title={INK_NAMES[i]}
+            style:--swatch={colour}
+            onpointerdown={keepTyping}
+            onclick={() => setInkColor(colour)}
+          ></button>
+        {/each}
+      </div>
+    {/if}
   {/if}
 
-  {#if obj.type === 'ink'}
-    <span class="sep" aria-hidden="true"></span>
-
-    <div class="group" role="group" aria-label={copy.inkColour}>
-      {#each INK_COLOURS as colour, i (colour)}
-        <button
-          type="button"
-          class="icon swatch"
-          data-item="ink-{i}"
-          tabindex={tab(`ink-${i}`)}
-          aria-pressed={obj.color.toUpperCase() === colour}
-          aria-label={INK_NAMES[i]}
-          title={INK_NAMES[i]}
-          style:--swatch={colour}
-          onpointerdown={keepTyping}
-          onclick={() => setInkColor(colour)}
-        ></button>
-      {/each}
-    </div>
-  {/if}
-  {/if}
-
-  {#if !line}
-    <span class="sep" aria-hidden="true"></span>
-  {/if}
+  <span class="sep" aria-hidden="true"></span>
 
   <div class="group">
     <button

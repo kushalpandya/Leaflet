@@ -85,6 +85,10 @@
   }
 
   function listKey(e: KeyboardEvent) {
+    // Nothing typed in the list reaches the shortcuts (Delete, R, T and the rest act on the page), except Tab.
+    if (e.key !== 'Tab') e.stopPropagation();
+    // Some browsers take Backspace on a button for Back, which would leave the document.
+    if (e.key === 'Backspace') e.preventDefault();
     const keys: Record<string, () => void> = {
       ArrowDown: () => move(active + 1),
       ArrowUp: () => move(active - 1),
@@ -96,14 +100,12 @@
     const run = keys[e.key];
     if (run) {
       e.preventDefault();
-      e.stopPropagation();
       run();
     } else if (e.key === 'Tab') {
       hide(false);
     } else if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
       // Type to jump: the next family starting with that letter.
       e.preventDefault();
-      e.stopPropagation();
       const letter = e.key.toLowerCase();
       for (let i = 1; i <= FONT_MENU.length; i++) {
         const at = (active + i) % FONT_MENU.length;

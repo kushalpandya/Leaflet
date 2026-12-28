@@ -138,15 +138,16 @@ test('wide screens: the format bar is one line of 36 px controls', async ({ page
   expect(new Set(heights)).toEqual(new Set([36]));
 });
 
-test('phone tab order reaches Save before the bottom tools', async ({ page }, testInfo) => {
+test('phone tab order walks the header and the bottom tools, with no stop of the scrolling row', async ({ page }, testInfo) => {
   test.skip(!!testInfo.project.use.isMobile || testInfo.project.name === 'ipad', 'no Tab key on touch devices');
   await page.setViewportSize({ width: 390, height: 844 });
   await openFixture(page, 'plain.pdf');
   await page.getByRole('button', { name: 'Back to start' }).focus();
-  await page.keyboard.press('Tab');
-  await expect(page.getByRole('button', { name: 'Save' })).toBeFocused();
-  await page.keyboard.press('Tab');
-  await expect(page.getByRole('button', { name: 'Select' })).toBeFocused();
+  // The tools come before the zoom group and Save in the page, as on wide screens.
+  for (const name of ['Undo', 'Redo', 'Select', 'Text', 'Image', 'Shapes', 'Zoom out', 'Zoom in', 'Fit width', 'Save']) {
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('button', { name, exact: true }), name).toBeFocused();
+  }
 });
 
 /** Renders CSS colours through a canvas, so any syntax the browser computes (rgb, color(), color-mix) reads as sRGB. */
@@ -224,12 +225,12 @@ for (const scheme of ['light', 'dark'] as const) {
   });
 }
 
-test('the Image and Shapes buttons follow Text and are as big as the other tools', async ({ page }) => {
+test('the tools row reads Undo, Redo, Select, Text, Image, Shapes, and its buttons are as big as each other', async ({ page }) => {
   await openFixture(page, 'plain.pdf');
   const bar = page.getByRole('toolbar', { name: 'Document toolbar' });
   await expect(bar.getByRole('button', { name: 'Select' })).toBeVisible();
   const names = await bar.getByRole('group', { name: 'Tools' }).getByRole('button').evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')));
-  expect(names.slice(0, 5)).toEqual(['Select', 'Text', 'Image', 'Shapes', 'Undo']);
+  expect(names).toEqual(['Undo', 'Redo', 'Select', 'Text', 'Image', 'Shapes']);
   const text = (await bar.getByRole('button', { name: 'Text', exact: true }).boundingBox())!;
   const image = (await bar.getByRole('button', { name: 'Image', exact: true }).boundingBox())!;
   expect(image.height).toBeCloseTo(text.height, 1);
@@ -276,5 +277,139 @@ test('the image format bar has 36 px controls beside the picture and 44 px ones 
       const handle = (await page.locator('[data-handle="rotate"]').boundingBox())!;
       expect(bar.y + bar.height).toBeLessThanOrEqual(handle.y + 1);
     }
+  }
+});
+
+/** The accessible names of the Document toolbar's buttons, in page order. */
+const buttonNames = (page: Page) =>
+  page
+    .getByRole('toolbar', { name: 'Document toolbar' })
+    .getByRole('button')
+    .evaluateAll((els) => els.map((el) => el.getAttribute('aria-label') ?? el.textContent!.trim()));
+
+test('wide screens: Back, name, tools, then zoom directly before Save, in the page and on screen', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openFixture(page, 'plain.pdf');
+  const bar = page.getByRole('toolbar', { name: 'Document toolbar' });
+  await expect(bar.getByRole('button', { name: 'Save' })).toBeVisible();
+  const expected = ['Back to start', 'Undo', 'Redo', 'Select', 'Text', 'Image', 'Shapes', 'Zoom out', 'Zoom in', 'Fit width', 'Save'];
+  expect(await buttonNames(page)).toEqual(expected);
+  // The same left to right on screen, with the file name after Back to start and before the tools.
+  const lefts = await bar.getByRole('button').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().left));
+  expect(lefts).toEqual([...lefts].sort((a, b) => a - b));
+  const name = (await bar.getByText('plain.pdf').boundingBox())!;
+  expect(name.x).toBeGreaterThan((await bar.getByRole('button', { name: 'Back to start' }).boundingBox())!.x);
+  expect(name.x + name.width).toBeLessThanOrEqual((await bar.getByRole('button', { name: 'Undo' }).boundingBox())!.x);
+  // One row: every button sits on the same line.
+  const tops = await bar.getByRole('button').evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)));
+  expect(new Set(tops).size).toBeLessThanOrEqual(2);
+  // The zoom group ends right where Save begins (a gap, not other controls).
+  const fit = (await bar.getByRole('button', { name: 'Fit width' }).boundingBox())!;
+  const save = (await bar.getByRole('button', { name: 'Save' }).boundingBox())!;
+  expect(save.x - (fit.x + fit.width)).toBeLessThan(40);
+});
+
+for (const [width, height] of [[375, 667], [360, 640]]) {
+  test(`phones at ${width} px: the slim header holds Back, the name, the zoom buttons and Save; the bottom row the tools`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await openFixture(page, 'plain.pdf');
+    const bar = page.getByRole('toolbar', { name: 'Document toolbar' });
+    const tools = bar.locator('.tools');
+    await expect(tools).toBeVisible();
+
+    const header = ['Back to start', 'Zoom out', 'Zoom in', 'Fit width', 'Save'];
+    let previousRight = 0;
+    for (const name of header) {
+      const box = (await bar.getByRole('button', { name, exact: true }).boundingBox())!;
+      expect(box.width, name).toBeGreaterThanOrEqual(43.9);
+      expect(box.height, name).toBeGreaterThanOrEqual(43.9);
+      expect(box.y + box.height, name).toBeLessThan(100);
+      expect(box.x, name).toBeGreaterThanOrEqual(previousRight);
+      expect(box.x + box.width, name).toBeLessThanOrEqual(width);
+      previousRight = box.x + box.width;
+    }
+    // The name keeps what room is left, with an ellipsis.
+    const name = bar.locator('.name');
+    const nameBox = (await name.boundingBox())!;
+    expect(nameBox.width).toBeGreaterThanOrEqual(40);
+    expect(await name.evaluate((el) => getComputedStyle(el).textOverflow)).toBe('ellipsis');
+    // The percentage is announced but takes no room.
+    const percent = bar.locator('output');
+    await expect(percent).toHaveText(/^\d+%$/);
+    const small = (await percent.boundingBox())!;
+    expect(small.width).toBeLessThanOrEqual(1);
+    expect(await percent.getAttribute('aria-live')).toBe('polite');
+
+    // The bottom row: the six tools, each a full target, and no sideways scroll of the page.
+    expect(await tools.getByRole('button').evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')))).toEqual([
+      'Undo',
+      'Redo',
+      'Select',
+      'Text',
+      'Image',
+      'Shapes',
+    ]);
+    for (const b of await tools.getByRole('button').evaluateAll((els) => els.map((el) => el.getBoundingClientRect()))) {
+      expect(b.width).toBeGreaterThanOrEqual(43.9);
+      expect(b.height).toBeGreaterThanOrEqual(43.9);
+      expect(b.left).toBeGreaterThanOrEqual(0);
+      expect(b.right).toBeLessThanOrEqual(width);
+    }
+    expect(await tools.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
+}
+
+test('the bottom row scrolls sideways when it holds more than fits, and focus scrolls the control into view', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 200, height: 600 });
+  await openFixture(page, 'plain.pdf');
+  const tools = page.getByRole('toolbar', { name: 'Document toolbar' }).locator('.tools');
+  await expect(tools).toBeVisible();
+  expect(await tools.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+  const style = await tools.evaluate((el) => {
+    const s = getComputedStyle(el);
+    return {
+      overflowX: s.overflowX,
+      scrollbarWidth: s.scrollbarWidth,
+      overscrollX: s.overscrollBehaviorX,
+      touchAction: s.touchAction,
+      barWidth: (el as HTMLElement).offsetWidth - el.clientWidth,
+      barHeight: (el as HTMLElement).offsetHeight - el.clientHeight - parseFloat(s.borderTopWidth) - parseFloat(s.borderBottomWidth),
+    };
+  });
+  expect(['auto', 'scroll']).toContain(style.overflowX);
+  expect(style.overscrollX).toBe('contain');
+  expect(style.touchAction).toContain('pan-x');
+  // Its scrollbar is hidden (no room taken), in every engine.
+  expect(style.barHeight).toBe(0);
+  if (testInfo.project.name !== 'webkit' && !testInfo.project.use.isMobile) expect(style.scrollbarWidth).toBe('none');
+  expect(await tools.evaluate((el) => el.scrollLeft)).toBe(0);
+  // Tab to the last tool: the row follows focus, and Tab never stops on the row itself.
+  test.skip(!!testInfo.project.use.isMobile || testInfo.project.name === 'ipad', 'no Tab key on touch devices');
+  await page.getByRole('button', { name: 'Undo', exact: true }).focus();
+  for (let i = 0; i < 5; i++) await page.keyboard.press('Tab');
+  const shapes = page.getByRole('button', { name: 'Shapes', exact: true });
+  await expect(shapes).toBeFocused();
+  const [row, last] = [(await tools.boundingBox())!, (await shapes.boundingBox())!];
+  expect(last.x).toBeGreaterThanOrEqual(row.x - 1);
+  expect(last.x + last.width).toBeLessThanOrEqual(row.x + row.width + 1);
+  expect(await tools.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+});
+
+test('the zoom buttons change the zoom on wide and on phone layouts', async ({ page }) => {
+  for (const [width, height] of [[1280, 800], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    await page.goto('/');
+    await openFixture(page, 'plain.pdf');
+    const bar = page.getByRole('toolbar', { name: 'Document toolbar' });
+    const percent = bar.locator('output');
+    await expect(percent).toHaveText(/^\d+%$/);
+    const level = async () => Number.parseInt((await percent.textContent())!, 10);
+    const start = await level();
+    await bar.getByRole('button', { name: 'Zoom in' }).click();
+    await expect.poll(level).toBeGreaterThan(start);
+    await bar.getByRole('button', { name: 'Zoom out' }).click();
+    await bar.getByRole('button', { name: 'Zoom out' }).click();
+    await expect.poll(level).toBeLessThan(start);
   }
 });

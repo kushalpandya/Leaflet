@@ -902,6 +902,37 @@ test('colour pop-up: swatch, custom, Escape returns focus', async ({ page }, inf
   await expect(button.locator('.chip')).toHaveCSS('background-color', 'rgb(18, 52, 86)');
 });
 
+test('Delete and Backspace typed on a font option never remove the selected box', async ({ page }, info) => {
+  test.skip(isTouch(info), 'keyboard');
+  await openDoc(page, 'plain.pdf');
+  await addBox(page, { x: 100, y: 100 }, 'Keep', info);
+  await page.keyboard.press('Escape');
+  await row(page).getByRole('button', { name: /^Font/ }).focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('listbox', { name: 'Font' })).toBeVisible();
+  await page.keyboard.press('Delete');
+  await page.keyboard.press('Backspace');
+  await expect(page.getByRole('listbox', { name: 'Font' })).toBeVisible();
+  expect(await objects(page)).toHaveLength(1);
+});
+
+test('two custom text colours in a row are two undo steps', async ({ page }, info) => {
+  await openDoc(page, 'plain.pdf');
+  await addBox(page, { x: 100, y: 100 }, 'Colour', info);
+  await page.keyboard.press('Escape');
+  const button = row(page).getByRole('button', { name: 'Text colour' });
+  const popup = page.getByRole('dialog', { name: 'Text colour' });
+  for (const value of ['#123456', '#654321']) {
+    await button.click();
+    await popup.getByLabel('Custom colour').fill(value);
+    await expect.poll(async () => (await objects(page))[0].color).toBe(value.toUpperCase());
+    await page.keyboard.press('Escape');
+    await expect(popup).toHaveCount(0);
+  }
+  await page.getByRole('toolbar', { name: 'Document toolbar' }).getByRole('button', { name: 'Undo', exact: true }).click();
+  expect((await objects(page))[0].color).toBe('#123456');
+});
+
 test('pressing row buttons while typing keeps typing', async ({ page }, info) => {
   await openDoc(page, 'plain.pdf');
   await addBox(page, { x: 100, y: 100 }, 'ab', info);

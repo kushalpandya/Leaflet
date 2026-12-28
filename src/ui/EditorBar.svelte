@@ -57,11 +57,17 @@
   // aria-disabled rather than disabled, so a button reaching its limit keeps keyboard focus.
   const atMin = $derived(zoom <= ZOOM_MIN + 1e-6);
   const atMax = $derived(zoom >= ZOOM_MAX - 1e-6);
+
+  /** The row scrolls sideways when it holds more than fits: a control that takes focus comes into view. */
+  function reveal(e: FocusEvent) {
+    (e.target as Element).scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
 </script>
 
 <!--
-  One toolbar. Wide screens: a single row across the top. Narrow screens: the close button, file
-  name and Save stay on top, and the tools move to a bar fixed to the bottom of the window.
+  One toolbar. Wide screens: a single row across the top, the zoom group and Save at its end. Narrow
+  screens: the close button, file name, zoom group and Save stay on top, and the tools move to a bar
+  fixed to the bottom of the window.
 -->
 <div class="editor-bar" role="toolbar" aria-label={copy.editorBarLabel}>
   <button type="button" class="icon close" aria-label={copy.backToStart} title={copy.backToStart} onclick={onclose}>
@@ -82,14 +88,36 @@
 
   <span class="name" title={name}>{name}</span>
 
-  <!-- Before the tools, so on phones focus moves through the header before the bottom bar. -->
-  <button type="button" class="save" aria-disabled={saving} aria-busy={saving} onclick={() => !saving && onsave()}>
-    {copy.saveButton}
-  </button>
-
-  <div class="tools">
+  <!-- Narrow screens: this row is fixed to the bottom and scrolls sideways when it holds more than fits. -->
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+  <div class="tools" onfocusin={reveal}>
     <span class="sep" aria-hidden="true"></span>
     <div class="group" role="group" aria-label={copy.toolsGroup}>
+      <button
+        type="button"
+        class="icon"
+        aria-label={copy.undo}
+        title={copy.undo}
+        aria-disabled={!canUndo}
+        onclick={() => canUndo && onundo()}
+      >
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+          <path d="M9 14 4.5 9.5 9 5M5 9.5h9a5 5 0 0 1 0 10h-3" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        class="icon"
+        aria-label={copy.redo}
+        title={copy.redo}
+        aria-disabled={!canRedo}
+        onclick={() => canRedo && onredo()}
+      >
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+          <path d="M15 14l4.5-4.5L15 5M19 9.5h-9a5 5 0 0 0 0 10h3" />
+        </svg>
+      </button>
+      <span class="sep" aria-hidden="true"></span>
       <button
         type="button"
         class="icon tool"
@@ -119,66 +147,45 @@
       </button>
       <ImageMenu {readOnly} onpick={onimage} />
       <ShapesMenu {readOnly} armed={tool === 'shape'} onpick={onshape} />
-      <button
-        type="button"
-        class="icon"
-        aria-label={copy.undo}
-        title={copy.undo}
-        aria-disabled={!canUndo}
-        onclick={() => canUndo && onundo()}
-      >
-        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
-          <path d="M9 14 4.5 9.5 9 5M5 9.5h9a5 5 0 0 1 0 10h-3" />
-        </svg>
-      </button>
-      <button
-        type="button"
-        class="icon"
-        aria-label={copy.redo}
-        title={copy.redo}
-        aria-disabled={!canRedo}
-        onclick={() => canRedo && onredo()}
-      >
-        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
-          <path d="M15 14l4.5-4.5L15 5M19 9.5h-9a5 5 0 0 0 0 10h3" />
-        </svg>
-      </button>
-    </div>
-    <span class="sep" aria-hidden="true"></span>
-    <div class="group zoom" role="group" aria-label={copy.zoomLevel}>
-      <button
-        type="button"
-        class="icon"
-        aria-label={copy.zoomOut}
-        title={copy.zoomOut}
-        aria-disabled={atMin}
-        onclick={() => !atMin && (zoom = zoomOutStep(zoom))}
-      >
-        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
-          <path d="M3 8h10" />
-        </svg>
-      </button>
-      <output class="percent" aria-live="polite">{percent}</output>
-      <button
-        type="button"
-        class="icon"
-        aria-label={copy.zoomIn}
-        title={copy.zoomIn}
-        aria-disabled={atMax}
-        onclick={() => !atMax && (zoom = zoomInStep(zoom))}
-      >
-        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
-          <path d="M3 8h10M8 3v10" />
-        </svg>
-      </button>
-      <button type="button" class="icon" aria-label={copy.zoomFit} title={copy.zoomFit} onclick={onfit}>
-        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
-          <path d="M1.5 8h13M1.5 8l3-3M1.5 8l3 3M14.5 8l-3-3M14.5 8l-3 3" />
-        </svg>
-      </button>
     </div>
   </div>
 
+  <div class="group zoom" role="group" aria-label={copy.zoomLevel}>
+    <button
+      type="button"
+      class="icon"
+      aria-label={copy.zoomOut}
+      title={copy.zoomOut}
+      aria-disabled={atMin}
+      onclick={() => !atMin && (zoom = zoomOutStep(zoom))}
+    >
+      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+        <path d="M3 8h10" />
+      </svg>
+    </button>
+    <output class="percent" aria-live="polite">{percent}</output>
+    <button
+      type="button"
+      class="icon"
+      aria-label={copy.zoomIn}
+      title={copy.zoomIn}
+      aria-disabled={atMax}
+      onclick={() => !atMax && (zoom = zoomInStep(zoom))}
+    >
+      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+        <path d="M3 8h10M8 3v10" />
+      </svg>
+    </button>
+    <button type="button" class="icon" aria-label={copy.zoomFit} title={copy.zoomFit} onclick={onfit}>
+      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+        <path d="M1.5 8h13M1.5 8l3-3M1.5 8l3 3M14.5 8l-3-3M14.5 8l-3 3" />
+      </svg>
+    </button>
+  </div>
+
+  <button type="button" class="save" aria-disabled={saving} aria-busy={saving} onclick={() => !saving && onsave()}>
+    {copy.saveButton}
+  </button>
 </div>
 
 <style>
@@ -301,17 +308,32 @@
     height: calc(var(--editor-bottom-bar, 3.5rem) + env(safe-area-inset-bottom));
     display: flex;
     align-items: center;
-    justify-content: space-between;
     gap: 0.5rem;
     padding-bottom: env(safe-area-inset-bottom);
     padding-left: calc(0.5rem + env(safe-area-inset-left));
     padding-right: calc(0.5rem + env(safe-area-inset-right));
     background: var(--surface);
     border-top: 1px solid var(--border);
+    /* More than fits: swipe sideways, no scrollbar. Not a Tab stop of its own: its buttons are. */
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    overscroll-behavior-x: contain;
+    touch-action: pan-x;
+  }
+
+  .tools::-webkit-scrollbar {
+    display: none;
   }
 
   .tools .sep {
     display: none;
+  }
+
+  /* Centred while it fits; from the left once it doesn't (auto margins never push a flex item out of view). */
+  .tools .group {
+    flex: none;
+    margin-inline: auto;
   }
 
   .group {
@@ -382,7 +404,7 @@
     opacity: 0.6;
   }
 
-  /* Narrow phones: the zoom level is still announced, but its room goes to the buttons (Select, Text, Image, Undo, Redo, Zoom out, Zoom in, Fit width: eight 44 px targets). */
+  /* Narrow phones: the zoom level is still announced, but its room goes to the file name. */
   @media (max-width: 459px) {
     .percent {
       position: absolute;
@@ -393,15 +415,12 @@
       clip-path: inset(50%);
     }
 
-    .tools {
-      overflow-x: auto;
-      gap: 0.25rem;
-      padding-left: calc(0.25rem + env(safe-area-inset-left));
-      padding-right: calc(0.25rem + env(safe-area-inset-right));
+    .zoom {
+      gap: 0;
     }
 
-    .group {
-      gap: 0;
+    .save {
+      padding: 0 1rem;
     }
   }
 
@@ -422,30 +441,42 @@
     }
 
     .name {
-      flex: 0 1 auto;
+      flex: 0 100 auto;
       max-width: 22rem;
     }
 
+    /* The row gives way only after the name has shrunk; the padding and negative margin leave room for focus outlines. */
     .tools {
       position: static;
+      flex: 0 1 auto;
+      min-width: 0;
       height: auto;
-      padding: 0;
+      gap: 0.75rem;
+      padding: 6px 4px;
+      margin: -6px -4px;
       border: none;
       background: none;
-      justify-content: flex-start;
-      gap: 0.75rem;
+    }
+
+    .tools .group {
+      margin-inline: 0;
     }
 
     .tools .sep {
       display: block;
+      flex: none;
       width: 1px;
       height: 1.5rem;
+      margin: 0 0.25rem;
       background: var(--border);
     }
 
-    /* Last in the row, after the tools that follow it in the DOM. */
-    .save {
-      order: 1;
+    .tools .group > .sep {
+      margin: 0 0.375rem;
+    }
+
+    /* The zoom group and Save end the row. */
+    .zoom {
       margin-left: auto;
     }
   }

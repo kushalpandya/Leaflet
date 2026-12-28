@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { test, expect, type Browser, type Page, type TestInfo } from '@playwright/test';
+import { test, expect, type Browser, type Locator, type Page, type TestInfo } from '@playwright/test';
 import type { LineObject, PageObject, ShapeObject } from '../../src/engine/types';
 import { captureSaves, openBytes, openFixture, savedBytes } from './helpers';
 
@@ -442,15 +442,303 @@ test('Delete removes a selected line and the arrow keys nudge it', async ({ page
   expect(await objects(page)).toHaveLength(0);
 });
 
-test('a line has a bar with Delete, and no rotation', async ({ page }, info) => {
-  await openDoc(page);
-  await arm(page, 'Line');
-  await clickPage(page, { x: 300, y: 300 }, info);
-  const bar = page.getByRole('toolbar', { name: 'Shape format' });
+const isPhone = (page: Page) => page.viewportSize()!.width < 768;
+const shapeBar = (page: Page) => page.getByRole('toolbar', { name: 'Shape format' });
+
+/** The labels of the bar's controls as shown, in order. */
+const barLabels = (bar: Locator) =>
+  bar
+    .locator('[data-item]')
+    .evaluateAll((els) => els.filter((el) => el.getClientRects().length > 0).map((el) => el.getAttribute('aria-label')));
+
+/** Places one shape of `kind` at `at` and returns its bar. */
+async function place(page: Page, kind: string, at: { x: number; y: number }, info: TestInfo): Promise<Locator> {
+  const before = (await objects(page)).length;
+  await arm(page, kind);
+  await clickPage(page, at, info);
+  await expect.poll(async () => (await objects(page)).length).toBe(before + 1);
+  const bar = shapeBar(page);
   await expect(bar).toBeVisible();
+  return bar;
+}
+
+/** Picks `name` in the pop-up the bar's `button` opens. */
+async function pickColour(page: Page, bar: Locator, button: string, name: string): Promise<void> {
+  await bar.getByRole('button', { name: button, exact: true }).click();
+  await page.getByRole('dialog', { name: button, exact: true }).getByRole('button', { name, exact: true }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+}
+
+test('the bar for a rectangle holds line colour, thickness, fill, rotation and delete, in that order', async ({ page }, info) => {
+  await openDoc(page);
+  const bar = await place(page, 'Rectangle', { x: 300, y: 300 }, info);
+  const labels = await barLabels(bar);
+  const moves = ['Move up', 'Move down', 'Move left', 'Move right'];
+  expect(labels).toEqual([
+    'Line colour',
+    'Line thickness, 2 pt',
+    'Fill',
+    'Rotate left',
+    'Rotate right',
+    'Delete shape',
+    ...(isPhone(page) ? moves : []),
+  ]);
+  // One Tab stop (the first control), the rest reached by arrows.
+  const stops = await bar.locator('[data-item]').evaluateAll((els) => els.filter((el) => el.getAttribute('tabindex') === '0').map((el) => el.getAttribute('aria-label')));
+  expect(stops).toEqual(['Line colour']);
+});
+
+test('arrow keys, Home and End move between the shape bar\'s controls', async ({ page }, info) => {
+  test.skip(isTouch(info), 'keyboard');
+  await openDoc(page);
+  const bar = await place(page, 'Rectangle', { x: 300, y: 300 }, info);
+  await bar.getByRole('button', { name: 'Line colour' }).focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(bar.getByRole('button', { name: 'Line thickness' })).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(bar.getByRole('button', { name: 'Fill', exact: true })).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(bar.getByRole('button', { name: 'Delete shape' })).toBeFocused();
+  await page.keyboard.press('Home');
+  await expect(bar.getByRole('button', { name: 'Line colour' })).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(bar.getByRole('button', { name: 'Delete shape' })).toBeFocused();
+});
+
+test('a line has a bar with colour, thickness and Delete, and no fill or rotation', async ({ page }, info) => {
+  await openDoc(page);
+  const bar = await place(page, 'Line', { x: 300, y: 300 }, info);
+  expect(await barLabels(bar)).toEqual(['Line colour', 'Line thickness, 2 pt', 'Delete shape', ...(isPhone(page) ? ['Move up', 'Move down', 'Move left', 'Move right'] : [])]);
   await expect(bar.getByRole('button', { name: 'Rotate left' })).toHaveCount(0);
+  await expect(bar.getByRole('button', { name: 'Fill' })).toHaveCount(0);
   await bar.getByRole('button', { name: 'Delete shape' }).click();
   await expect(lineBoxes(page)).toHaveCount(0);
+});
+
+test('a colour, a weight and a fill each change the shape in one undo step; No fill clears it', async ({ page }, info) => {
+  await openDoc(page);
+  const bar = await place(page, 'Rectangle', { x: 300, y: 300 }, info);
+  const [start] = await shapes(page);
+  expect([start.stroke, start.thickness, start.fill]).toEqual(['#B3261E', 2, null]);
+
+  await pickColour(page, bar, 'Line colour', 'Blue');
+  expect((await shapes(page))[0].stroke).toBe('#1F4E8C');
+
+  await bar.getByRole('button', { name: 'Line thickness' }).click();
+  await page.getByRole('option', { name: '5 pt', exact: true }).click();
+  await expect(page.getByRole('listbox')).toHaveCount(0);
+  expect((await shapes(page))[0].thickness).toBe(5);
+
+  await pickColour(page, bar, 'Fill', 'Sand');
+  expect((await shapes(page))[0].fill).toBe('#C9B9A6');
+
+  // No fill comes first in the Fill pop-up, and is the pressed one when there is no fill.
+  await bar.getByRole('button', { name: 'Fill', exact: true }).click();
+  const popup = page.getByRole('dialog', { name: 'Fill', exact: true });
+  await expect(popup.getByRole('button').first()).toHaveAccessibleName('No fill');
+  await expect(popup.getByRole('button', { name: 'No fill' })).toHaveAttribute('aria-pressed', 'false');
+  await popup.getByRole('button', { name: 'No fill' }).click();
+  expect((await shapes(page))[0].fill).toBeNull();
+  await bar.getByRole('button', { name: 'Fill', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Fill', exact: true }).getByRole('button', { name: 'No fill' })).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+
+  // Four picks, four steps: Undo walks them back one at a time.
+  const undo = topBar(page).getByRole('button', { name: 'Undo', exact: true });
+  const state = async () => {
+    const [o] = await shapes(page);
+    return [o.stroke, o.thickness, o.fill];
+  };
+  await undo.click();
+  expect(await state()).toEqual(['#1F4E8C', 5, '#C9B9A6']);
+  await undo.click();
+  expect(await state()).toEqual(['#1F4E8C', 5, null]);
+  await undo.click();
+  expect(await state()).toEqual(['#1F4E8C', 2, null]);
+  await undo.click();
+  expect(await state()).toEqual(['#B3261E', 2, null]);
+});
+
+test('the next shape takes the last style; a line takes the colour and weight only; a new document starts at red, 2 pt, no fill', async ({ page }, info) => {
+  await openDoc(page);
+  let bar = await place(page, 'Rectangle', { x: 100, y: 120 }, info);
+  await pickColour(page, bar, 'Line colour', 'Blue');
+  await bar.getByRole('button', { name: 'Line thickness' }).click();
+  await page.getByRole('option', { name: '5 pt', exact: true }).click();
+  await pickColour(page, bar, 'Fill', 'Sand');
+
+  await place(page, 'Ellipse', { x: 300, y: 120 }, info);
+  const ellipse = (await shapes(page)).find((o) => o.kind === 'ellipse')!;
+  expect([ellipse.stroke, ellipse.thickness, ellipse.fill]).toEqual(['#1F4E8C', 5, '#C9B9A6']);
+
+  bar = await place(page, 'Arrow', { x: 200, y: 260 }, info);
+  const [arrow] = await lines(page);
+  expect([arrow.stroke, arrow.thickness]).toEqual(['#1F4E8C', 5]);
+  expect('fill' in arrow).toBe(false);
+
+  // Styling a line changes the colour and weight the next shape gets, and leaves its fill alone.
+  await pickColour(page, bar, 'Line colour', 'Sage');
+  await bar.getByRole('button', { name: 'Line thickness' }).click();
+  await page.getByRole('option', { name: '8 pt', exact: true }).click();
+  await place(page, 'Triangle', { x: 400, y: 250 }, info);
+  const triangle = (await shapes(page)).find((o) => o.kind === 'triangle')!;
+  expect([triangle.stroke, triangle.thickness, triangle.fill]).toEqual(['#7E9A62', 8, '#C9B9A6']);
+
+  // Another document starts again at the defaults.
+  await page.getByRole('button', { name: 'Back to start' }).click();
+  await openDoc(page, 'rotated.pdf');
+  await place(page, 'Rectangle', { x: 100, y: 100 }, info);
+  const [fresh] = await shapes(page);
+  expect([fresh.stroke, fresh.thickness, fresh.fill]).toEqual(['#B3261E', 2, null]);
+});
+
+test('a pick that leaves the shape as it was does not change the next shape\'s style', async ({ page }, info) => {
+  await openDoc(page);
+  const bar = await place(page, 'Rectangle', { x: 100, y: 120 }, info);
+  await pickColour(page, bar, 'Line colour', 'Blue');
+  // Undo brings the rectangle back to red; the style for new shapes stays blue.
+  await topBar(page).getByRole('button', { name: 'Undo', exact: true }).click();
+  expect((await shapes(page))[0].stroke).toBe('#B3261E');
+  await expect(shapeBar(page)).toBeVisible();
+  // Picking red for a red rectangle changes nothing, so it is not the style the next shape takes.
+  await pickColour(page, shapeBar(page), 'Line colour', 'Red');
+  await place(page, 'Ellipse', { x: 300, y: 120 }, info);
+  const ellipse = (await shapes(page)).find((o) => o.kind === 'ellipse')!;
+  expect(ellipse.stroke).toBe('#1F4E8C');
+});
+
+test('a custom line colour and a custom fill are separate undo steps', async ({ page }, info) => {
+  await openDoc(page);
+  const bar = await place(page, 'Rectangle', { x: 300, y: 300 }, info);
+  const custom = async (button: string, value: string) => {
+    await bar.getByRole('button', { name: button, exact: true }).click();
+    await page.getByRole('dialog', { name: button, exact: true }).getByLabel('Custom colour').fill(value);
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  };
+  await custom('Line colour', '#123456');
+  await expect.poll(async () => (await shapes(page))[0].stroke).toBe('#123456');
+  await custom('Fill', '#654321');
+  await expect.poll(async () => (await shapes(page))[0].fill).toBe('#654321');
+  // One Undo takes back the fill only.
+  await topBar(page).getByRole('button', { name: 'Undo', exact: true }).click();
+  const [o] = await shapes(page);
+  expect([o.stroke, o.fill]).toEqual(['#123456', null]);
+});
+
+test('the thickness button\'s name says the current weight', async ({ page }, info) => {
+  await openDoc(page);
+  const bar = await place(page, 'Rectangle', { x: 300, y: 300 }, info);
+  await expect(bar.getByRole('button', { name: 'Line thickness, 2 pt', exact: true })).toBeVisible();
+  await bar.getByRole('button', { name: 'Line thickness' }).click();
+  await page.getByRole('option', { name: '8 pt', exact: true }).click();
+  await expect(bar.getByRole('button', { name: 'Line thickness, 8 pt', exact: true })).toBeVisible();
+});
+
+test('Delete, Backspace, R and T typed on a weight option never reach the shape or the page', async ({ page }, info) => {
+  test.skip(isTouch(info), 'keyboard');
+  await openDoc(page);
+  const bar = await place(page, 'Rectangle', { x: 300, y: 300 }, info);
+  const before = (await shapes(page))[0];
+  await bar.getByRole('button', { name: 'Line thickness' }).focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('option', { name: '2 pt', exact: true })).toBeFocused();
+  for (const key of ['Delete', 'Backspace', 'r', 'Shift+R', 't']) await page.keyboard.press(key);
+  await expect(page.getByRole('listbox')).toBeVisible();
+  expect(await shapes(page)).toEqual([before]);
+  await expect(shapeBoxes(page)).toHaveCount(1);
+  await expect(topBar(page).getByRole('button', { name: 'Text', exact: true })).toHaveAttribute('aria-pressed', 'false');
+});
+
+test('a rectangle and an arrow come back from a reload with the same geometry and style', async ({ page }, info) => {
+  await openDoc(page);
+  let bar = await place(page, 'Rectangle', { x: 200, y: 150 }, info);
+  await pickColour(page, bar, 'Line colour', 'Blue');
+  await bar.getByRole('button', { name: 'Line thickness' }).click();
+  await page.getByRole('option', { name: '5 pt', exact: true }).click();
+  await pickColour(page, bar, 'Fill', 'Sand');
+  bar = await place(page, 'Arrow', { x: 300, y: 280 }, info);
+  await pickColour(page, bar, 'Line colour', 'Sage');
+  const saved = await objects(page);
+  expect(saved.map((o) => o.type)).toEqual(['shape', 'line']);
+  await page.reload();
+  await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
+  await expect(shapeBoxes(page)).toHaveCount(1);
+  await expect(lineBoxes(page)).toHaveCount(1);
+  expect(await objects(page)).toEqual(saved);
+});
+
+test('the thickness menu offers 1, 2, 3, 5 and 8 pt, each drawn at its weight', async ({ page }, info) => {
+  await openDoc(page);
+  const bar = await place(page, 'Rectangle', { x: 300, y: 300 }, info);
+  await bar.getByRole('button', { name: 'Line thickness' }).click();
+  const list = page.getByRole('listbox', { name: 'Line thickness' });
+  await expect(list).toBeVisible();
+  const options = list.getByRole('option');
+  expect(await options.evaluateAll((els) => els.map((el) => el.textContent?.trim()))).toEqual(['1 pt', '2 pt', '3 pt', '5 pt', '8 pt']);
+  const weights = await options.evaluateAll((els) => els.map((el) => Number(el.querySelector('svg line')!.getAttribute('stroke-width'))));
+  expect(weights).toEqual([1, 2, 3, 5, 8]);
+  await expect(list.getByRole('option', { name: '2 pt' })).toHaveAttribute('aria-selected', 'true');
+});
+
+test('keys in the thickness menu: arrows, Home, End, Enter and Escape', async ({ page }, info) => {
+  test.skip(isTouch(info), 'keyboard');
+  await openDoc(page);
+  const bar = await place(page, 'Rectangle', { x: 300, y: 300 }, info);
+  const button = bar.getByRole('button', { name: 'Line thickness' });
+  await button.focus();
+  await page.keyboard.press('ArrowDown');
+  const option = (name: string) => page.getByRole('option', { name, exact: true });
+  await expect(option('2 pt')).toBeFocused();
+  await page.keyboard.press('Home');
+  await expect(option('1 pt')).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(option('8 pt')).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(option('5 pt')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('listbox')).toHaveCount(0);
+  await expect(button).toBeFocused();
+  expect((await shapes(page))[0].thickness).toBe(5);
+  // Escape closes without choosing, and the keys never reached the page (the shape didn't move or go).
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Home');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('listbox')).toHaveCount(0);
+  await expect(button).toBeFocused();
+  expect((await shapes(page))[0].thickness).toBe(5);
+  expect(await shapes(page)).toHaveLength(1);
+});
+
+test('giving a rectangle over a text box a fill makes its inside take the click', async ({ page }, info) => {
+  test.skip(isTouch(info), 'mouse');
+  await openDoc(page);
+  await topBar(page).getByRole('button', { name: 'Text', exact: true }).click();
+  await clickPage(page, { x: 150, y: 150 }, info);
+  await expect(page.getByRole('textbox', { name: 'Text box' })).toBeFocused();
+  await page.keyboard.type('One');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('Two');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  const text = page.locator('[data-object-id]').first();
+  const box = (await text.boundingBox())!;
+  await arm(page, 'Rectangle');
+  await dragOnPage(page, { x: 100, y: 100 }, { x: 300, y: 260 });
+  const rect = shapeBoxes(page);
+  await expect(rect).toHaveAttribute('aria-pressed', 'true');
+  // Unfilled: the text box takes a click on its inside.
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(text).toHaveAttribute('aria-pressed', 'true');
+  // Fill it: now its inside is the rectangle's.
+  const edge = await screenPoint(page, { x: 100, y: 240 });
+  await page.mouse.click(edge.x + 4, edge.y);
+  await expect(rect).toHaveAttribute('aria-pressed', 'true');
+  await pickColour(page, shapeBar(page), 'Fill', 'Sand');
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(rect).toHaveAttribute('aria-pressed', 'true');
+  await expect(text).toHaveAttribute('aria-pressed', 'false');
 });
 
 test('with a shape tool armed, a finger\'s pointer events are not cancelled, so the browser can scroll; nothing is added until a tap', async ({ page }, info) => {

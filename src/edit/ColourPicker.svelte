@@ -5,15 +5,35 @@
   import { anchorPopup, backToTyping, keepTyping } from './typing';
 
   type Props = {
-    /** The current colour, `#RRGGBB`. */
-    color: string;
+    /** The current colour, `#RRGGBB`; null (only with `allowNone`) for none. */
+    color: string | null;
     /** The format row's roving tab stop. */
     tabindex: number;
-    /** `mergeKey` groups a run of changes (dragging in the custom colour picker). */
-    onpick: (color: string, mergeKey?: string) => void;
+    /** `mergeKey` (the picker's `item`) groups a run of changes (dragging in the custom colour picker). Null: No fill was picked. */
+    onpick: (color: string | null, mergeKey?: string) => void;
+    /** What the button and its pop-up are called (the text colour's, by default). */
+    label?: string;
+    /** The format row's `data-item`, which tells this picker from another in the same row. */
+    item?: string;
+    /** Offer a No fill entry first, for a colour that may be absent. */
+    allowNone?: boolean;
+    /** The pop-up closed after the custom colour changed something: end that run of changes. */
+    onsettle?: () => void;
   };
 
-  let { color, tabindex, onpick }: Props = $props();
+  let { color, tabindex, onpick, label = copy.propColourMenu, item = 'colour', allowNone = false, onsettle }: Props = $props();
+
+  /** The custom colour input changed something since the pop-up opened. */
+  let dirty = false;
+
+  function settle() {
+    if (!dirty) return;
+    dirty = false;
+    onsettle?.();
+  }
+
+  // Taken away with the pop-up open (the bar goes with its selection): the run still ends.
+  $effect(() => settle);
 
   /** The swatches: the palette's roast, caramel and sage, black and white, and three ink colours. */
   const SWATCHES = [
@@ -31,7 +51,7 @@
   let button = $state<HTMLButtonElement | null>(null);
   let popup = $state<HTMLDivElement | null>(null);
 
-  const upper = $derived(color.toUpperCase());
+  const upper = $derived(color?.toUpperCase() ?? null);
 
   async function show(focusInside: boolean) {
     open = true;
@@ -45,6 +65,7 @@
   function hide(refocus: boolean) {
     if (!open) return;
     open = false;
+    settle();
     if (refocus && !backToTyping()) button?.focus();
   }
 
@@ -53,20 +74,22 @@
     else void show(e.detail === 0 || !backToTyping());
   }
 
-  function choose(value: string) {
+  function choose(value: string | null) {
     onpick(value);
     hide(true);
   }
 
-  // Arrow keys move between the swatches (four to a row).
+  // Arrow keys move between the swatches (four to a row); No fill, when offered, comes before the first.
   function swatchKey(e: KeyboardEvent) {
     const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: 4, ArrowUp: -4 }[e.key];
     if (step === undefined) return;
     e.preventDefault();
     e.stopPropagation();
-    const all = [...popup!.querySelectorAll<HTMLElement>('.swatch')];
+    const all = [...popup!.querySelectorAll<HTMLElement>('.none, .swatch')];
     const at = all.indexOf(e.currentTarget as HTMLElement);
-    all[(at + step + all.length) % all.length]?.focus();
+    // Down from No fill, and Up from the first row to it, are one step; the rest wrap round.
+    const to = allowNone && at === 0 && step === 4 ? 1 : allowNone && at >= 1 && at <= 4 && step === -4 ? 0 : at + step;
+    all[(to + all.length) % all.length]?.focus();
   }
 
   // Focus leaving the pop-up for somewhere else closes it.
@@ -111,21 +134,34 @@
   bind:this={button}
   type="button"
   class="colour"
-  data-item="colour"
+  data-item={item}
   {tabindex}
   aria-haspopup="dialog"
   aria-expanded={open}
-  aria-label={copy.propColourMenu}
-  title={copy.propColourMenu}
+  aria-label={label}
+  title={label}
   onpointerdown={keepTyping}
   onclick={buttonClick}
 >
-  <span class="chip" style:background-color={color}></span>
+  <span class={['chip', { empty: color === null }]} style:background-color={color}></span>
   <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M4 6l4 4 4-4" /></svg>
 </button>
 
 {#if open}
-  <div bind:this={popup} class="popup" role="dialog" aria-label={copy.propColourMenu} onfocusout={focusout}>
+  <div bind:this={popup} class="popup" role="dialog" aria-label={label} onfocusout={focusout}>
+    {#if allowNone}
+      <button
+        type="button"
+        class="none"
+        aria-pressed={color === null}
+        onpointerdown={keepTyping}
+        onclick={() => choose(null)}
+        onkeydown={swatchKey}
+      >
+        <span class="chip empty" aria-hidden="true"></span>
+        {copy.noFill}
+      </button>
+    {/if}
     <div class="swatches">
       {#each SWATCHES as swatch (swatch.color)}
         <button
@@ -142,8 +178,11 @@
       {/each}
     </div>
     <label class="custom">
-      <span class={['ring', { chosen: !SWATCHES.some((s) => s.color === upper) }]}>
-        <input type="color" value={color.toLowerCase()} oninput={(e) => onpick(e.currentTarget.value.toUpperCase(), 'colour')} />
+      <span class={['ring', { chosen: upper !== null && !SWATCHES.some((s) => s.color === upper) }]}>
+        <input type="color" value={color?.toLowerCase() ?? '#000000'} oninput={(e) => {
+          dirty = true;
+          onpick(e.currentTarget.value.toUpperCase(), item);
+        }} />
       </span>
       <span>{copy.propCustomColour}</span>
     </label>
@@ -192,6 +231,12 @@
     height: 20px;
     border-radius: 50%;
     box-shadow: inset 0 0 0 1px rgb(var(--shadow) / 0.35), 0 0 0 1px var(--border);
+  }
+
+  /* No colour: an empty chip struck through. */
+  .chip.empty {
+    background: transparent;
+    background-image: linear-gradient(to top right, transparent calc(50% - 1px), var(--danger) calc(50% - 1px), var(--danger) calc(50% + 1px), transparent calc(50% + 1px));
   }
 
   svg path {
@@ -259,6 +304,26 @@
     inset: calc(50% - 15px);
     border-radius: 50%;
     border: 2px solid var(--accent);
+  }
+
+  .none {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: var(--control);
+    padding: 0 0.5rem 0 0.375rem;
+    border: none;
+    border-radius: 10px;
+    background: transparent;
+    text-align: left;
+  }
+
+  .none:hover {
+    background: color-mix(in srgb, var(--text) 8%, transparent);
+  }
+
+  .none[aria-pressed='true'] {
+    box-shadow: inset 0 0 0 2px var(--accent);
   }
 
   .custom {
