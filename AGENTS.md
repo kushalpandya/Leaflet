@@ -110,7 +110,7 @@ src/viewer/lru.ts               Small LRU cache (pure)
 src/viewer/pixelratio.ts        watchPixelRatio: calls back with the new `devicePixelRatio` when it changes (a `resolution` media query made again after each change)
 src/viewer/Viewer.svelte        Scroll container, zoom, virtualization
 src/viewer/PageCanvas.svelte    One page: placeholder sized box, canvas when rendered
-src/landing/Landing.svelte      The no-document state: header, hero, drop zone, recent documents, chips, what stays on this device, footer
+src/landing/Landing.svelte      The no-document state: header, hero, drop zone, recent documents, six value cards (two columns on phones, three from 640 px, rows of one height), footer
 src/landing/DropZone.svelte     The illustrated page as one Open PDF button, with drag feedback
 src/landing/PageIllustration.svelte  Inline SVG page whose corner folds into the logo's leaf
 src/landing/shortcut.ts         shortcutLabel, isOpenShortcut (pure): Cmd+O on Apple, Ctrl+O elsewhere

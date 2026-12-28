@@ -19,14 +19,16 @@ test('landing shows the hero, drop zone, chips and footer', async ({ page }) => 
   ).toBeVisible();
   await expect(page.getByText('Free, private and unlimited. No uploads, no account.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Open PDF' })).toBeVisible();
-  for (const t of ['Private', 'No limits', 'Offline']) await expect(page.getByText(t, { exact: true })).toBeVisible();
-  // Every tool is built: no Coming soon list, and no How it works section or link.
-  await expect(page.getByRole('heading', { name: 'Coming soon' })).toHaveCount(0);
-  await expect(page.getByRole('heading', { name: 'How it works' })).toHaveCount(0);
+  // Six small cards of one size, and nothing else between them and the footer.
+  const cards = page.locator('.chips .chip');
+  await expect(cards.locator('.chip-title')).toHaveText(['Private', 'No limits', 'Offline', 'Fill and sign', 'Redact for real', 'Pick up later']);
+  const sizes = await cards.evaluateAll((els) => els.map((el) => [Math.round(el.getBoundingClientRect().width), Math.round(el.getBoundingClientRect().height)]));
+  expect(new Set(sizes.map((s) => s.join('x'))).size).toBe(1);
+  for (const gone of ['Coming soon', 'How it works', 'Your files stay with you']) {
+    await expect(page.getByRole('heading', { name: gone })).toHaveCount(0);
+  }
   await expect(page.getByRole('link', { name: 'How it works' })).toHaveCount(0);
-  // What stays on this device is still said.
-  await expect(page.getByRole('heading', { level: 2, name: 'Your files stay with you' })).toBeAttached();
-  await expect(page.getByText('Recent documents are kept in this browser on this device until you remove them.')).toBeAttached();
+  await expect(page.getByRole('contentinfo').getByText('AGPL 3', { exact: true })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Host your own copy' })).toHaveAttribute(
     'href',
     'https://github.com/kushalpandya/Leaflet#hosting-your-own-copy',

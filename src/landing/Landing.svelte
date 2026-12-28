@@ -35,6 +35,9 @@
     { title: copy.chipPrivateTitle, body: copy.chipPrivateBody, icon: 'lock' },
     { title: copy.chipLimitsTitle, body: copy.chipLimitsBody, icon: 'infinity' },
     { title: copy.chipOfflineTitle, body: copy.chipOfflineBody, icon: 'offline' },
+    { title: copy.chipSignTitle, body: copy.chipSignBody, icon: 'sign' },
+    { title: copy.chipRedactTitle, body: copy.chipRedactBody, icon: 'redact' },
+    { title: copy.chipResumeTitle, body: copy.chipResumeBody, icon: 'resume' },
   ] as const;
 
 </script>
@@ -97,6 +100,17 @@
                 <path
                   d="M12 12c-1.8-2.4-3.3-3.6-5-3.6a3.6 3.6 0 0 0 0 7.2c1.7 0 3.2-1.2 5-3.6Zm0 0c1.8 2.4 3.3 3.6 5 3.6a3.6 3.6 0 0 0 0-7.2c-1.7 0-3.2 1.2-5 3.6Z"
                 />
+              {:else if chip.icon === 'sign'}
+                <path d="M4 20h4L19 9l-4-4L4 16v4Z" />
+                <path d="m13.5 6.5 4 4" />
+              {:else if chip.icon === 'redact'}
+                <path d="M4 5.5h11" />
+                <rect x="4" y="9.5" width="16" height="5" rx="1.25" />
+                <path d="M4 18.5h7" />
+              {:else if chip.icon === 'resume'}
+                <path d="M4 12a8 8 0 1 0 2.4-5.7" />
+                <path d="M4 4.5v4h4" />
+                <path d="M12 8v4l2.75 2.75" />
               {:else}
                 <path d="M12 4v10.5" />
                 <path d="m7.5 10 4.5 4.5 4.5-4.5" />
@@ -112,18 +126,6 @@
       {/each}
     </ul>
 
-    <section class="privacy" aria-labelledby="privacy-title">
-      <span class="panel-icon" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="22" height="22" focusable="false">
-          <path d="M12 3.5 5 6.2v5.3c0 4.3 2.9 7.6 7 9 4.1-1.4 7-4.7 7-9V6.2Z" />
-          <path d="m9 12 2.2 2.2L15.2 10" />
-        </svg>
-      </span>
-      <h2 id="privacy-title">{copy.privacyTitle}</h2>
-      <p>{copy.privacyBody}</p>
-      <p>{copy.privacyRecent}</p>
-      <p>{copy.privacySignatures}</p>
-    </section>
   </main>
 
   <footer class="foot">
@@ -330,9 +332,11 @@
 
   /* Value chips */
 
+  /* Six cards of one size: two columns on phones (icon above the text), three from 640 px. */
   .chips {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-rows: 1fr;
     gap: 0.75rem;
     max-width: 48rem;
     margin: 2.25rem auto 0;
@@ -350,8 +354,7 @@
     background: color-mix(in srgb, var(--surface) 75%, transparent);
   }
 
-  .chip-icon,
-  .panel-icon {
+  .chip-icon {
     display: grid;
     place-items: center;
     flex: none;
@@ -362,8 +365,7 @@
     color: var(--accent);
   }
 
-  .chip-icon svg,
-  .panel-icon svg {
+  .chip-icon svg {
     fill: none;
     stroke: currentColor;
     stroke-width: 1.75;
@@ -381,41 +383,23 @@
     font-weight: 650;
   }
 
-  .chip-body {
-    font-size: 0.875rem;
-    color: var(--muted);
-  }
-
-  /* Privacy */
-
-  .privacy {
-    max-width: 40rem;
-    margin: 5rem auto 0;
-    padding: 1.5rem;
-    border: 1px solid var(--border);
-    border-radius: 16px;
-    background: var(--surface);
-  }
-
-  @media (min-width: 768px) {
-    .privacy {
-      margin-top: 7rem;
+  @media (max-width: 639.98px) {
+    .chip {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 0.625rem;
+      padding: 0.875rem;
     }
   }
 
-  h2 {
-    margin: 0;
-    font-size: 1.125rem;
-    font-weight: 650;
-    letter-spacing: -0.01em;
+  @media (min-width: 640px) {
+    .chips {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
   }
 
-  .privacy .panel-icon {
-    margin-bottom: 0.875rem;
-  }
-
-  .privacy p {
-    margin: 0.5rem 0 0;
+  .chip-body {
+    font-size: 0.875rem;
     color: var(--muted);
   }
 
