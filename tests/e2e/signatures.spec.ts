@@ -490,6 +490,25 @@ test('a lost pointer ends the stroke', async ({ page }) => {
   expect((await inks(page))[0].strokes).toHaveLength(2);
 });
 
+test('the pad cancels touches so Scribble never takes an Apple Pencil stroke', async ({ page }) => {
+  await openDoc(page);
+  await imageButton(page).click();
+  await page.getByRole('menuitem', { name: 'Draw signature' }).click();
+  // iPadOS Scribble claims Pencil strokes (pointercancel after a point or two) unless the touch events
+  // themselves are cancelled; touch-action alone doesn't stop it. Scribble can't be emulated, so check
+  // the cancelling. A plain Event, since not every browser can construct a TouchEvent.
+  const prevented = await pad(page)
+    .locator('canvas')
+    .evaluate((el) =>
+      ['touchstart', 'touchmove'].map((type) => {
+        const event = new Event(type, { bubbles: true, cancelable: true });
+        el.dispatchEvent(event);
+        return event.defaultPrevented;
+      }),
+    );
+  expect(prevented).toEqual([true, true]);
+});
+
 test('the pad is full screen on a landscape phone', async ({ page }) => {
   await page.setViewportSize({ width: 844, height: 390 });
   await openDoc(page);

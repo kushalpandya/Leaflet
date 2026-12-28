@@ -67,6 +67,23 @@
     return () => observer.disconnect();
   });
 
+  // iPadOS Scribble takes Apple Pencil strokes for handwriting and cancels their pointer events after
+  // a point or two; touch-action: none doesn't stop it, cancelling the touch events does. Svelte's
+  // touch handlers are passive, so these are added by hand. Pointer events still arrive.
+  $effect(() => {
+    const c = canvas;
+    if (!c) return;
+    const stop = (e: Event) => {
+      if (e.cancelable) e.preventDefault();
+    };
+    c.addEventListener('touchstart', stop, { passive: false });
+    c.addEventListener('touchmove', stop, { passive: false });
+    return () => {
+      c.removeEventListener('touchstart', stop);
+      c.removeEventListener('touchmove', stop);
+    };
+  });
+
   /** A point of the stroke: pad pixels and pressure, which only a pen reports (0.5 otherwise). */
   function point(e: PointerEvent, rect: DOMRect): [number, number, number] {
     const pressure = e.pointerType === 'pen' && e.pressure > 0 ? e.pressure : 0.5;
