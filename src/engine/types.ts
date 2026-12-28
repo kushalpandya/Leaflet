@@ -72,6 +72,8 @@ export type TextObject = {
   text: string;
   style: TextStyle;
   color: string;
+  /** Set when the box is an edited line of the page's own text: what it replaces (see `TextSource`). Never in the edit record. */
+  source?: TextSource;
 };
 /**
  * A picture or a signature photo. `x, y` is the top-left of the unrotated item in page view space,
@@ -260,6 +262,25 @@ export type Rule = { x0: number; x1: number; baseline: number };
 export type EmbeddedFont = { id: string; name: string; glyphs: Record<string, [gid: number, advance: number]> };
 /** Which edge of a run stays put when its width changes. */
 export type TextAnchor = 'left' | 'center' | 'right' | 'decimal';
+/**
+ * Where an edited line came from: the page's own text it replaces (see runs.ts for how a run is read). View space;
+ * em values are fractions of the size, spacing in 1/1000 em. Never in the edit record.
+ */
+export type TextSource = {
+  key: string;                           // the run's key
+  text: string;                          // the original text (unchanged text and style leave no edit)
+  box: [number, number, number, number]; // the original glyphs' box, view space: the screen mask
+  mask: string;                          // #RRGGBB: the paper under it
+  targets: [number, number][];           // per original glyph, view space: what the save removes
+  ascent: number;                        // em fractions of the original font (baseline to top, to bottom)
+  descent: number;
+  anchor: TextAnchor;
+  point: '.' | ',' | null;               // the decimal separator for `decimal`
+  fonts: EmbeddedFont[];                 // candidates, in order (empty: none reusable)
+  space: number;                         // 1/1000 em
+  tracking: number;                      // 1/1000 em, added after every non-space glyph
+  standIn: boolean;                      // the original font isn't embedded: drawing in the stand-in is no substitution
+};
 /**
  * A run of the page's own text that Edit text can pick (see runs.ts). View space; em values are fractions of the
  * size, spacing in 1/1000 em. `targets` are one `[x, y]` per original glyph, `mask` the colour of the paper under

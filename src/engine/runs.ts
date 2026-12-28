@@ -574,13 +574,25 @@ function indexAll(fonts: TextFonts): void {
   }
 }
 
-/** The `Font` for a program id, made once from its bytes in this document; null when the id isn't in it. */
-export function fontFor(fonts: TextFonts, id: string): Font | null {
+/**
+ * The `Font` for a program id, made once from its bytes in this document; null when the id isn't in it. A fresh session
+ * (an id from stored edits) knows the programs of the first 300 pages; with `page` (0-based, the edited line's own page)
+ * a miss also makes that page's reusable programs known, so a font used only past page 300 is found too.
+ */
+export function fontFor(fonts: TextFonts, id: string, page?: number): Font | null {
   const made = fonts.loaded.get(id);
   if (made) return made;
   let program = fonts.programs.get(id);
   if (!program) {
     indexAll(fonts);
+    program = fonts.programs.get(id);
+  }
+  if (!program && page !== undefined && Number.isInteger(page) && page >= 0 && page < fonts.doc.countPages()) {
+    try {
+      for (const entry of pageFontEntries(fonts, page)) programOf(fonts, entry);
+    } catch {
+      // A page that can't be read has no fonts here.
+    }
     program = fonts.programs.get(id);
   }
   if (!program) return null;
@@ -910,11 +922,11 @@ export function pageRuns(doc: PDFDocument, index: number, fonts: TextFonts): Pag
 
 /**
  * SVG path data (em units, y up) for each glyph id of a font program, '' for a glyph with no outline: what the
- * screen draws an edited line with. Throws `missing-font:<id>` for an id the document doesn't have.
+ * screen draws an edited line with. Throws `missing-font:<id>` for an id the document doesn't have (`page`: see `fontFor`).
  */
-export function glyphOutlines(fonts: TextFonts, id: string, gids: number[]): Record<number, string> {
+export function glyphOutlines(fonts: TextFonts, id: string, gids: number[], page?: number): Record<number, string> {
   if (gids.length > OUTLINES_MAX || gids.some((g) => !Number.isInteger(g) || g < 0 || g > 65535)) throw new Error('invalid-glyphs');
-  const font = fontFor(fonts, id);
+  const font = fontFor(fonts, id, page);
   if (!font) throw new Error(`missing-font:${id}`);
   const out: Record<number, string> = {};
   for (const gid of gids) out[gid] = '';

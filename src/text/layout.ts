@@ -38,6 +38,11 @@ export type Layout = {
   font: FontFamilyId;
   missing: string[];
   underline: { offset: number; thickness: number } | null;
+  /**
+   * An edited line drawn in an embedded font of the document (see `textLayout`): `font` the program's id, and per
+   * character its glyph id (-1 for a gap with no glyph), its `x` from the line's start in points and the character.
+   */
+  embedded?: { font: string; glyphs: { gid: number; x: number; ch: string }[] };
 };
 
 /** As written by scripts/font-metrics.mjs. Widths are in font units; `runs` are `[first, ...widths]`. */

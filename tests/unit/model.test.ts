@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it, test } from 'vitest';
 import { EditModel, inputText, newTextObject } from '../../src/edit/model.svelte';
-import type { InkObject } from '../../src/engine/types';
+import type { InkObject, TextObject, TextSource } from '../../src/engine/types';
 import { commentObject, lineObject, markupObject, penObject, redactObject, shapeObject } from './helpers';
 
 test('a new text box has the default style', () => {
@@ -342,5 +342,72 @@ describe('form values', () => {
     expect(model.canUndo).toBe(false);
     model.load([]);
     expect(model.fields).toEqual([]);
+  });
+});
+
+describe('an edited line`s source', () => {
+  const source = (): TextSource => ({
+    key: '72.00:100.00:5',
+    text: 'Hello',
+    box: [72, 80, 120, 105],
+    mask: '#FFFFFF',
+    targets: [[75, 94]],
+    ascent: 0.9,
+    descent: 0.2,
+    anchor: 'left',
+    point: null,
+    fonts: [{ id: 'a'.repeat(32), name: 'ABCDEF+Test', glyphs: { H: [1, 500] } }],
+    space: 300,
+    tracking: 0,
+    standIn: false,
+  });
+  const edited = (): TextObject => ({ ...newTextObject(0, 72, 89), text: 'Hello', source: source() });
+
+  it('is kept through add, update and load', () => {
+    const model = new EditModel();
+    const box = edited();
+    model.add(box);
+    expect(model.objects[0]).toEqual(box);
+    model.update(box.id, { text: 'Hello!' });
+    expect(model.objects[0]).toMatchObject({ text: 'Hello!', source: source() });
+    model.update(box.id, { x: 80 }, 'move');
+    expect((model.objects[0] as TextObject).source).toEqual(source());
+    model.undo();
+    model.undo();
+    expect((model.objects[0] as TextObject).source).toEqual(source());
+    const other = new EditModel();
+    other.load([box]);
+    expect(other.objects[0]).toEqual(box);
+  });
+
+  it('keeps the very same source object while the line only moves or is retyped', () => {
+    const model = new EditModel();
+    model.add(edited());
+    const before = (model.objects[0] as TextObject).source;
+    model.update(model.objects[0].id, { x: 90 });
+    model.update(model.objects[0].id, { text: 'Hi' });
+    expect((model.objects[0] as TextObject).source).toBe(before);
+  });
+
+  it('takes the whole line out when it breaks its rules: never a plain box over the original', () => {
+    const broken = { ...edited(), source: { ...source(), key: '' } } as TextObject;
+    const model = new EditModel();
+    expect(model.add(broken)).toBe(false);
+    expect(model.objects).toHaveLength(0);
+    expect(model.canUndo).toBe(false);
+    const loaded = new EditModel();
+    loaded.load([{ ...edited(), source: 'nope' } as unknown as TextObject, { ...edited(), source: null } as unknown as TextObject, edited()]);
+    expect(loaded.objects).toHaveLength(1);
+    expect(loaded.objects[0]).toHaveProperty('source');
+    // An update that would break it is refused, and the line stays as it was.
+    const model2 = new EditModel();
+    const box = edited();
+    model2.add(box);
+    expect(model2.update(box.id, { source: { ...source(), tracking: 9999 } })).toBe(false);
+    expect(model2.objects[0]).toMatchObject({ text: 'Hello', source: source() });
+    // A box that never had a source is an ordinary text box.
+    const plain = new EditModel();
+    expect(plain.add({ ...newTextObject(0, 10, 10), source: undefined })).toBe(true);
+    expect(plain.objects[0]).not.toHaveProperty('source');
   });
 });

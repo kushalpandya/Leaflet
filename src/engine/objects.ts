@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // What drawing page objects needs, without MuPDF: the UI thread uses this to fetch font files
 // before a save, and draw.ts to lay the objects out.
+import { newDocId } from '../recents/address';
 import { FONT_MENU, fontFileUrl, fontKey } from '../text/fonts';
-import { drawableText, inputText, layoutText, type Layout, type TextStyle } from '../text/layout';
+import { drawableText, inputText, layoutText, verticalMetrics, type Layout, type TextStyle } from '../text/layout';
 import { ITEM_MIN, normalizeRotation, REDACT_MIN } from './geometry';
 import { MARKUP_QUADS_MAX } from './markup';
 import { BUBBLE_PAD, LINE_MIN, THICKNESS_MAX, THICKNESS_MIN } from './shapes';
-import type { CommentObject, FormValue, MarkupKind, PageObject, Quad, ShapeKind, Stroke, TextObject } from './types';
+import type { CommentObject, EmbeddedFont, FormValue, MarkupKind, PageObject, Quad, ShapeKind, Stroke, TextAnchor, TextObject, TextRun, TextSource } from './types';
 
 /** The smallest and largest text sizes, in points. */
 export const SIZE_MIN = 6;
@@ -31,10 +32,71 @@ export type FontFile = { key: string; url: string };
 /** The width a comment's text is laid out at: the bubble's width less its padding on both sides. */
 const textWidth = (obj: CommentObject): number => obj.width - 2 * BUBBLE_PAD;
 
-/** The layout an object is drawn with, or null when it draws nothing. Stored objects may predate underline. A comment's text wraps inside its bubble's padding. */
+/**
+ * The layout of a text box's or comment's text, the one entry point for the screen and the save. A comment's text wraps
+ * inside its bubble's padding. A text box with a `source` (an edited line of the page's own text) is one line that never
+ * wraps, with new lines read as spaces: in `glyphs` mode (`embedded` set) when one of the source's candidate fonts has
+ * every character, drawn from that font's glyph ids and advances (`width` their sum, tracking added after every
+ * character that isn't a space); else in the stand-in font as an ordinary box, with the line box re-fitted so the
+ * baseline sits where the original's did. A text box with no source lays out exactly as it always did.
+ */
+export function textLayout(obj: TextObject | CommentObject): Layout {
+  const style: TextStyle = { ...obj.style, underline: obj.style.underline === true };
+  if (obj.type === 'comment') return layoutText(obj.text, style, textWidth(obj));
+  if (!obj.source) return layoutText(obj.text, style, obj.width);
+  return sourceLayout(obj.text, { ...style, underline: false, align: 'left' }, obj.source);
+}
+
+/** An edited line's layout (see `textLayout`). */
+function sourceLayout(raw: string, style: TextStyle, source: TextSource): Layout {
+  // One character per code unit, so a line's `text` still indexes into the object's text.
+  const flat = raw.replace(/[\r\n]/g, ' ');
+  const chars = [...drawableText(flat)];
+  const size = style.size;
+  const covers = (f: EmbeddedFont) => chars.every((ch) => ch === ' ' || Object.hasOwn(f.glyphs, ch));
+  const font = source.fonts.find(covers);
+  const above = source.ascent * size;
+  if (font) {
+    const glyphs: { gid: number; x: number; ch: string }[] = [];
+    let x = 0;
+    let ink = 0;
+    for (const ch of chars) {
+      const entry = Object.hasOwn(font.glyphs, ch) ? font.glyphs[ch] : null;
+      if (ch === ' ') {
+        glyphs.push({ gid: entry ? entry[0] : -1, x, ch });
+        x += ((entry ? entry[1] : source.space) * size) / 1000;
+      } else {
+        glyphs.push({ gid: entry![0], x, ch });
+        x += ((entry![1] + source.tracking) * size) / 1000;
+        ink = x;
+      }
+    }
+    const lineHeight = (source.ascent + source.descent) * size;
+    return {
+      lines: [{ text: raw, start: 0, x: 0, width: x, inkWidth: ink }],
+      width: x,
+      height: lineHeight,
+      lineHeight,
+      ascent: above,
+      font: style.font,
+      missing: [],
+      underline: null,
+      embedded: { font: font.id, glyphs },
+    };
+  }
+  const base = layoutText(flat, style, null);
+  // The stand-in's line box is made as tall as keeps the baseline `above` below its top: what CSS then does with that height.
+  const vm = verticalMetrics(base.font, style);
+  const asc = vm.ascent * size;
+  const desc = vm.descent * size;
+  const lineHeight = Math.max(0.2 * size, 2 * above - asc + desc);
+  return { ...base, lineHeight, ascent: (lineHeight - asc - desc) / 2 + asc, height: base.lines.length * lineHeight };
+}
+
+/** The layout an object is drawn with, or null when it draws nothing. Stored objects may predate underline. */
 export function layoutOf(obj: TextObject | CommentObject): Layout | null {
   if (drawableText(obj.text).replace(/[\r\n]/g, '') === '') return null;
-  return layoutText(obj.text, { ...obj.style, underline: obj.style.underline === true }, obj.type === 'comment' ? textWidth(obj) : obj.width);
+  return textLayout(obj);
 }
 
 /** Where an object's text starts (the top-left of its first line's box): a text box's own `x, y`, a comment's inset by the bubble's padding. */
@@ -54,7 +116,8 @@ export function fontsFor(objects: PageObject[]): FontFile[] {
   for (const obj of objects) {
     if (obj.type !== 'text' && obj.type !== 'comment') continue;
     const layout = layoutOf(obj);
-    if (!layout) continue;
+    // An edited line drawn in the document's own font needs no bundled one.
+    if (!layout || layout.embedded) continue;
     const key = fontKey(layout.font, obj.style);
     if (!files.has(key)) files.set(key, { key, url: fontFileUrl(layout.font, obj.style) });
   }
@@ -221,4 +284,122 @@ export function parseFormValue(raw: unknown): FormValue | null {
   if (typeof name !== 'string' || name.length < 1 || name.length > FIELD_NAME_MAX) return null;
   if (typeof value !== 'string' || value.length > FIELD_VALUE_MAX) return null;
   return { id: `field:${name}`, type: 'field', name, value: value.replace(/\r\n?/g, '\n') };
+}
+
+const SOURCE_KEY_MAX = 64;
+const SOURCE_TEXT_MAX = 10_000;
+const SOURCE_TARGETS_MAX = 2000;
+const SOURCE_FONTS_MAX = 8;
+const SOURCE_GLYPHS_MAX = 4096;
+const FONT_NAME_MAX = 128;
+const ANCHORS: readonly TextAnchor[] = ['left', 'center', 'right', 'decimal'];
+const inRange = (v: unknown, lo: number, hi: number): v is number => isFiniteNumber(v) && v >= lo && v <= hi;
+const within = (v: unknown): v is number => isFiniteNumber(v) && Math.abs(v) <= ITEM_LIMIT;
+
+/** One candidate font read from untrusted data: a 32 hex id, a name, and at most 4,096 characters mapped to `[gid, advance]`. */
+function parseEmbeddedFont(value: unknown): EmbeddedFont | null {
+  if (!isRecord(value)) return null;
+  const { id, name, glyphs } = value;
+  if (typeof id !== 'string' || !/^[0-9a-f]{32}$/.test(id)) return null;
+  if (typeof name !== 'string' || name.length > FONT_NAME_MAX) return null;
+  if (!isRecord(glyphs)) return null;
+  const entries = Object.entries(glyphs);
+  if (entries.length > SOURCE_GLYPHS_MAX) return null;
+  const out: EmbeddedFont['glyphs'] = {};
+  for (const [ch, entry] of entries) {
+    if ([...ch].length !== 1) return null;
+    if (!Array.isArray(entry) || entry.length !== 2) return null;
+    const [gid, adv] = entry;
+    if (!Number.isInteger(gid) || gid < 0 || gid > 65_535) return null;
+    if (!inRange(adv, 0, 10_000)) return null;
+    out[ch] = [gid, adv];
+  }
+  return { id, name, glyphs: out };
+}
+
+/**
+ * The source of an edited line read from untrusted data (stored edits, another tab), or null when anything is out of
+ * range: key 1 to 64 characters, text at most 10,000, a box of finite ordered numbers within `ITEM_LIMIT`, a colour, 1 to
+ * 2,000 targets, ascent and descent in 0 to 2 with a positive sum, a known anchor and point, at most 8 fonts of at most
+ * 4,096 glyphs each, space 0 to 2,000, tracking -500 to 500 and a boolean `standIn`. Unknown fields are dropped.
+ */
+export function parseSource(value: unknown): TextSource | null {
+  if (!isRecord(value)) return null;
+  const { key, text, box, mask, targets, ascent, descent, anchor, point, fonts, space, tracking, standIn } = value;
+  if (typeof key !== 'string' || key.length < 1 || key.length > SOURCE_KEY_MAX) return null;
+  if (typeof text !== 'string' || text.length > SOURCE_TEXT_MAX) return null;
+  if (!Array.isArray(box) || box.length !== 4 || !box.every(within) || box[0] > box[2] || box[1] > box[3]) return null;
+  if (!isColour(mask)) return null;
+  if (!Array.isArray(targets) || targets.length < 1 || targets.length > SOURCE_TARGETS_MAX) return null;
+  const cleanTargets: [number, number][] = [];
+  for (const t of targets) {
+    if (!Array.isArray(t) || t.length !== 2 || !within(t[0]) || !within(t[1])) return null;
+    cleanTargets.push([t[0], t[1]]);
+  }
+  if (!inRange(ascent, 0, 2) || !inRange(descent, 0, 2) || ascent + descent <= 0) return null;
+  if (!ANCHORS.includes(anchor as TextAnchor)) return null;
+  if (point !== '.' && point !== ',' && point !== null) return null;
+  if (!Array.isArray(fonts) || fonts.length > SOURCE_FONTS_MAX) return null;
+  const cleanFonts: EmbeddedFont[] = [];
+  for (const f of fonts) {
+    const font = parseEmbeddedFont(f);
+    if (!font) return null;
+    cleanFonts.push(font);
+  }
+  if (!inRange(space, 0, 2000) || !inRange(tracking, -500, 500)) return null;
+  if (typeof standIn !== 'boolean') return null;
+  return {
+    key,
+    text,
+    box: [box[0], box[1], box[2], box[3]],
+    mask,
+    targets: cleanTargets,
+    ascent,
+    descent,
+    anchor: anchor as TextAnchor,
+    point,
+    fonts: cleanFonts,
+    space,
+    tracking,
+    standIn,
+  };
+}
+
+/** What an edit of `run` records of it: the run's own geometry, spacing and the candidate fonts (those of `fonts`, the page's `PageRuns.fonts`, it names). */
+export function sourceFromRun(run: TextRun, fonts: Record<string, EmbeddedFont>): TextSource {
+  return {
+    key: run.key,
+    text: run.text,
+    box: [...run.box],
+    mask: run.mask,
+    targets: run.targets.map(([x, y]) => [x, y]),
+    ascent: run.ascent,
+    descent: run.descent,
+    anchor: run.anchor,
+    point: run.point,
+    fonts: run.fonts.flatMap((id) => fonts[id] ?? []),
+    space: run.space,
+    tracking: run.tracking,
+    standIn: !run.standIn.embedded,
+  };
+}
+
+/**
+ * The text box that edits `run` on `page` (0-based): its top-left at the run's `x` and the baseline minus the run's ascent,
+ * a growing width, the stand-in family with the run's bold and italic, the run's size and colour, left aligned, not
+ * underlined, the run's text, and the source that says what it replaces.
+ */
+export function editedTextObject(page: number, run: TextRun, fonts: Record<string, EmbeddedFont>): TextObject {
+  return {
+    id: newDocId(),
+    type: 'text',
+    page,
+    x: run.x,
+    y: run.baseline - run.ascent * run.size,
+    width: null,
+    text: run.text,
+    style: { font: run.standIn.font, bold: run.standIn.bold, italic: run.standIn.italic, size: run.size, align: 'left', underline: false },
+    color: run.color,
+    source: sourceFromRun(run, fonts),
+  };
 }

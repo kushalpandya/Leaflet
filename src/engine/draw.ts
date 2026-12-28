@@ -12,7 +12,7 @@ import { pageGeometry, writeRecord } from './record';
 import { sha256Hex } from './sha256';
 import { arrowHeadSegments, bubbleSegments, BUBBLE_LINE, lineSegments, MITER_LIMIT, segmentsToPdf, shapeSegments } from './shapes';
 import { isTagged, tagPage, type TagItem } from './structure';
-import type { CommentObject, ImageObject, InkObject, LineObject, MarkupObject, PageObject, PenObject, ShapeObject, TextObject } from './types';
+import type { CommentObject, EmbeddedFont, ImageObject, InkObject, LineObject, MarkupObject, PageObject, PenObject, ShapeObject, TextObject } from './types';
 
 /** `one` then `two`, as MuPDF's Matrix.concat. */
 function concat(one: Matrix, two: Matrix): Matrix {
@@ -82,15 +82,29 @@ function cidWidths(font: PDFObject): (gid: number) => number {
 
 type DocFont = { ref: PDFObject; width: (gid: number) => number };
 
-/** One character to draw: its glyph id and the advance layoutText gave it, in 1/1000 em. */
+/** One character to draw: its glyph id and the advance layoutText gave it, in 1/1000 em. A gap (`gid` -1) is room with no glyph. */
 type Glyph = { gid: number; advance: number };
 type PlannedLine = { index: number; x: number; glyphs: Glyph[] };
 type Planned = { obj: TextObject | CommentObject; layout: Layout; key: string; lines: PlannedLine[] };
 
-/** Lays an object out and picks its glyphs. Characters the metrics lack are glyph 0, the missing glyph. */
-function plan(obj: TextObject | CommentObject, fonts: Map<string, Font>): Planned | null {
+/** Key prefix of a font made from one of the document's own programs (`embedded:<id>`), apart from the bundled fonts' `fontKey`s. */
+const EMBEDDED = 'embedded:';
+
+/**
+ * Lays an object out and picks its glyphs. Characters the metrics lack are glyph 0, the missing glyph. An edited line in
+ * glyphs mode (see `textLayout`) takes its glyph ids and advances from the layout, in the document's own font, which must
+ * be in `embedded` (else `missing-font:<id>`).
+ */
+function plan(obj: TextObject | CommentObject, fonts: Map<string, Font>, embedded: Map<string, Font>): Planned | null {
   const layout = layoutOf(obj);
   if (!layout) return null;
+  if (layout.embedded) {
+    const { font: id, glyphs: laid } = layout.embedded;
+    if (!embedded.has(id)) throw new Error(`missing-font:${id}`);
+    const unit = 1000 / obj.style.size;
+    const glyphs = laid.map(({ gid, x }, i) => ({ gid, advance: ((i + 1 < laid.length ? laid[i + 1].x : layout.width) - x) * unit }));
+    return { obj, layout, key: EMBEDDED + id, lines: [{ index: 0, x: 0, glyphs }] };
+  }
   const key = fontKey(layout.font, obj.style);
   const font = fonts.get(key);
   if (!font) throw new Error(`Font ${key} is not loaded`);
@@ -118,11 +132,13 @@ function showLine(glyphs: Glyph[], size: number, f: DocFont): string {
   let hex = '';
   let drift = 0; // where the PDF would put the next glyph minus where the layout does, 1/1000 em
   for (const { gid, advance } of glyphs) {
-    hex += hex4(gid);
-    drift += f.width(gid) - advance;
+    // A gap has no glyph: the layout moves on by its advance and the PDF doesn't, which is all drift.
+    if (gid >= 0) hex += hex4(gid);
+    drift += (gid >= 0 ? f.width(gid) : 0) - advance;
     if (Math.abs(drift) * size >= 5) {
       const adjust = Math.round(drift * 1000) / 1000;
-      parts.push(`<${hex}>`, num(adjust));
+      if (hex) parts.push(`<${hex}>`);
+      parts.push(num(adjust));
       hex = '';
       drift -= adjust;
     }
@@ -164,6 +180,51 @@ function embedFonts(doc: PDFDocument, used: Map<string, { font: Font; gids: Set<
     graft.destroy();
     scratch.destroy();
   }
+}
+
+/** A /ToUnicode CMap mapping each glyph id of `glyphs` (the first character seen for one wins) to its character: bfchar blocks of at most 100, two byte codes. */
+export function toUnicodeCMap(glyphs: EmbeddedFont['glyphs']): string {
+  const byGid = new Map<number, string>();
+  for (const [ch, [gid]] of Object.entries(glyphs)) if (gid > 0 && !byGid.has(gid)) byGid.set(gid, ch);
+  const utf16 = (ch: string) => Array.from({ length: ch.length }, (_, i) => hex4(ch.charCodeAt(i))).join('');
+  const rows = [...byGid].map(([gid, ch]) => `<${hex4(gid)}> <${utf16(ch)}>`);
+  const out = [
+    '/CIDInit /ProcSet findresource begin',
+    '12 dict begin',
+    'begincmap',
+    '/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def',
+    '/CMapName /Adobe-Identity-UCS def',
+    '/CMapType 2 def',
+    '1 begincodespacerange',
+    '<0000> <FFFF>',
+    'endcodespacerange',
+  ];
+  for (let i = 0; i < rows.length; i += 100) {
+    const block = rows.slice(i, i + 100);
+    out.push(`${block.length} beginbfchar`, ...block, 'endbfchar');
+  }
+  out.push('endcmap', 'CMapName currentdict /CMap defineresource pop', 'end', 'end', '');
+  return out.join('\n');
+}
+
+/**
+ * Adds the document's own fonts (`Font`s made from embedded programs) to `doc`, one Type0 Identity-H font each, whole
+ * (they are already the document's subsets, and `doc` is never subset). MuPDF can't make a /ToUnicode for them, so it is
+ * written here from the glyph map, and the new text extracts.
+ */
+function embedOwn(doc: PDFDocument, used: Map<string, { font: Font; glyphs: EmbeddedFont['glyphs'] }>): Map<string, DocFont> {
+  const out = new Map<string, DocFont>();
+  for (const [key, { font, glyphs }] of used) {
+    const ref = doc.addFont(font);
+    const stream = doc.addStream(new TextEncoder().encode(toUnicodeCMap(glyphs)), {});
+    try {
+      ref.put('ToUnicode', stream);
+    } finally {
+      stream.destroy();
+    }
+    out.set(key, { ref, width: cidWidths(ref) });
+  }
+  return out;
 }
 
 /** The page's own resources dictionary: a shallow copy of the inherited one, so adding to it never changes resources shared with (or inherited by) other pages. */
@@ -457,6 +518,9 @@ function multiplyState(doc: PDFDocument): PDFObject {
  * open can take the drawing out again. `tag` false draws untagged even in a tagged PDF (see
  * saveWithObjects); `record` false writes no record on any page (the items are then ordinary content, as the
  * ones a redaction cuts are). Redaction and whiteout boxes in `objects` are ignored: redact.ts applies them.
+ * `embedded` holds a `Font` per font program id of the document (see runs.ts `fontFor`): an edited line in glyphs mode
+ * (see `textLayout`) is drawn in it, added once per save with a /ToUnicode and named `LeafletE<n>` on the page; one
+ * whose id is missing throws `missing-font:<id>`.
  */
 export function drawObjects(
   doc: PDFDocument,
@@ -465,16 +529,18 @@ export function drawObjects(
   images: Map<string, Uint8Array>,
   tag = true,
   record = true,
+  embedded: Map<string, Font> = new Map(),
 ): void {
   const objects = all.filter((o) => o.type !== 'redact');
   const byPage = new Map<number, Entry[]>();
   const used = new Map<string, { font: Font; gids: Set<number> }>();
+  const own = new Map<string, { font: Font; glyphs: EmbeddedFont['glyphs'] }>();
   const hashes = new Set<string>();
   const count = doc.countPages();
   for (const obj of objects) {
     let planned: Planned | null = null;
     if (obj.type === 'text' || obj.type === 'comment') {
-      planned = plan(obj, fonts);
+      planned = plan(obj, fonts, embedded);
       if (!planned) continue;
     } else if (obj.type === 'image') {
       if (!images.has(obj.image)) throw new Error(`missing-image:${obj.image}`);
@@ -483,6 +549,14 @@ export function drawObjects(
     if (!Number.isInteger(obj.page) || obj.page < 0 || obj.page >= count) throw new Error(`No page ${obj.page + 1}`);
     byPage.set(obj.page, [...(byPage.get(obj.page) ?? []), { obj, text: planned }]);
     if (!planned) continue;
+    if (planned.key.startsWith(EMBEDDED)) {
+      const id = planned.key.slice(EMBEDDED.length);
+      const glyphs = (obj.type === 'text' ? obj.source?.fonts.find((f) => f.id === id)?.glyphs : undefined) ?? {};
+      let o = own.get(planned.key);
+      if (!o) own.set(planned.key, (o = { font: embedded.get(id)!, glyphs: {} }));
+      for (const [ch, entry] of Object.entries(glyphs)) if (!Object.hasOwn(o.glyphs, ch)) o.glyphs[ch] = entry;
+      continue;
+    }
     let u = used.get(planned.key);
     if (!u) {
       u = { font: fonts.get(planned.key)!, gids: new Set() };
@@ -491,6 +565,7 @@ export function drawObjects(
     for (const line of planned.lines) for (const g of line.glyphs) u.gids.add(g.gid);
   }
   const docFonts = embedFonts(doc, used);
+  for (const [key, f] of embedOwn(doc, own)) docFonts.set(key, f);
   const docImages = embedImages(doc, hashes, images);
   const tagged = tag && isTagged(doc);
   // One Multiply graphics state for the whole save, only when something blends.
@@ -637,9 +712,11 @@ function textOps(
   const f = docFonts.get(key)!;
   let name = names.get(key);
   if (!name) {
+    // The document's own fonts are LeafletE<n>, the bundled ones Leaflet<n>.
+    const prefix = key.startsWith(EMBEDDED) ? 'LeafletE' : 'Leaflet';
     let n = 0;
-    while (!pageFonts.get(`Leaflet${n}`).isNull()) n++;
-    name = `Leaflet${n}`;
+    while (!pageFonts.get(`${prefix}${n}`).isNull()) n++;
+    name = `${prefix}${n}`;
     pageFonts.put(name, f.ref);
     names.set(key, name);
   }

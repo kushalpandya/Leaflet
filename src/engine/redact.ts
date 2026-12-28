@@ -10,7 +10,7 @@ import { appendContent, fill, invert, num, ownResources } from './draw';
 import { arrayOf, contentStreams, copyOf, direct, items, kidsOf, MAX_DEPTH, numberOf, readAll, REPLACEMENT_KEYS, subtypeOf, terminalField } from './pdfobj';
 import { pruneResources } from './prune';
 import { overlaps, type Bounds } from './removal';
-import type { RedactObject } from './types';
+import type { RedactObject, TextObject } from './types';
 
 /** A field's values: when one is an object of its own (a signature dictionary, a rich text stream), it is emptied too. */
 const FIELD_VALUES = ['V', 'DV', 'RV'];
@@ -255,9 +255,10 @@ function cleanHolderProperties(doc: PDFDocument, holder: PDFObject): void {
 /**
  * Cleans the reading structure of what the boxes cover: an element tied to a page with a box (its own or an
  * inherited /Pg, or an /MCR kid's) loses /ActualText, /Alt, /E and /T; an /OBJR kid goes when its object is a removed
- * annotation, or a picture or form the page used and the box page's redaction replaced.
+ * annotation, or a picture or form the page used and the box page's redaction replaced. `keys` are what such an element
+ * loses (by default all replacement text and the title: a box covers whatever an element says about it).
  */
-function cleanStructure(doc: PDFDocument, boxPages: Set<number>, removed: Set<number>, victims: Set<number>): void {
+function cleanStructure(doc: PDFDocument, boxPages: Set<number>, removed: Set<number>, victims: Set<number>, keys: string[] = [...REPLACEMENT_KEYS, 'T']): void {
   const root = direct(doc.getTrailer().get('Root', 'StructTreeRoot'));
   if (!root.isDictionary()) return;
   const seen = new Set<number>();
@@ -267,7 +268,7 @@ function cleanStructure(doc: PDFDocument, boxPages: Set<number>, removed: Set<nu
   const stack: Visit[] = kidsOf(root).map((node) => ({ node, pg: null, up: null }));
   // A title (/T) can hold the covered text as well.
   const strip = (elem: PDFObject): void => {
-    for (const key of [...REPLACEMENT_KEYS, 'T']) if (!elem.get(key).isNull()) elem.delete(key);
+    for (const key of keys) if (!elem.get(key).isNull()) elem.delete(key);
   };
   while (stack.length > 0) {
     const { node, pg, up } = stack.pop()!;
@@ -321,6 +322,24 @@ function cleanStructure(doc: PDFDocument, boxPages: Set<number>, removed: Set<nu
 }
 
 /**
+ * Replacement text, and pattern colours and graphics states nothing paints with any more, taken out of a redacted
+ * page's content and of every form it reaches, once the page has resources of its own.
+ */
+function cleanPage(doc: PDFDocument, object: PDFObject): void {
+  ownResources(doc, object);
+  const streams = contentStreams(object);
+  const clean = cleanContent(readAll(streams));
+  if (clean) object.put('Contents', doc.addStream(clean, {}));
+  walkXObjects(object.get('Resources'), (ref, dict) => {
+    if (subtypeOf(dict) !== 'Form') return;
+    const cleaned = cleanContent(readAll([ref]));
+    if (cleaned) ref.writeStream(cleaned);
+    cleanHolderProperties(doc, ref);
+  }, new Set());
+  cleanHolderProperties(doc, object);
+}
+
+/**
  * Removes everything under `boxes` from `doc` (a fresh copy, never the open document), then draws their fills:
  * 1. per page with boxes: the annotations and form fields they touch go; MuPDF's redaction removes the text,
  *    pixels and line art under them (from the page and its forms); replacement text (/ActualText, /Alt, /E) is
@@ -371,19 +390,7 @@ export function applyRemovals(doc: PDFDocument, boxes: RedactObject[], tagged: b
 
     redactPage(doc, index, here);
 
-    // Replacement text, and pattern colours and graphics states nothing paints with any more, in the page's
-    // content and in every form it reaches, now that the page is its own.
-    ownResources(doc, object);
-    const streams = contentStreams(object);
-    const clean = cleanContent(readAll(streams));
-    if (clean) object.put('Contents', doc.addStream(clean, {}));
-    walkXObjects(object.get('Resources'), (ref, dict) => {
-      if (subtypeOf(dict) !== 'Form') return;
-      const cleaned = cleanContent(readAll([ref]));
-      if (cleaned) ref.writeStream(cleaned);
-      cleanHolderProperties(doc, ref);
-    }, new Set());
-    cleanHolderProperties(doc, object);
+    cleanPage(doc, object);
 
     for (const key of ['Thumb', 'PieceInfo', 'Metadata']) object.delete(key);
   }
@@ -426,4 +433,69 @@ function redactPage(doc: PDFDocument, index: number, boxes: RedactObject[]): voi
     for (const a of annots) a.destroy();
     page.destroy();
   }
+}
+
+/** A removal square this wide (points) centred on each glyph's target: it touches that glyph's character box and no other (checked with lines set at 1.0 em). */
+const TARGET_SIZE = 0.2;
+
+/**
+ * MuPDF's redaction of one page for the original glyphs of edited lines: one Redact annotation per target, a 0.2 pt
+ * square, applied for text only (images and line art are kept). The annotations made are destroyed with the page.
+ */
+function redactGlyphs(doc: PDFDocument, index: number, targets: [number, number][]): void {
+  const page = doc.loadPage(index);
+  const annots: { destroy(): void }[] = [];
+  try {
+    const half = TARGET_SIZE / 2;
+    for (const [x, y] of targets) {
+      const annot = page.createAnnotation('Redact');
+      annots.push(annot);
+      annot.setRect([x - half, y - half, x + half, y + half]);
+    }
+    page.applyRedactions(false, PDFPage.REDACT_IMAGE_NONE, PDFPage.REDACT_LINE_ART_NONE, PDFPage.REDACT_TEXT_REMOVE);
+  } finally {
+    for (const a of annots) a.destroy();
+    page.destroy();
+  }
+}
+
+/**
+ * Removes the original glyphs of edited lines (text boxes with a `source`, empty ones too) from `doc` (a fresh copy):
+ * per page, ascending, MuPDF's text-only redaction at every target; then, as for a redaction box, the page gets its own
+ * resources and its content and forms lose replacement text and unpainted state (so /ActualText holding the old words
+ * can't come back through extraction), and its /Thumb, /PieceInfo and /Metadata go (as for a redaction box: another
+ * application's private data, an Illustrator native copy for one, holds the old words; Leaflet's own record was taken out
+ * before this runs and is written again after). Once: the structure tree loses /ActualText for those pages
+ * (alt text and titles stay), and every page's resources are pruned so the originals nothing draws any more drop out.
+ * Annotations and fields are left alone. Content a stream can't be read for fails the save.
+ */
+export function removeText(doc: PDFDocument, edits: TextObject[]): void {
+  const count = doc.countPages();
+  const byPage = new Map<number, [number, number][]>();
+  for (const edit of edits) {
+    if (!edit.source) continue;
+    if (!Number.isInteger(edit.page) || edit.page < 0 || edit.page >= count) throw new Error(`No page ${edit.page + 1}`);
+    byPage.set(edit.page, [...(byPage.get(edit.page) ?? []), ...edit.source.targets]);
+  }
+  const indexes = [...byPage.keys()].sort((a, b) => a - b);
+  if (indexes.length === 0) return;
+
+  const victims = new Set<number>();
+  const pages = new Set<number>();
+  for (const index of indexes) {
+    const object = doc.findPage(index);
+    const pageNumber = numberOf(object);
+    if (pageNumber === null) throw new Error(`Page ${index + 1} is not an indirect object, so its structure can't be cleaned`);
+    pages.add(pageNumber);
+    // The XObjects the page reached before: the originals MuPDF leaves where a shared dictionary lists them.
+    walkXObjects(object.getInheritable('Resources'), (ref) => {
+      const n = numberOf(ref);
+      if (n !== null) victims.add(n);
+    }, new Set());
+    redactGlyphs(doc, index, byPage.get(index)!);
+    cleanPage(doc, object);
+    for (const key of ['Thumb', 'PieceInfo', 'Metadata']) object.delete(key);
+  }
+  cleanStructure(doc, pages, new Set(), new Set(), ['ActualText']);
+  pruneResources(doc, victims);
 }

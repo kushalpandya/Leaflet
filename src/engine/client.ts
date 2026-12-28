@@ -188,9 +188,12 @@ export class EngineClient {
     return (await this.call<{ runs: PageRuns }>({ op: 'runs', index })).runs;
   }
 
-  /** SVG path data (em units, y up) for glyph ids of an embedded font program, by glyph id; rejects for a font id the document doesn't have. */
-  async glyphOutlines(font: string, gids: number[]): Promise<Record<number, string>> {
-    return (await this.call<{ outlines: Record<number, string> }>({ op: 'glyphs', font, gids })).outlines;
+  /**
+   * SVG path data (em units, y up) for glyph ids of an embedded font program, by glyph id; rejects for a font id the document
+   * doesn't have. `page` (0-based, the edited line's page) lets a font used only past page 300 be found in a fresh session.
+   */
+  async glyphOutlines(font: string, gids: number[], page?: number): Promise<Record<number, string>> {
+    return (await this.call<{ outlines: Record<number, string> }>({ op: 'glyphs', font, gids, ...(page === undefined ? {} : { page }) })).outlines;
   }
 
   /** Hands the worker font files by fontKey. The bytes are transferred. Keys it already has are ignored. */

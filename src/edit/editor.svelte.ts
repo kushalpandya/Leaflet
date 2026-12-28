@@ -3,10 +3,10 @@
 // the text box being typed in and the style of the last styled box. One per tab; reset whenever another
 // document opens.
 import { REDACT_FILL } from '../engine/geometry';
-import { commentHeight } from '../engine/objects';
-import { BUBBLE_FILL, BUBBLE_PAD } from '../engine/shapes';
+import { commentHeight, textLayout } from '../engine/objects';
+import { BUBBLE_FILL } from '../engine/shapes';
 import type { CommentObject, MarkupKind, PenObject, RedactKind, ShapeKind, TextObject } from '../engine/types';
-import { drawableText, layoutText, type Layout, type TextStyle } from '../text/layout';
+import { drawableText, type Layout, type TextStyle } from '../text/layout';
 import { DEFAULT_TEXT } from './model.svelte';
 
 export type Tool = 'select' | 'text' | 'shape' | 'pen' | 'highlighter' | 'markup' | 'comment' | 'redact';
@@ -149,7 +149,7 @@ const layouts = new WeakMap<TextObject | CommentObject, Layout>();
 export function layoutFor(obj: TextObject | CommentObject): Layout {
   let layout = layouts.get(obj);
   if (!layout) {
-    layout = layoutText(obj.text, obj.style, obj.type === 'comment' ? obj.width - 2 * BUBBLE_PAD : obj.width);
+    layout = textLayout(obj);
     layouts.set(obj, layout);
   }
   return layout;

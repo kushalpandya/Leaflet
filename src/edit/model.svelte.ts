@@ -3,7 +3,7 @@
 // fields, with undo and redo (one history for both). Lives in the main thread; the engine only sees
 // them when saving.
 import { isComment, isItem, isLine, isMarkup, isRedact, type FormValue, type PageObject, type TextObject } from '../engine/types';
-import { parseFormValue, parseObject } from '../engine/objects';
+import { parseFormValue, parseObject, parseSource } from '../engine/objects';
 import { newDocId } from '../recents/address';
 import { FONT_MENU } from '../text/fonts';
 import { inputText } from '../text/layout';
@@ -28,20 +28,47 @@ export function newTextObject(page: number, x: number, y: number): TextObject {
   return { id: newDocId(), type: 'text', page, x, y, width: null, text: '', ...structuredClone(DEFAULT_TEXT) };
 }
 
+/** Sources already through `parseSource` (they can hold tens of thousands of glyph entries, so an object that merely moves keeps its own). */
+const checked = new WeakSet<object>();
+
+/** An edited line's source: kept as it is when it was checked before, else read through `parseSource` (null when it breaks its rules). */
+function cleanSource(source: unknown): TextObject['source'] | null {
+  if (typeof source === 'object' && source !== null && checked.has(source)) return source as TextObject['source'];
+  const parsed = parseSource(source);
+  if (parsed) checked.add(parsed);
+  return parsed;
+}
+
 /**
  * An object as the model keeps it: text through inputText, and a style with every field (stored ones
  * may predate underline). Any other object (items, lines, marks, comments) goes through `parseObject`'s
  * rules (finite numbers, sizes, rotation in [0, 360), a comment's width), keeping its page; null when it breaks them.
+ * A text box's `source` goes through `parseSource`: a box whose source breaks its rules is not taken in at all (null).
+ * Left as a plain box it would sit over the original, and a save would draw the new words over the old ones, which
+ * stay visible and extractable. A box with no `source` (or `source: undefined`) is an ordinary text box.
  */
 function clean(o: PageObject): PageObject | null {
   if (isItem(o) || isLine(o) || isMarkup(o) || isComment(o) || isRedact(o)) {
     const parsed = parseObject(o);
     return parsed && { ...parsed, page: o.page };
   }
-  return { ...o, style: { ...o.style, underline: o.style.underline === true }, text: inputText(o.text) };
+  const { source: _source, ...rest } = o;
+  let source: TextObject['source'];
+  if ('source' in o && o.source !== undefined) {
+    const parsed = cleanSource(o.source);
+    if (!parsed) return null;
+    source = parsed;
+  }
+  return { ...rest, ...(source ? { source } : {}), style: { ...o.style, underline: o.style.underline === true }, text: inputText(o.text) };
 }
 
 function same(a: PageObject, b: PageObject): boolean {
+  // An edited line's source can be hundreds of KB: when both hold the very same one it isn't stringified.
+  if (a.type === 'text' && b.type === 'text' && a.source !== undefined && a.source === b.source) {
+    const { source: _a, ...rest } = a;
+    const { source: _b, ...other } = b;
+    return JSON.stringify(rest) === JSON.stringify(other);
+  }
   return JSON.stringify(a) === JSON.stringify(b);
 }
 

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
-import { commentHeight, fontsFor, layoutOf, parseFormValue, parseObject, textOrigin } from '../../src/engine/objects';
-import { isComment, isItem, isLine, isMarkup, isRedact, isTextual } from '../../src/engine/types';
+import { commentHeight, editedTextObject, fontsFor, layoutOf, parseFormValue, parseObject, parseSource, sourceFromRun, textLayout, textOrigin } from '../../src/engine/objects';
+import { isComment, isItem, isLine, isMarkup, isRedact, isTextual, type EmbeddedFont, type TextObject, type TextRun, type TextSource } from '../../src/engine/types';
+import { layoutText, verticalMetrics } from '../../src/text/layout';
 
 const good = () => ({
   id: 'abc123',
@@ -590,5 +591,314 @@ describe('parseFormValue', () => {
     expect(parseFormValue({ name: 'n'.repeat(1001), value: '' })).toBeNull();
     expect(parseFormValue({ name: 'a', value: 'v'.repeat(100_000) })).not.toBeNull();
     expect(parseFormValue({ name: 'a', value: 'v'.repeat(100_001) })).toBeNull();
+  });
+});
+
+const FONT_A = 'a'.repeat(32);
+const FONT_B = 'b'.repeat(32);
+
+/** A font whose map has `chars`, each a glyph id (from 10) and `advance` in 1/1000 em. */
+function embeddedFont(id: string, chars: string, advance = 500): EmbeddedFont {
+  const glyphs: EmbeddedFont['glyphs'] = {};
+  [...chars].forEach((ch, i) => (glyphs[ch] = [10 + i, advance]));
+  return { id, name: 'ABCDEF+Test', glyphs };
+}
+
+function source(over: Partial<TextSource> = {}): TextSource {
+  return {
+    key: '72.00:100.00:5',
+    text: 'Hello',
+    box: [72, 80, 120, 105],
+    mask: '#FFFFFF',
+    targets: [[75, 94]],
+    ascent: 0.9,
+    descent: 0.2,
+    anchor: 'left',
+    point: null,
+    fonts: [embeddedFont(FONT_A, 'Helo ')],
+    space: 300,
+    tracking: 0,
+    standIn: false,
+    ...over,
+  };
+}
+
+function edited(text: string, src: Partial<TextSource> = {}, over: Partial<TextObject> = {}): TextObject {
+  return {
+    id: 'e1',
+    type: 'text',
+    page: 0,
+    x: 72,
+    y: 100 - 0.9 * 12,
+    width: null,
+    text,
+    style: { font: 'arimo', bold: false, italic: false, size: 12, align: 'left', underline: false },
+    color: '#000000',
+    source: source({ text, ...src }),
+    ...over,
+  };
+}
+
+describe('parseSource', () => {
+  it('accepts a full source and returns a clean copy', () => {
+    const s = source();
+    const parsed = parseSource({ ...s, extra: 1 });
+    expect(parsed).toEqual(s);
+    expect(parsed).not.toBe(s);
+    expect(parsed).not.toHaveProperty('extra');
+  });
+
+  it('accepts the limits exactly', () => {
+    const glyphs: EmbeddedFont['glyphs'] = {};
+    for (let i = 0; i < 4096; i++) glyphs[String.fromCodePoint(0x4e00 + i)] = [65_535, 10_000];
+    const fonts = Array.from({ length: 8 }, (_, i) => ({ id: String(i).repeat(32), name: 'n'.repeat(128), glyphs }));
+    const ok = source({
+      key: 'k'.repeat(64),
+      text: 't'.repeat(10_000),
+      box: [100_000, -100_000, 100_000, -100_000 + 200_000],
+      targets: Array.from({ length: 2000 }, () => [100_000, -100_000] as [number, number]),
+      ascent: 2,
+      descent: 0,
+      fonts,
+      space: 2000,
+      tracking: -500,
+    });
+    expect(parseSource(ok)).toEqual(ok);
+    expect(parseSource(source({ ascent: 0, descent: 2, space: 0, tracking: 500, point: ',', anchor: 'decimal', standIn: true, fonts: [] }))).not.toBeNull();
+  });
+
+  it('rejects anything that is not an object, and each field out of range', () => {
+    const bad = (over: Record<string, unknown>) => expect(parseSource({ ...source(), ...over }), JSON.stringify(over).slice(0, 80)).toBeNull();
+    for (const v of [null, undefined, 3, 'x', [], [source()]]) expect(parseSource(v)).toBeNull();
+    bad({ key: '' });
+    bad({ key: 'k'.repeat(65) });
+    bad({ key: 5 });
+    bad({ text: 't'.repeat(10_001) });
+    bad({ text: 5 });
+    bad({ box: [0, 0, 1] });
+    bad({ box: [0, 0, Number.NaN, 1] });
+    bad({ box: [10, 0, 5, 1] });
+    bad({ box: [0, 10, 1, 5] });
+    bad({ box: [0, 0, 100_001, 1] });
+    bad({ mask: 'white' });
+    bad({ mask: '#FFF' });
+    bad({ targets: [] });
+    bad({ targets: Array.from({ length: 2001 }, () => [1, 1]) });
+    bad({ targets: [[1]] });
+    bad({ targets: [[1, Infinity]] });
+    bad({ targets: [[1, 100_001]] });
+    bad({ ascent: -0.1 });
+    bad({ ascent: 2.1 });
+    bad({ descent: 2.1 });
+    bad({ descent: Number.NaN });
+    bad({ ascent: 0, descent: 0 });
+    bad({ anchor: 'middle' });
+    bad({ point: ';' });
+    bad({ point: undefined });
+    bad({ fonts: 'none' });
+    bad({ fonts: Array.from({ length: 9 }, (_, i) => embeddedFont(String(i).repeat(32), 'a')) });
+    bad({ space: -1 });
+    bad({ space: 2001 });
+    bad({ tracking: 501 });
+    bad({ tracking: -501 });
+    bad({ tracking: Number.NaN });
+    bad({ standIn: 'no' });
+  });
+
+  it('rejects a bad font', () => {
+    const font = embeddedFont(FONT_A, 'ab');
+    const bad = (f: unknown) => expect(parseSource({ ...source(), fonts: [f] })).toBeNull();
+    bad({ ...font, id: 'A'.repeat(32) });
+    bad({ ...font, id: 'a'.repeat(31) });
+    bad({ ...font, name: 'n'.repeat(129) });
+    bad({ ...font, name: 4 });
+    bad({ ...font, glyphs: null });
+    bad({ ...font, glyphs: { ab: [1, 500] } });
+    bad({ ...font, glyphs: { '': [1, 500] } });
+    bad({ ...font, glyphs: { a: [65_536, 500] } });
+    bad({ ...font, glyphs: { a: [-1, 500] } });
+    bad({ ...font, glyphs: { a: [1.5, 500] } });
+    bad({ ...font, glyphs: { a: [1, 10_001] } });
+    bad({ ...font, glyphs: { a: [1, -1] } });
+    bad({ ...font, glyphs: { a: [1, Number.NaN] } });
+    bad({ ...font, glyphs: { a: [1] } });
+    bad({ ...font, glyphs: { a: 'x' } });
+    const many: Record<string, [number, number]> = {};
+    for (let i = 0; i < 4097; i++) many[String.fromCodePoint(0x4e00 + i)] = [1, 1];
+    bad({ ...font, glyphs: many });
+    bad(null);
+  });
+
+  it('is never read by parseObject: a record cannot make an edit', () => {
+    const o = parseObject({ ...good(), source: source() });
+    expect(o).not.toBeNull();
+    expect(o).not.toHaveProperty('source');
+  });
+});
+
+describe('textLayout', () => {
+  it('lays a text box with no source out as layoutText does, and a comment inside its padding', () => {
+    const box = { id: 't', type: 'text' as const, page: 0, x: 0, y: 0, width: 90, text: 'Hello there world', style: good().style as TextObject['style'], color: '#000000' };
+    expect(textLayout(box)).toEqual(layoutText(box.text, box.style, 90));
+    expect(layoutOf(box)).toEqual(textLayout(box));
+  });
+
+  it('draws an edited line in a font that has every character: one line, advances summed, glyph ids', () => {
+    const layout = textLayout(edited('Hello'));
+    expect(layout.embedded?.font).toBe(FONT_A);
+    expect(layout.embedded?.glyphs.map((g) => g.ch).join('')).toBe('Hello');
+    // H e l l o: 500/1000 em each at 12 pt.
+    expect(layout.width).toBeCloseTo(5 * 6, 9);
+    expect(layout.embedded?.glyphs.map((g) => g.x)).toEqual([0, 6, 12, 18, 24]);
+    expect(layout.embedded?.glyphs[0].gid).toBe(10);
+    expect(layout.lines).toHaveLength(1);
+    expect(layout.lines[0]).toMatchObject({ text: 'Hello', start: 0, x: 0 });
+    expect(layout.ascent).toBeCloseTo(0.9 * 12, 9);
+    expect(layout.lineHeight).toBeCloseTo(1.1 * 12, 9);
+    expect(layout.height).toBeCloseTo(1.1 * 12, 9);
+    expect(layout.font).toBe('arimo');
+    expect(layout.missing).toEqual([]);
+    expect(layout.underline).toBeNull();
+  });
+
+  it('adds tracking after every character that is not a space, and the space glyph`s own advance', () => {
+    const font = embeddedFont(FONT_A, 'Helo', 500);
+    font.glyphs[' '] = [99, 300];
+    const layout = textLayout(edited('Hel lo', { fonts: [font], tracking: 20 }));
+    // 5 characters at 520, one space at 300, 12 pt.
+    expect(layout.width).toBeCloseTo(((5 * 520 + 300) * 12) / 1000, 9);
+    expect(layout.embedded?.glyphs[3]).toMatchObject({ gid: 99, ch: ' ' });
+    expect(layout.lines[0].inkWidth).toBeCloseTo(((5 * 520 + 300) * 12) / 1000, 9);
+  });
+
+  it('draws a space as a gap of the run`s space when the font has no space glyph, without tracking', () => {
+    const layout = textLayout(edited('He lo', { fonts: [embeddedFont(FONT_A, 'Helo')], tracking: 20 }));
+    const gap = layout.embedded!.glyphs[2];
+    expect(gap).toMatchObject({ gid: -1, ch: ' ' });
+    expect(layout.embedded!.glyphs[3].x - gap.x).toBeCloseTo((300 * 12) / 1000, 9);
+    expect(layout.width).toBeCloseTo(((4 * 520 + 300) * 12) / 1000, 9);
+  });
+
+  it('keeps trailing spaces out of the ink width, and reads new lines and tabs as spaces', () => {
+    const font = embeddedFont(FONT_A, 'Helo ');
+    const layout = textLayout(edited('He\nlo ', { fonts: [font] }));
+    expect(layout.embedded!.glyphs.map((g) => g.ch).join('')).toBe('He lo ');
+    expect(layout.lines).toHaveLength(1);
+    expect(layout.lines[0].inkWidth).toBeCloseTo(layout.width - 6, 9);
+    expect(textLayout(edited('H\to', { fonts: [font] })).embedded!.glyphs.map((g) => g.ch).join('')).toBe('H    o');
+  });
+
+  it('draws nothing for an empty line, but keeps the line box', () => {
+    expect(layoutOf(edited(''))).toBeNull();
+    const layout = textLayout(edited(''));
+    expect(layout.width).toBe(0);
+    expect(layout.lineHeight).toBeCloseTo(1.1 * 12, 9);
+  });
+
+  it('takes the first candidate that has every character, the second for a character only it has', () => {
+    const first = embeddedFont(FONT_A, 'Helo ');
+    const second = embeddedFont(FONT_B, 'HeloZ ');
+    const fonts = [first, second];
+    expect(textLayout(edited('Hello', { fonts })).embedded?.font).toBe(FONT_A);
+    expect(textLayout(edited('Hello Z', { fonts })).embedded?.font).toBe(FONT_B);
+    // The second candidate's glyph ids and advances are what is used.
+    expect(textLayout(edited('Z', { fonts })).embedded?.glyphs[0].gid).toBe(second.glyphs['Z'][0]);
+  });
+
+  it('falls back to the stand-in font for a character no candidate has, or when there are none', () => {
+    for (const layout of [textLayout(edited('Hello Q')), textLayout(edited('Hello', { fonts: [] }))]) {
+      expect(layout.embedded).toBeUndefined();
+      expect(layout.font).toBe('arimo');
+      expect(layout.lines).toHaveLength(1);
+    }
+    expect(textLayout(edited('Hello Q')).width).toBeCloseTo(layoutText('Hello Q', edited('x').style, null).width, 9);
+  });
+
+  it('keeps the baseline of the original in both modes', () => {
+    const glyphs = textLayout(edited('Hello'));
+    const standIn = textLayout(edited('Hello', { fonts: [] }));
+    expect(standIn.ascent).toBeCloseTo(glyphs.ascent, 9);
+    // The stand-in's line box is as tall as keeps that baseline: twice the ascent less its ascender, plus its descender.
+    const vm = verticalMetrics('arimo', edited('x').style);
+    expect(standIn.lineHeight).toBeCloseTo(2 * glyphs.ascent - vm.ascent * 12 + vm.descent * 12, 9);
+    expect(standIn.height).toBeCloseTo(standIn.lineHeight, 9);
+    // Another original, with a tall box and a short one.
+    for (const [ascent, descent] of [[1.1, 0.4], [0.7, 0.1], [0.5, 0.5]]) {
+      const a = textLayout(edited('Hello', { ascent, descent }));
+      const b = textLayout(edited('Hello', { ascent, descent, fonts: [] }));
+      expect(b.ascent).toBeCloseTo(a.ascent, 9);
+    }
+  });
+
+  it('puts a floor of 0.2 em under the stand-in line box', () => {
+    const layout = textLayout(edited('Hello', { ascent: 0, descent: 0.05, fonts: [] }));
+    expect(layout.lineHeight).toBeCloseTo(0.2 * 12, 9);
+    const vm = verticalMetrics('arimo', edited('x').style);
+    expect(layout.ascent).toBeCloseTo((0.2 * 12 - (vm.ascent + vm.descent) * 12) / 2 + vm.ascent * 12, 9);
+  });
+
+  it('turns new lines into spaces in stand-in mode too, one line', () => {
+    const layout = textLayout(edited('a\nb', { fonts: [] }));
+    expect(layout.lines).toHaveLength(1);
+    expect(layout.width).toBeCloseTo(layoutText('a b', edited('x').style, null).width, 9);
+  });
+});
+
+describe('fontsFor with edited lines', () => {
+  it('asks for the stand-in font only in stand-in mode', () => {
+    expect(fontsFor([edited('Hello')])).toEqual([]);
+    expect(fontsFor([edited('Hello Q')]).map((f) => f.key)).toEqual(['arimo-regular']);
+    expect(fontsFor([edited('Hello', { fonts: [] })]).map((f) => f.key)).toEqual(['arimo-regular']);
+  });
+});
+
+describe('editedTextObject', () => {
+  const run: TextRun = {
+    key: '72.00:100.00:5',
+    text: 'Hello',
+    x: 72,
+    baseline: 100,
+    width: 30,
+    size: 12,
+    color: '#102030',
+    box: [72, 90, 102, 103],
+    ascent: 0.9,
+    descent: 0.2,
+    targets: [[75, 97], [81, 97]],
+    anchor: 'right',
+    point: null,
+    space: 280,
+    tracking: 3,
+    mask: '#D8D8D8',
+    fonts: [FONT_A, FONT_B, 'c'.repeat(32)],
+    standIn: { font: 'tinos', bold: true, italic: false, embedded: false },
+  };
+  const fonts = { [FONT_A]: embeddedFont(FONT_A, 'Helo'), [FONT_B]: embeddedFont(FONT_B, 'Z') };
+
+  it('keeps the run in the source, with the candidate fonts the page named', () => {
+    const src = sourceFromRun(run, fonts);
+    expect(src).toEqual({
+      key: run.key, text: 'Hello', box: [72, 90, 102, 103], mask: '#D8D8D8', targets: [[75, 97], [81, 97]], ascent: 0.9, descent: 0.2,
+      anchor: 'right', point: null, fonts: [fonts[FONT_A], fonts[FONT_B]], space: 280, tracking: 3, standIn: true,
+    });
+    expect(parseSource(src)).toEqual(src);
+  });
+
+  it('is a text box at the run`s place, in its size, colour and stand-in style, left aligned', () => {
+    const o = editedTextObject(3, run, fonts);
+    expect(o).toMatchObject({
+      type: 'text',
+      page: 3,
+      x: 72,
+      width: null,
+      text: 'Hello',
+      color: '#102030',
+      style: { font: 'tinos', bold: true, italic: false, size: 12, align: 'left', underline: false },
+    });
+    expect(o.y).toBeCloseTo(100 - 0.9 * 12, 9);
+    expect(o.id).toMatch(/^[a-km-np-z2-9]{10}$/);
+    expect(o.source).toEqual(sourceFromRun(run, fonts));
+    // The layout puts the baseline back where the run's was.
+    expect(o.y + textLayout(o).ascent).toBeCloseTo(100, 9);
   });
 });

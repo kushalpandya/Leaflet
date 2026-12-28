@@ -5,9 +5,10 @@ import { openPdf, savePdf, saveWithObjects, unlockForm } from './document';
 import { postScriptName } from './draw';
 import { pageText } from './pagetext';
 import { pageRules } from './rules';
-import { TextFonts, glyphOutlines, pageRuns } from './runs';
+import { TextFonts, fontFor, glyphOutlines, pageRuns } from './runs';
+import { layoutOf } from './objects';
 import { newPictureLedger, readPictures, stripPages } from './record';
-import type { RestoreResult } from './types';
+import type { PageObject, RestoreResult } from './types';
 import { renderPage } from './render';
 import { errorMessage, type Request, type Response } from './protocol';
 
@@ -43,6 +44,20 @@ export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDoc
 
   function textFontsOf(): TextFonts {
     return (textFonts ??= new TextFonts(current()));
+  }
+
+  /** The `Font` of every document program an edited line in glyphs mode is drawn in; `missing-font:<id>` when the document doesn't have one. */
+  function embeddedFor(objects: PageObject[]): Map<string, Font> {
+    const out = new Map<string, Font>();
+    for (const obj of objects) {
+      if (obj.type !== 'text' || !obj.source) continue;
+      const id = layoutOf(obj)?.embedded?.font;
+      if (id === undefined || out.has(id)) continue;
+      const font = fontFor(textFontsOf(), id, obj.page);
+      if (!font) throw new Error(`missing-font:${id}`);
+      out.set(id, font);
+    }
+    return out;
   }
 
   function closeDoc(): void {
@@ -99,7 +114,7 @@ export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDoc
         current();
         if (notSavable !== null) throw new Error(`This document can't be saved: ${notSavable}`);
         if (!original) throw new Error('No document is open');
-        const bytes = saveWithObjects(original, request.objects, fonts, restored, images, { fields: request.fields, flatten: request.flatten });
+        const bytes = saveWithObjects(original, request.objects, fonts, restored, images, { fields: request.fields, flatten: request.flatten }, embeddedFor(request.objects));
         return { value: bytes, transfer: [bytes.buffer] };
       }
       case 'restore': {
@@ -142,7 +157,7 @@ export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDoc
       case 'runs':
         return { value: { runs: pageRuns(current(), request.index, textFontsOf()) }, transfer: [] };
       case 'glyphs':
-        return { value: { outlines: glyphOutlines(textFontsOf(), request.font, request.gids) }, transfer: [] };
+        return { value: { outlines: glyphOutlines(textFontsOf(), request.font, request.gids, request.page) }, transfer: [] };
       case 'fonts':
         for (const [key, bytes] of Object.entries(request.files)) {
           // Named by its PostScript name, which becomes its BaseFont in saved PDFs.

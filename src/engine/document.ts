@@ -3,11 +3,11 @@
 import { Document, Font, PDFDocument, PDFObject } from 'mupdf';
 import { drawObjects } from './draw';
 import { applyFormValues, flattenForm, readFormWidgets } from './forms';
-import { applyRemovals } from './redact';
+import { applyRemovals, removeText } from './redact';
 import { findRestorable, pageGeometry, removeRecords, stripPages } from './record';
 import { cutIds } from './removal';
 import { isTagged, TaggingError } from './structure';
-import { isRedact, type DocInfo, type FormValue, type OpenOutcome, type PageObject, type PageSize, type XfaKind } from './types';
+import { isRedact, type DocInfo, type FormValue, type OpenOutcome, type PageObject, type PageSize, type TextObject, type XfaKind } from './types';
 
 /** Full rewrite: drops earlier revisions, unused objects and any encryption. Never incremental. */
 const SAVE_OPTIONS = 'garbage=compact,compress,encrypt=none';
@@ -113,6 +113,10 @@ export function savePdf(doc: PDFDocument): Uint8Array {
  * `form.fields` are written into the copy's fields after the redaction (so a field a box removed never
  * gets its value) and before Leaflet's items are drawn; `form.flatten` then bakes the form into the pages
  * (see forms.ts), so the record's wrapping streams stay outermost and the items still restore.
+ * Edited lines (text boxes with a `source`, see "Edit existing text" in AGENTS.md) first lose their original glyphs
+ * (`removeText`, every one including those a box cuts); then they are drawn, in the document's own fonts where
+ * `textLayout` says so (`embedded`: a `Font` per program id, `missing-font:<id>` when one is missing), as ordinary
+ * unrecorded, untagged content (the ones a box cuts with the other cut items, so the box removes them too).
  */
 export function saveWithObjects(
   original: Uint8Array,
@@ -121,24 +125,32 @@ export function saveWithObjects(
   restored: number[],
   images: Map<string, Uint8Array>,
   form: { fields?: FormValue[]; flatten?: boolean } = {},
+  embedded: Map<string, Font> = new Map(),
 ): Uint8Array {
   const boxes = objects.filter(isRedact);
   const cut = cutIds(objects);
+  // Edited lines of the page's own text, apart: their originals are removed first and they are drawn unrecorded.
+  const edits = objects.filter((o): o is TextObject => o.type === 'text' && o.source !== undefined);
+  const isEdit = (o: PageObject) => o.type === 'text' && o.source !== undefined;
   const under = objects.filter((o) => cut.has(o.id));
-  const kept = objects.filter((o) => !isRedact(o) && !cut.has(o.id));
+  const keptEdits = objects.filter((o) => isEdit(o) && !cut.has(o.id));
+  const kept = objects.filter((o) => !isRedact(o) && !cut.has(o.id) && !isEdit(o));
   const attempt = (tag: boolean) => {
     const copy = new PDFDocument(original);
     try {
       if (copy.needsPassword()) throw new Error('The original document is still locked');
       stripPages(copy, restored);
       removeRecords(copy);
+      removeText(copy, edits);
       if (boxes.length > 0) {
         // The items under a box are drawn into the page as ordinary content first, so the redaction cuts them too.
-        drawObjects(copy, under, fonts, images, false, false);
+        drawObjects(copy, under, fonts, images, false, false, embedded);
         applyRemovals(copy, boxes, tag && isTagged(copy));
       }
       if (form.fields && form.fields.length > 0) applyFormValues(copy, form.fields);
       if (form.flatten) flattenForm(copy);
+      // Edited lines are ordinary page text once saved: untagged and unrecorded, inside the recorded streams of the rest.
+      drawObjects(copy, keptEdits, fonts, images, false, false, embedded);
       drawObjects(copy, kept, fonts, images, tag);
       return savePdf(copy);
     } finally {

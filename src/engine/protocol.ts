@@ -14,7 +14,7 @@ export type Request =
   | { id: number; op: 'text'; index: number }
   | { id: number; op: 'rules'; index: number }
   | { id: number; op: 'runs'; index: number }
-  | { id: number; op: 'glyphs'; font: string; gids: number[] }
+  | { id: number; op: 'glyphs'; font: string; gids: number[]; page?: number }
   | { id: number; op: 'close' };
 /** `fatal` means the engine itself failed (it couldn't load), so every later request would fail too. */
 export type Response =
