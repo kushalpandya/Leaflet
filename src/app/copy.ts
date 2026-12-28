@@ -77,6 +77,8 @@ const copy = {
   offlineReady: 'Ready to work offline',
   updateAvailable: 'Update available',
   updateReload: 'Reload',
+  /** Update available, but this document's edits can't be kept across a reload until it is saved. */
+  updateSaveFirst: 'Update available. Save your document to reload without losing changes.',
   installHintIos:
     'Add Leaflet to your Home Screen so it keeps working offline: tap Share, then Add to Home Screen.',
   zoomIn: 'Zoom in',

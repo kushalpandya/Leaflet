@@ -18,6 +18,8 @@ export type LeafletTestHooks = {
   dirty(): boolean;
   unsafeToLeave(): boolean;
   storageStale(): boolean;
+  /** What the update prompt's Reload does before reloading: stores the edits; false when it can't. */
+  prepareForUpdate(): Promise<boolean>;
   /** Prepares an image as placing one does (orientation applied, metadata gone, 2400 px at most). */
   prepare(file: Blob): Promise<PreparedForTest>;
   /** Prepares a photo of a signature: the paper removed, cropped to the ink; null when there is none. */
@@ -53,6 +55,7 @@ export function installTestHooks(): void {
     dirty: () => session.dirty,
     unsafeToLeave: () => session.unsafeToLeave,
     storageStale: () => session.storageStale,
+    prepareForUpdate: () => session.prepareForUpdate(),
     prepare: async (file) => forTest(await prepareImage(file)),
     prepareSignaturePhoto: async (file) => {
       const prepared = await prepareSignaturePhoto(file);

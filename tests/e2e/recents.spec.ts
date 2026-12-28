@@ -1413,6 +1413,33 @@ test.describe('edits', () => {
     expect(await leaveBlocked()).toBe(true);
   });
 
+  const prepareForUpdate = (page: Page) =>
+    page.evaluate(() => (window as unknown as { __leafletTest: { prepareForUpdate(): Promise<boolean> } }).__leafletTest.prepareForUpdate());
+
+  test('an update reload stores unsaved edits first, and they come back', async ({ page }) => {
+    await openStored(page, 'plain.pdf');
+    const id = (await currentAddress(page))!.id;
+    await addText(page, { text: 'kept across the update' });
+    // A change right after, which the edits' throttle holds back: preparing writes it at once.
+    await page.keyboard.press('ArrowRight');
+    const moved = (await objects(page))[0].x;
+    expect(await prepareForUpdate(page)).toBe(true);
+    const stored = (await storedEdits(page))[id];
+    expect(stored.dirty).toBe(true);
+    expect(stored.objects.map((o) => [o.text, o.x])).toEqual([['kept across the update', moved]]);
+    await page.reload();
+    await expect
+      .poll(() => page.evaluate(() => (window as unknown as { __leafletTest: { objects(): { text?: string }[] } }).__leafletTest.objects().map((o) => o.text)))
+      .toEqual(['kept across the update']);
+  });
+
+  test('an update reload waits while edits can\'t be stored', async ({ page }) => {
+    await openStored(page, 'plain.pdf');
+    await breakEditsStore(page);
+    await addText(page, { text: 'not stored' });
+    expect(await prepareForUpdate(page)).toBe(false);
+  });
+
   test('stashed and stored edits: the newer wins, a tie goes to the stored copy', async ({ page }) => {
     await openStored(page, 'plain.pdf');
     const id = (await currentAddress(page))!.id;

@@ -725,6 +725,18 @@ class Session {
     location.reload();
   }
 
+  /**
+   * Before reloading into a new version: writes the edits now and waits for every storage write, so
+   * they come back after the reload. Resolves false when they couldn't be kept (`unsafeToLeave`):
+   * then the reload mustn't happen.
+   */
+  async prepareForUpdate(): Promise<boolean> {
+    if (this.unsafeToLeave) return false;
+    this.flush();
+    await this.settled();
+    return !this.unsafeToLeave;
+  }
+
   /** True once, right after reloadForUpdate stashed the edits: the leave-page warning isn't needed. */
   takeUnloadPass(): boolean {
     const pass = this.#unloadPass;

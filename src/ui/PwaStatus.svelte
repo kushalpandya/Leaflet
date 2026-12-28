@@ -33,11 +33,37 @@
     }
   }
 
-  function reload() {
-    // Reloading would throw away unsaved edits, so the button is disabled while dirty.
-    if (session.dirty) return;
-    if (reloadPending) location.reload();
-    else void updateSW?.(true);
+  /** Reload was pressed and the edits are being stored. */
+  let reloading = $state(false);
+  /** This tab's Reload asked the waiting version to take over: when it does, reload. */
+  let requested = false;
+
+  /** Reloads once the edits are stored; false (and no reload) when they can't be kept. */
+  async function reloadKeepingEdits(): Promise<boolean> {
+    if (!(await session.prepareForUpdate())) return false;
+    location.reload();
+    return true;
+  }
+
+  async function reload() {
+    // Unsaved edits come back after a reload once they are stored, so Reload stores them first. Edits
+    // that can't be stored (a password document, storage full or failing) would be lost: the button is
+    // disabled then, and saving the document enables it.
+    if (reloading || session.unsafeToLeave) return;
+    reloading = true;
+    try {
+      if (reloadPending) {
+        if (await reloadKeepingEdits()) return;
+      } else if (await session.prepareForUpdate()) {
+        // This only hands control to the waiting version; onNeedReload then reloads, since this tab
+        // asked. Pressing again meanwhile just asks again.
+        requested = true;
+        await updateSW?.(true);
+      }
+    } catch {
+      // Storing or the hand-over failed: Reload can be pressed again.
+    }
+    reloading = false;
   }
 
   $effect(() => {
@@ -51,9 +77,20 @@
       onNeedRefresh() {
         updateWaiting = true;
       },
-      // The new version is in control, usually because another tab chose Reload. Reloading now would
-      // throw away this tab's unsaved edits, so then it waits for the user, as an update does.
+      // The new version is in control. When this tab's Reload asked for it, reload (storing the edits
+      // again, as typing may have gone on). Otherwise another tab chose Reload: a tab with unsaved
+      // edits doesn't reload under the user, it waits for them, as an update does.
       onNeedReload() {
+        if (requested) {
+          requested = false;
+          void reloadKeepingEdits()
+            .catch(() => false)
+            .then((done) => {
+              // The edits can't be kept now: the prompt stays, with Reload reloading the page.
+              if (!done) reloadPending = true;
+            });
+          return;
+        }
         if (session.dirty) {
           reloadPending = true;
           updateWaiting = true;
@@ -82,8 +119,8 @@
       </div>
     {:else if updateWaiting}
       <div class="message" role="status">
-        <p>{copy.updateAvailable}</p>
-        <button type="button" class="action" disabled={session.dirty} onclick={reload}>{copy.updateReload}</button>
+        <p>{session.unsafeToLeave ? copy.updateSaveFirst : copy.updateAvailable}</p>
+        <button type="button" class="action" disabled={session.unsafeToLeave || reloading} onclick={reload}>{copy.updateReload}</button>
       </div>
     {:else if offlineReady}
       <div class="message" role="status">
