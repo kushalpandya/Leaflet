@@ -2,7 +2,22 @@
 // What the Text tool, the boxes, the format row and the keyboard do to the open document's
 // objects. Every change goes through the session's edit model, so it can be undone and is stored.
 import { session } from '../app/session.svelte';
-import { clampItem, clampLine, dragBox, dragLine, fitItemSize, normalizeRotation, placeBubble, resizeFromCorner, type Corner } from '../engine/geometry';
+import {
+  REDACT_MIN,
+  REDACT_PLACED,
+  WHITEOUT_FILL,
+  clampBox,
+  clampItem,
+  clampLine,
+  dragBox,
+  dragLine,
+  fitItemSize,
+  normalizeRotation,
+  placeBubble,
+  resizeBox,
+  resizeFromCorner,
+  type Corner,
+} from '../engine/geometry';
 import { INK_COLOURS } from '../engine/ink';
 import { MARKUP_QUADS_MAX, selectQuads, wordQuads } from '../engine/markup';
 import { POINTS_MAX, SIZE_MAX, SIZE_MIN } from '../engine/objects';
@@ -11,6 +26,7 @@ import { BUBBLE_PAD, COMMENT_WIDTH } from '../engine/shapes';
 import {
   isItem,
   isLine,
+  isRedact,
   type CommentObject,
   type ItemObject,
   type LineObject,
@@ -20,6 +36,7 @@ import {
   type PageText,
   type PenObject,
   type Quad,
+  type RedactObject,
   type ShapeKind,
   type ShapeObject,
   type Stroke,
@@ -395,6 +412,73 @@ export function drawShape(page: number, x1: number, y1: number, x2: number, y2: 
   return addShape({ type: 'shape', id: newDocId(), page, kind, ...box, rotation: 0, stroke, thickness, fill });
 }
 
+/** Adds a placed redaction or whiteout, selects it, and returns the tool to Select unless it was kept. Its id, or null if refused. */
+function addRedaction(obj: RedactObject): string | null {
+  if (!session.edits.add(obj)) return null;
+  editor.selected = obj.id;
+  if (!editor.keepTool) editor.setTool('select');
+  return obj.id;
+}
+
+/** The fill a box of `kind` gets: a Redact's last colour, a Whiteout's always white. */
+const fillOf = (kind: RedactObject['kind']): string => (kind === 'whiteout' ? WHITEOUT_FILL : editor.lastRedactFill);
+
+/**
+ * Places the armed box (`editor.redactKind`) at `REDACT_PLACED` size centred on `x, y` of `page` (kept on it).
+ * A Redact is filled with the last Redact fill, a Whiteout with white. It is selected and the tool returns to
+ * Select unless it was kept. Returns its id, or null when it wasn't placed.
+ */
+export function placeRedaction(page: number, x: number, y: number): string | null {
+  const size = pageSize(page);
+  if (!size) return null;
+  endEditing();
+  const kind = editor.redactKind;
+  const { width, height } = REDACT_PLACED;
+  const box = { x: x - width / 2, y: y - height / 2, width, height };
+  return addRedaction({ type: 'redact', id: newDocId(), page, kind, ...box, ...clampBox(box, size), fill: fillOf(kind) });
+}
+
+/**
+ * Draws the armed box from the press at `x1, y1` to the release at `x2, y2` on `page`, kept on it. A drag under
+ * `REDACT_MIN` on a side is a click: the default box goes at the press point. Returns the new id, or null when
+ * nothing was placed.
+ */
+export function drawRedaction(page: number, x1: number, y1: number, x2: number, y2: number): string | null {
+  const size = pageSize(page);
+  if (!size) return null;
+  const box = dragBox(x1, y1, x2, y2, false, size, REDACT_MIN);
+  if (!box) return placeRedaction(page, x1, y1);
+  endEditing();
+  const kind = editor.redactKind;
+  return addRedaction({ type: 'redact', id: newDocId(), page, kind, ...box, fill: fillOf(kind) });
+}
+
+/** The box a resize drag started from, by the drag's merge key: every move of a drag is measured from it. */
+let redactStart: { key: string; box: RedactObject } | null = null;
+
+/**
+ * Resizes box `id` by dragging `corner` by `dx, dy` points (view space) from where the drag began: free, the
+ * opposite corner fixed, each side at least `REDACT_MIN`, kept on the page. `mergeKey` names one drag.
+ */
+export function resizeRedaction(id: string, corner: Corner, dx: number, dy: number, mergeKey: string): void {
+  const current = objectById(id);
+  if (!current || !isRedact(current)) return;
+  if (redactStart?.key !== mergeKey) redactStart = { key: mergeKey, box: current };
+  session.edits.update(id, resizeBox(redactStart.box, corner, dx, dy, REDACT_MIN, pageOf(current)), mergeKey);
+}
+
+/**
+ * Sets the selected Redact's fill: one step to undo per call (a run with the same `mergeKey`, a drag in the custom
+ * colour picker, is one). What changed becomes the fill the next Redact takes; a pick that leaves it as it was
+ * changes nothing, that fill included. A Whiteout is always white, and anything else selected: nothing happens.
+ */
+export function setRedactFill(color: string, mergeKey?: string): void {
+  const obj = objectById(editor.selected);
+  if (!obj || !isRedact(obj) || obj.kind !== 'redact' || color === obj.fill) return;
+  if (!session.edits.update(obj.id, { fill: color }, mergeKey && `${mergeKey}:${obj.id}`)) return;
+  editor.lastRedactFill = color;
+}
+
 /** Merge keys of strokes: one per stroke, so each is its own step to undo. */
 let strokeSerial = 0;
 
@@ -684,6 +768,10 @@ export function nudge(dx: number, dy: number): void {
     session.edits.update(obj.id, ends, `nudge:${obj.id}`);
     return;
   }
+  if (isRedact(obj)) {
+    session.edits.update(obj.id, clampBox({ ...obj, x: obj.x + dx, y: obj.y + dy }, pageOf(obj)), `nudge:${obj.id}`);
+    return;
+  }
   // Marks belong to their text and never move. A comment's bubble moves; its tail tip stays where it points.
   if (obj.type !== 'text' && obj.type !== 'comment') return;
   session.edits.update(obj.id, clampToPage(obj, obj.x + dx, obj.y + dy), `nudge:${obj.id}`);
@@ -705,6 +793,10 @@ export function moveTo(id: string, x: number, y: number, mergeKey: string): void
     const dy = y - Math.min(obj.y1, obj.y2);
     const ends = clampLine({ x1: obj.x1 + dx, y1: obj.y1 + dy, x2: obj.x2 + dx, y2: obj.y2 + dy }, pageOf(obj));
     session.edits.update(id, ends, mergeKey);
+    return;
+  }
+  if (isRedact(obj)) {
+    session.edits.update(id, clampBox({ ...obj, x, y }, pageOf(obj)), mergeKey);
     return;
   }
   if (obj.type !== 'text' && obj.type !== 'comment') return;

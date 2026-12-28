@@ -202,6 +202,30 @@ export function dragLine(x1: number, y1: number, x2: number, y2: number, snap: b
   return { x1: ax, y1: ay, x2: ax + dx * k, y2: ay + dy * k };
 }
 
+type RedactBox = { x: number; y: number; width: number; height: number };
+
+/** A redaction or whiteout's `x, y` moved the least that keeps it on the page; an axis it can't fit on is centred. */
+export function clampBox(o: RedactBox, page: Page): { x: number; y: number } {
+  return clampItem({ ...o, rotation: 0 }, page);
+}
+
+/**
+ * A redaction or whiteout's box after dragging `corner` by `dx, dy` (view space): the opposite corner stays,
+ * the dragged one moves freely but stays on the page, each side is at least `min` and the box never flips.
+ */
+export function resizeBox(o: RedactBox, corner: Corner, dx: number, dy: number, min: number, page: Page): RedactBox {
+  const west = corner === 'nw' || corner === 'sw';
+  const north = corner === 'nw' || corner === 'ne';
+  // The fixed edge, and the dragged edge kept on the page and at least `min` away from it on its own side.
+  const axis = (fixed: number, moved: number, before: boolean, size: number): [number, number] => {
+    const at = before ? Math.min(Math.max(0, moved), fixed - min) : Math.max(Math.min(size, moved), fixed + min);
+    return before ? [at, fixed] : [fixed, at];
+  };
+  const [x0, x1] = axis(west ? o.x + o.width : o.x, (west ? o.x : o.x + o.width) + dx, west, page.width);
+  const [y0, y1] = axis(north ? o.y + o.height : o.y, (north ? o.y : o.y + o.height) + dy, north, page.height);
+  return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+}
+
 /** How far a comment's bubble sits from its tail's tip, in points, on each axis. */
 export const BUBBLE_GAP = 12;
 

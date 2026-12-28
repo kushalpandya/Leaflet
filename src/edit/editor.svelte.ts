@@ -2,13 +2,14 @@
 // What the user is doing with the open document's objects: the active tool, the selected object,
 // the text box being typed in and the style of the last styled box. One per tab; reset whenever another
 // document opens.
+import { REDACT_FILL } from '../engine/geometry';
 import { commentHeight } from '../engine/objects';
 import { BUBBLE_FILL, BUBBLE_PAD } from '../engine/shapes';
-import type { CommentObject, MarkupKind, PenObject, ShapeKind, TextObject } from '../engine/types';
+import type { CommentObject, MarkupKind, PenObject, RedactKind, ShapeKind, TextObject } from '../engine/types';
 import { drawableText, layoutText, type Layout, type TextStyle } from '../text/layout';
 import { DEFAULT_TEXT } from './model.svelte';
 
-export type Tool = 'select' | 'text' | 'shape' | 'pen' | 'highlighter' | 'markup' | 'comment';
+export type Tool = 'select' | 'text' | 'shape' | 'pen' | 'highlighter' | 'markup' | 'comment' | 'redact';
 
 /** What the Shapes tool draws: a box shape, or a line with or without an arrow head. */
 export type ShapeTool = ShapeKind | 'line' | 'arrow';
@@ -36,7 +37,9 @@ class Editor {
   tool = $state<Tool>('select');
   /** What the Shapes tool draws while it is armed. */
   shapeKind = $state<ShapeTool>('rectangle');
-  /** The Text or Shapes tool was double-clicked: it stays on after placing a box or shape. */
+  /** What the Redact tool draws while it is armed. */
+  redactKind = $state<RedactKind>('redact');
+  /** The Text, Shapes or Redact tool was double-clicked: it stays on after placing a box or shape. */
   keepTool = $state(false);
   /** The selected object's id, or null. */
   selected = $state<string | null>(null);
@@ -65,6 +68,8 @@ class Editor {
   lastLineMarkColor = $state('#B3261E');
   /** The fill of the next comment's bubble: set by recolouring a bubble; kept in memory for the open document only. */
   lastBubbleFill = $state(BUBBLE_FILL);
+  /** The fill of the next Redact: set by recolouring a Redact; kept in memory for the open document only. A Whiteout is always white. */
+  lastRedactFill = $state(REDACT_FILL);
   /**
    * The pen or highlighter object the next stroke may join: the one the last stroke made or grew. It
    * only counts while the model still holds this very object (identity), so moving, resizing, restyling
@@ -74,9 +79,9 @@ class Editor {
   /** Commits text the browser holds but the model doesn't yet (an IME composition). Set by the box being edited. */
   #commit: (() => void) | null = null;
 
-  /** A tool that draws or marks on the page with a drag (shapes, the pens and markup): presses on existing objects go to the page. */
+  /** A tool that draws or marks on the page with a drag (shapes, the pens, markup and redaction boxes): presses on existing objects go to the page. */
   get draws(): boolean {
-    return this.tool === 'shape' || this.tool === 'pen' || this.tool === 'highlighter' || this.tool === 'markup';
+    return this.tool === 'shape' || this.tool === 'pen' || this.tool === 'highlighter' || this.tool === 'markup' || this.tool === 'redact';
   }
 
   setTool(tool: Tool, keep = false): void {
@@ -89,6 +94,12 @@ class Editor {
   armShape(kind: ShapeTool, keep = false): void {
     this.shapeKind = kind;
     this.setTool('shape', keep);
+  }
+
+  /** Arms the Redact tool for `kind` (redact or whiteout); `keep` leaves it armed after each box. */
+  armRedact(kind: RedactKind, keep = false): void {
+    this.redactKind = kind;
+    this.setTool('redact', keep);
   }
 
   reset(): void {
@@ -106,6 +117,8 @@ class Editor {
     this.lastHighlightColor = '#FFE45C';
     this.lastLineMarkColor = '#B3261E';
     this.lastBubbleFill = BUBBLE_FILL;
+    this.redactKind = 'redact';
+    this.lastRedactFill = REDACT_FILL;
     this.penGroup = null;
     this.#commit = null;
   }

@@ -4,8 +4,9 @@
   import type { ShapeTool, Tool } from '../edit/editor.svelte';
   import ImageMenu from '../edit/ImageMenu.svelte';
   import MarkupMenu from '../edit/MarkupMenu.svelte';
+  import RedactMenu from '../edit/RedactMenu.svelte';
   import ShapesMenu from '../edit/ShapesMenu.svelte';
-  import type { MarkupKind } from '../engine/types';
+  import type { MarkupKind, RedactKind } from '../engine/types';
   import { ZOOM_MAX, ZOOM_MIN, zoomInStep, zoomOutStep } from '../viewer/layout';
 
   type Props = {
@@ -25,7 +26,7 @@
     canRedo: boolean;
     onundo: () => void;
     onredo: () => void;
-    /** Another tab edits the document: Text, Image, Shapes, Pen, Highlighter, Markup, Comment, Undo and Redo are disabled. */
+    /** Another tab edits the document: Text, Image, Shapes, Pen, Highlighter, Markup, Comment, Redact, Undo and Redo are disabled. */
     readOnly?: boolean;
     /** An image file was picked from the Image menu. */
     onimage: (file: File) => void;
@@ -33,6 +34,8 @@
     onshape: (kind: ShapeTool, keep: boolean) => void;
     /** A kind of mark was picked from the Markup menu. */
     onmarkup: (kind: MarkupKind) => void;
+    /** A look was picked from the Redact menu; `keep` when the button was double-clicked. */
+    onredact: (kind: RedactKind, keep: boolean) => void;
   };
 
   let {
@@ -52,6 +55,7 @@
     onimage,
     onshape,
     onmarkup,
+    onredact,
   }: Props = $props();
 
   const canUndo = $derived(undoable && !readOnly);
@@ -196,6 +200,7 @@
           <path d="M5 5.5h14a1 1 0 0 1 1 1V14a1 1 0 0 1-1 1h-8l-4.5 4v-4H5a1 1 0 0 1-1-1V6.5a1 1 0 0 1 1-1Z" />
         </svg>
       </button>
+      <RedactMenu {readOnly} armed={tool === 'redact'} onpick={onredact} />
     </div>
   </div>
 

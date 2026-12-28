@@ -2,11 +2,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   ITEM_MIN,
+  REDACT_MIN,
+  clampBox,
   clampItem,
   dragBox,
   fitItemSize,
   itemMatrix,
   normalizeRotation,
+  resizeBox,
   resizeFromCorner,
   rotatedBounds,
   snapRotation,
@@ -294,5 +297,53 @@ describe('dragBox min', () => {
 
   it('squares with a min too', () => {
     expect(dragBox(100, 100, 105, 120, true, PAGE, 4)).toEqual({ x: 100, y: 100, width: 20, height: 20 });
+  });
+});
+
+describe('clampBox', () => {
+  const box = { x: 100, y: 100, width: 96, height: 16 };
+
+  it('leaves a box on the page where it is', () => {
+    expect(clampBox(box, PAGE)).toEqual({ x: 100, y: 100 });
+  });
+
+  it('shifts the least that keeps it on each edge', () => {
+    expect(clampBox({ ...box, x: -10, y: -5 }, PAGE)).toEqual({ x: 0, y: 0 });
+    expect(clampBox({ ...box, x: 600, y: 790 }, PAGE)).toEqual({ x: 612 - 96, y: 792 - 16 });
+  });
+
+  it('centres a side longer than the page', () => {
+    expect(clampBox({ x: 5, y: 5, width: 700, height: 16 }, PAGE)).toEqual({ x: (612 - 700) / 2, y: 5 });
+  });
+});
+
+describe('resizeBox', () => {
+  const box = { x: 100, y: 200, width: 80, height: 40 };
+
+  it('moves the dragged corner and fixes the opposite one, for each corner', () => {
+    expect(resizeBox(box, 'se', 10, 5, REDACT_MIN, PAGE)).toEqual({ x: 100, y: 200, width: 90, height: 45 });
+    expect(resizeBox(box, 'nw', -10, -5, REDACT_MIN, PAGE)).toEqual({ x: 90, y: 195, width: 90, height: 45 });
+    expect(resizeBox(box, 'ne', 10, -5, REDACT_MIN, PAGE)).toEqual({ x: 100, y: 195, width: 90, height: 45 });
+    expect(resizeBox(box, 'sw', -10, 5, REDACT_MIN, PAGE)).toEqual({ x: 90, y: 200, width: 90, height: 45 });
+  });
+
+  it('shrinks too', () => {
+    expect(resizeBox(box, 'se', -30, -10, REDACT_MIN, PAGE)).toEqual({ x: 100, y: 200, width: 50, height: 30 });
+  });
+
+  it('keeps the dragged corner on the page', () => {
+    expect(resizeBox(box, 'se', 1000, 1000, REDACT_MIN, PAGE)).toEqual({ x: 100, y: 200, width: 512, height: 592 });
+    expect(resizeBox(box, 'nw', -1000, -1000, REDACT_MIN, PAGE)).toEqual({ x: 0, y: 0, width: 180, height: 240 });
+  });
+
+  it('stops at the minimum on each side and never flips', () => {
+    expect(resizeBox(box, 'se', -500, -500, REDACT_MIN, PAGE)).toEqual({ x: 100, y: 200, width: 4, height: 4 });
+    expect(resizeBox(box, 'nw', 500, 500, REDACT_MIN, PAGE)).toEqual({ x: 176, y: 236, width: 4, height: 4 });
+    expect(resizeBox(box, 'ne', -500, 500, REDACT_MIN, PAGE)).toEqual({ x: 100, y: 236, width: 4, height: 4 });
+    expect(resizeBox(box, 'sw', 500, -500, REDACT_MIN, PAGE)).toEqual({ x: 176, y: 200, width: 4, height: 4 });
+  });
+
+  it('works on one axis at a time', () => {
+    expect(resizeBox(box, 'se', 20, -500, REDACT_MIN, PAGE)).toEqual({ x: 100, y: 200, width: 100, height: 4 });
   });
 });

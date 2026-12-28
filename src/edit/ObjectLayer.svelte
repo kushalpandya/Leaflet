@@ -2,10 +2,11 @@
 <script lang="ts">
   import { flushSync } from 'svelte';
   import { session } from '../app/session.svelte';
+  import { WHITEOUT_FILL } from '../engine/geometry';
   import type { ViewStroke } from '../engine/pen';
   import { selectQuads } from '../engine/markup';
-  import { isItem, isLine, type MarkupKind, type PageSize, type PageText } from '../engine/types';
-  import { addStroke, deselect, drawShape, markPage, markText, markupColorOf, placeComment, placeShape, placeText } from './actions';
+  import { isItem, isLine, isRedact, type MarkupKind, type PageSize, type PageText } from '../engine/types';
+  import { addStroke, deselect, drawRedaction, drawShape, markPage, markText, markupColorOf, placeComment, placeRedaction, placeShape, placeText } from './actions';
   import { editor } from './editor.svelte';
   import FormatBar from './FormatBar.svelte';
   import ItemBox from './ItemBox.svelte';
@@ -13,6 +14,8 @@
   import MarkupBox from './MarkupBox.svelte';
   import MarkupPreview from './MarkupPreview.svelte';
   import PenPreview from './PenPreview.svelte';
+  import RedactBox from './RedactBox.svelte';
+  import RedactPreview from './RedactPreview.svelte';
   import ShapePreview from './ShapePreview.svelte';
   import TextBox from './TextBox.svelte';
 
@@ -38,7 +41,7 @@
     return { x: (e.clientX - rect.left) / scale, y: (e.clientY - rect.top) / scale };
   }
 
-  // Drawing with a shape tool armed: a mouse or pen press starts a drag that draws the shape; a finger
+  // Drawing with a shape or the Redact tool armed: a mouse or pen press starts a drag that draws the shape; a finger
   // never draws (its drag scrolls), and neither does a press that never moves (its click places one).
   type Draw = { pointer: number; clientX: number; clientY: number; from: { x: number; y: number }; to: { x: number; y: number }; shift: boolean; moved: boolean };
   let draw = $state<Draw | null>(null);
@@ -64,7 +67,7 @@
     drew = false;
     const pens = editor.tool === 'pen' || editor.tool === 'highlighter';
     const marking = editor.tool === 'markup';
-    if ((editor.tool !== 'shape' && !pens && !marking) || e.button !== 0 || e.pointerType === 'touch') return;
+    if ((editor.tool !== 'shape' && editor.tool !== 'redact' && !pens && !marking) || e.button !== 0 || e.pointerType === 'touch') return;
     // The format bar floats inside this layer: its presses aren't the page's.
     if ((e.target as Element).closest('.format-bar')) return;
     const at = pointOf(e);
@@ -149,13 +152,13 @@
       // As for marking: a pen's tap places the default shape here, since its click may never come.
       if (e.pointerType === 'pen') {
         drew = true;
-        focusNew(placeShape(index, d.from.x, d.from.y));
+        focusNew(editor.tool === 'redact' ? placeRedaction(index, d.from.x, d.from.y) : placeShape(index, d.from.x, d.from.y));
       }
       return;
     }
     drew = true;
     const to = pointOf(e);
-    focusNew(drawShape(index, d.from.x, d.from.y, to.x, to.y, e.shiftKey));
+    focusNew(editor.tool === 'redact' ? drawRedaction(index, d.from.x, d.from.y, to.x, to.y) : drawShape(index, d.from.x, d.from.y, to.x, to.y, e.shiftKey));
   }
 
   function ondrawcancel(e: PointerEvent) {
@@ -192,7 +195,7 @@
 
   // A tool disarmed with a draw or stroke in progress (Escape) leaves no preview behind.
   $effect(() => {
-    if (editor.tool !== 'shape') draw = null;
+    if (editor.tool !== 'shape' && editor.tool !== 'redact') draw = null;
     if (editor.tool !== 'pen' && editor.tool !== 'highlighter') stroke = null;
     if (editor.tool !== 'markup') mark = null;
     if (!editor.draws) penDrawing = false;
@@ -215,9 +218,9 @@
       drew = false;
       return;
     }
-    if (editor.tool === 'shape') {
+    if (editor.tool === 'shape' || editor.tool === 'redact') {
       const at = pointOf(e);
-      focusNew(placeShape(index, at.x, at.y));
+      focusNew(editor.tool === 'redact' ? placeRedaction(index, at.x, at.y) : placeShape(index, at.x, at.y));
       return;
     }
     // A click or a finger's tap marks the word under it (a drag's own click was ignored above).
@@ -271,6 +274,11 @@
       {#if editor.selected === obj.id && !session.readOnly}
         <FormatBar {obj} {scale} anchor={elements[obj.id] ?? null} />
       {/if}
+    {:else if isRedact(obj)}
+      <RedactBox {obj} {scale} bind:box={elements[obj.id]} />
+      {#if editor.selected === obj.id && !session.readOnly}
+        <FormatBar {obj} {scale} anchor={elements[obj.id] ?? null} />
+      {/if}
     {:else if isLine(obj)}
       <LineBox {obj} {scale} pageWidth={page.width} pageHeight={page.height} bind:box={elements[obj.id]} />
       {#if editor.selected === obj.id && !session.readOnly}
@@ -296,7 +304,16 @@
       pageHeight={page.height}
     />
   {/if}
-  {#if draw?.moved}
+  {#if draw?.moved && editor.tool === 'redact'}
+    <RedactPreview
+      kind={editor.redactKind}
+      fill={editor.redactKind === 'whiteout' ? WHITEOUT_FILL : editor.lastRedactFill}
+      from={draw.from}
+      to={draw.to}
+      pageWidth={page.width}
+      pageHeight={page.height}
+    />
+  {:else if draw?.moved}
     <ShapePreview
       kind={editor.shapeKind}
       from={draw.from}

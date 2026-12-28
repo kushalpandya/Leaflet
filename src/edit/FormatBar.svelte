@@ -6,7 +6,7 @@
   import type { PageObject } from '../engine/types';
   import { fontInfo } from '../text/fonts';
   import type { TextStyle } from '../text/layout';
-  import { nudge, removeSelected, rotateBy, sealHistory, setColor, setBubbleFill, setInkColor, setMarkupColor, setPenStyle, setShapeStyle, setStyle, SIZE_MAX, SIZE_MIN } from './actions';
+  import { nudge, removeSelected, rotateBy, sealHistory, setColor, setBubbleFill, setInkColor, setMarkupColor, setPenStyle, setRedactFill, setShapeStyle, setStyle, SIZE_MAX, SIZE_MIN } from './actions';
   import ColourPicker, { BUBBLE_SWATCHES, HIGHLIGHT_SWATCHES, TEXT_SWATCHES } from './ColourPicker.svelte';
   import { editor } from './editor.svelte';
   import FontMenu from './FontMenu.svelte';
@@ -59,11 +59,15 @@
   const pen = $derived(obj.type === 'pen' ? obj : null);
   /** The selected text mark, which has a colour of its kind's palette and nothing else (it never moves). */
   const mark = $derived(obj.type === 'markup' ? obj : null);
+  /** The selected redaction or whiteout: a Redact has a fill, a Whiteout is always white and has only Delete. */
+  const redact = $derived(obj.type === 'redact' ? obj : null);
   /** Text boxes and marks have no handles past their box, so the bar sits close; pictures, shapes and drawings keep clear of theirs. */
   const bare = $derived(!!style || !!mark);
-  /** The control the roving tab stop starts on: the font menu for text, the line colour for a shape or line, the colour for a drawing or a mark, Rotate left for the rest. */
-  const first = $derived(style ? 'font' : shape ? 'stroke' : pen || mark ? 'colour' : 'rotate-left');
-  const deleteLabel = $derived(comment ? copy.deleteComment : style ? copy.deleteText : shape ? copy.deleteShape : pen ? copy.deleteDrawing : mark ? copy.deleteMarkup : copy.deleteImage);
+  /** The control the roving tab stop starts on: the font menu for text, the line colour for a shape or line, the colour for a drawing or a mark, the fill for a Redact (Delete for a Whiteout), Rotate left for the rest. */
+  const first = $derived(
+    style ? 'font' : shape ? 'stroke' : pen || mark ? 'colour' : redact ? (redact.kind === 'redact' ? 'fill' : 'delete') : 'rotate-left',
+  );
+  const deleteLabel = $derived(comment ? copy.deleteComment : style ? copy.deleteText : shape ? copy.deleteShape : pen ? copy.deleteDrawing : mark ? copy.deleteMarkup : redact ? (redact.kind === 'whiteout' ? copy.deleteWhiteout : copy.deleteRedaction) : copy.deleteImage);
   const INK_NAMES = [copy.inkRoast, copy.inkBlack, copy.inkBlue];
 
   // Roving tab stop: one control in the Tab order, the last one focused; arrow keys move between them.
@@ -128,7 +132,7 @@
     el.style.visibility = hide ? 'hidden' : 'visible';
     const width = el.offsetWidth;
     const height = el.offsetHeight;
-    const above = bare ? 0 : line ? HANDLES_BELOW : HANDLES_ABOVE;
+    const above = bare ? 0 : line || redact ? HANDLES_BELOW : HANDLES_ABOVE;
     const below = bare ? 0 : HANDLES_BELOW;
     let top = reachTop - GAP - above - height;
     if (top < area.top) top = reachBottom + GAP + below;
@@ -305,7 +309,7 @@
   bind:this={row}
   class="format-bar"
   role="toolbar"
-  aria-label={comment ? copy.commentFormat : style ? copy.formatBarLabel : shape ? copy.shapeBarLabel : pen ? copy.drawingFormat : mark ? copy.markupFormat : copy.itemBarLabel}
+  aria-label={comment ? copy.commentFormat : style ? copy.formatBarLabel : shape ? copy.shapeBarLabel : pen ? copy.drawingFormat : mark ? copy.markupFormat : redact ? (redact.kind === 'whiteout' ? copy.whiteoutFormat : copy.redactFormat) : copy.itemBarLabel}
   data-keeps-editing
   onfocusin={focusin}
   onfocusout={focusout}
@@ -508,6 +512,19 @@
         onpick={(color, key) => color && setMarkupColor(color, key)}
       />
     </div>
+  {:else if redact}
+    {#if redact.kind === 'redact'}
+      <div class="group">
+        <ColourPicker
+          color={redact.fill}
+          tabindex={tab('fill')}
+          label={copy.fillColour}
+          item="fill"
+          onsettle={sealHistory}
+          onpick={(fill, key) => fill && setRedactFill(fill, key)}
+        />
+      </div>
+    {/if}
   {:else}
     {@render rotateButtons()}
 
@@ -533,7 +550,10 @@
     {/if}
   {/if}
 
-  <span class="sep" aria-hidden="true"></span>
+  <!-- A Whiteout has nothing before Delete. -->
+  {#if !redact || redact.kind === 'redact'}
+    <span class="sep" aria-hidden="true"></span>
+  {/if}
 
   <div class="group">
     <button

@@ -107,7 +107,7 @@
       case 'rotate-left': {
         // Only for a picture, ink, shape or drawing; with a box, a line, a mark or nothing selected the key does nothing.
         const selected = objectById(editor.selected);
-        if (!selected || selected.type === 'text' || selected.type === 'line' || selected.type === 'markup' || selected.type === 'comment') return;
+        if (!selected || selected.type === 'text' || selected.type === 'line' || selected.type === 'markup' || selected.type === 'comment' || selected.type === 'redact') return;
         event.preventDefault();
         rotateBy(action === 'rotate-right' ? 90 : -90);
         return;
@@ -208,6 +208,11 @@
         editor.armShape(kind, keep);
       }}
       onmarkup={(kind) => !session.readOnly && armMarkup(kind)}
+      onredact={(kind, keep) => {
+        if (session.readOnly) return;
+        endEditing();
+        editor.armRedact(kind, keep);
+      }}
     />
     <!-- The armed Pen's, Highlighter's or Markup tool's colour (and weight); fixed, so it sits outside the page flow. -->
     {#if (editor.tool === 'pen' || editor.tool === 'highlighter' || editor.tool === 'markup') && !session.readOnly}
