@@ -5,6 +5,7 @@ import { openPdf, savePdf, saveWithObjects, unlockForm } from './document';
 import { postScriptName } from './draw';
 import { pageText } from './pagetext';
 import { pageRules } from './rules';
+import { TextFonts, glyphOutlines, pageRuns } from './runs';
 import { newPictureLedger, readPictures, stripPages } from './record';
 import type { RestoreResult } from './types';
 import { renderPage } from './render';
@@ -30,6 +31,8 @@ export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDoc
   let hidden = new Set<number>();
   /** The pictures already handed to the client by `restore` (each XObject is decoded once per document). */
   let delivered = newPictureLedger();
+  /** The open document's font index, glyph maps and `Font`s made from its programs (built when a run or glyph is first asked for). */
+  let textFonts: TextFonts | null = null;
   const fonts = new Map<string, Font>();
   const images = new Map<string, Uint8Array>();
 
@@ -38,8 +41,15 @@ export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDoc
     return doc;
   }
 
+  function textFontsOf(): TextFonts {
+    return (textFonts ??= new TextFonts(current()));
+  }
+
   function closeDoc(): void {
     const old = doc;
+    // Its `Font`s go before the document does.
+    const loaded = textFonts;
+    textFonts = null;
     doc = null;
     original = null;
     notSavable = null;
@@ -48,7 +58,11 @@ export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDoc
     delivered = newPictureLedger();
     // A picture's bytes belong to the document that needed them: the next one asks for its own.
     images.clear();
-    old?.destroy();
+    try {
+      loaded?.destroy();
+    } finally {
+      old?.destroy();
+    }
   }
 
   function run(request: Request): { value: unknown; transfer: Transferable[] } {
@@ -125,6 +139,10 @@ export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDoc
         return { value: { text: pageText(current(), request.index) }, transfer: [] };
       case 'rules':
         return { value: { rules: pageRules(current(), request.index) }, transfer: [] };
+      case 'runs':
+        return { value: { runs: pageRuns(current(), request.index, textFontsOf()) }, transfer: [] };
+      case 'glyphs':
+        return { value: { outlines: glyphOutlines(textFontsOf(), request.font, request.gids) }, transfer: [] };
       case 'fonts':
         for (const [key, bytes] of Object.entries(request.files)) {
           // Named by its PostScript name, which becomes its BaseFont in saved PDFs.

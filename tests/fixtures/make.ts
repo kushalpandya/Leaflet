@@ -560,6 +560,83 @@ function flatForm(): PDFDocument {
   return withContent(content);
 }
 
+/**
+ * edit.pdf: text to edit, in the fonts the edit tests need. A4. Positions are view space (y down); the content
+ * puts each baseline at 842 minus it. Fonts: A is Arimo (Type0 TrueType, subset), B a second, separately embedded
+ * Arimo (its own subset, drawing other characters), Tinos a simple TrueType (subset), Times an embedded CFF (Type0),
+ * Helvetica not embedded. Page 1 (all black, 12 pt unless stated):
+ * - `Invoice 2026` (A, 24 pt, x 72, baseline 100);
+ * - amounts `1,250.00`, `980.50`, `12.75` (A) with right edges at 500, baselines 160, 180, 200, a light grey
+ *   rectangle (0.85 grey, which renders as #D8D8D8, x 430 to 510, y 166 to 186) behind `980.50`;
+ * - `Total due` (A, x 72, baseline 240) with a blue rule under it (72 to 200 at y 246, 1 pt);
+ * - `Centred heading` (Tinos, 18 pt) centred on the page's centre (x 297.5), baseline 300;
+ * - a decimal pair `3.5` and `14.25` (A) whose decimal points are both at x 400, baselines 380 and 400;
+ * - `Plain Helvetica text` (Helvetica, x 72, baseline 460);
+ * - `Times copy one` (Times, x 72, baseline 500);
+ * - `Zebra 7` (B, x 72, baseline 540) and `Invoices 2026` (B, x 72, baseline 560): B has every character of
+ *   `Invoice 2026` and a Z, which A lacks.
+ * Page 2 is turned 90 degrees (view 842 by 595) and holds `Rotated page line` (A, 12 pt) upright in view space at x 72,
+ * baseline 100 (so drawn with a quarter turn in user space).
+ */
+function edit(): PDFDocument {
+  const doc = new PDFDocument();
+  const fontFile = (family: string) => readFileSync(fileURLToPath(new URL(`../../public/fonts/${family}/regular.ttf`, import.meta.url)));
+  const arimo = fontFile('arimo');
+  const fonts = {
+    A: new Font('Arimo-Regular', arimo),
+    // addFont embeds one program per distinct font file, so the second copy's bytes differ by trailing padding.
+    B: new Font('Arimo-Regular', Uint8Array.from([...arimo, 0, 0, 0, 0])),
+    Tinos: new Font('Tinos', fontFile('tinos')),
+    Times: new Font('Times-Roman'),
+    Helv: new Font('Helvetica'),
+  };
+  const refs = {
+    A: doc.addFont(fonts.A),
+    B: doc.addFont(fonts.B),
+    Tinos: doc.addSimpleFont(fonts.Tinos),
+    Times: doc.addFont(fonts.Times),
+    Helv: doc.addSimpleFont(fonts.Helv),
+  };
+  const resources = doc.addObject({ Font: refs });
+  const simple = new Set(['Tinos', 'Helv']);
+  const width = (name: keyof typeof fonts, text: string, size: number) =>
+    [...text].reduce((w, c) => w + fonts[name].advanceGlyph(fonts[name].encodeCharacter(c)) * size, 0);
+  const line = (name: keyof typeof fonts, size: number, x: number, baseline: number, text: string) => {
+    const shown = simple.has(name)
+      ? `(${text})`
+      : `<${[...text].map((c) => fonts[name].encodeCharacter(c).toString(16).padStart(4, '0')).join('')}>`;
+    return `BT /${name} ${size} Tf 1 0 0 1 ${x.toFixed(3)} ${(842 - baseline).toFixed(3)} Tm ${shown} Tj ET`;
+  };
+  const amount = (text: string, baseline: number) => line('A', 12, 500 - width('A', text, 12), baseline, text);
+  const pointed = (text: string, baseline: number) => {
+    const at = text.indexOf('.');
+    return line('A', 12, 400 - width('A', text.slice(0, at), 12), baseline, text);
+  };
+  const content = [
+    '0.85 g 430 656 80 20 re f 0 g',
+    line('A', 24, 72, 100, 'Invoice 2026'),
+    amount('1,250.00', 160),
+    amount('980.50', 180),
+    amount('12.75', 200),
+    line('A', 12, 72, 240, 'Total due'),
+    '0 0 1 RG 1 w 72 596 m 200 596 l S 0 G',
+    line('Tinos', 18, 297.5 - width('Tinos', 'Centred heading', 18) / 2, 300, 'Centred heading'),
+    pointed('3.5', 380),
+    pointed('14.25', 400),
+    line('Helv', 12, 72, 460, 'Plain Helvetica text'),
+    line('Times', 12, 72, 500, 'Times copy one'),
+    line('B', 12, 72, 540, 'Zebra 7'),
+    line('B', 12, 72, 560, 'Invoices 2026'),
+  ].join('\n');
+  doc.insertPage(-1, doc.addPage(A4, 0, resources, content));
+  // View x is user y and view y is user x on a page turned 90 degrees, so a quarter turn makes the text upright.
+  const turned = `BT /A 12 Tf 0 1 -1 0 100 72 Tm <${[...'Rotated page line'].map((c) => fonts.A.encodeCharacter(c).toString(16).padStart(4, '0')).join('')}> Tj ET`;
+  doc.insertPage(-1, doc.addPage(A4, 90, resources, turned));
+  doc.subsetFonts();
+  for (const f of Object.values(fonts)) f.destroy();
+  return doc;
+}
+
 export function makeFixtures(): void {
   mkdirSync(OUT, { recursive: true });
   const plainBytes = save(plain(), 'compress');
@@ -579,6 +656,7 @@ export function makeFixtures(): void {
   write('inherited-resources.pdf', save(inheritedResources(), 'compress'));
   write('leaflet-name.pdf', save(leafletName(), 'compress'));
   write('embedded-fonts.pdf', save(embeddedFonts(), 'compress'));
+  write('edit.pdf', save(edit(), 'compress'));
   write('tagged.pdf', save(tagged(), 'compress'));
   write('markup.pdf', save(markup(), 'compress'));
   write('redact.pdf', save(redact(), 'compress'));

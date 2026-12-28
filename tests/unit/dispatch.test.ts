@@ -6,7 +6,7 @@ import { PDFDocument } from 'mupdf';
 import { createDispatcher, type Dispatcher } from '../../src/engine/dispatch';
 import { fontsFor } from '../../src/engine/objects';
 import type { Response } from '../../src/engine/protocol';
-import type { DocInfo, OpenOutcome, PageObject, PageText, RenderedPage, Rule } from '../../src/engine/types';
+import type { DocInfo, OpenOutcome, PageObject, PageRuns, PageText, RenderedPage, Rule } from '../../src/engine/types';
 import { FONT_MENU } from '../../src/text/fonts';
 import { fixture, hasDarkPixelIn, pageText } from './helpers';
 
@@ -157,6 +157,42 @@ test('the rules op answers the form lines of the open document, and fails cleanl
   expect(handle({ id: 4, op: 'rules', index: 9 }).response.ok).toBe(false);
   handle({ id: 5, op: 'close' });
   expect(handle({ id: 6, op: 'rules', index: 0 }).response.ok).toBe(false);
+});
+
+test('the runs and glyphs ops answer the page`s text runs and glyph outlines, and fail cleanly', () => {
+  const handle = createDispatcher();
+  expect(handle({ id: 1, op: 'runs', index: 0 }).response.ok).toBe(false);
+  expect(handle({ id: 2, op: 'glyphs', font: 'a'.repeat(32), gids: [1] }).response.ok).toBe(false);
+  handle({ id: 3, op: 'open', bytes: fixture('edit.pdf') });
+  const { runs } = value<{ runs: PageRuns }>(handle({ id: 4, op: 'runs', index: 0 }));
+  expect(runs.runs.map((r) => r.text)).toContain('Invoice 2026');
+  const invoice = runs.runs.find((r) => r.text === 'Invoice 2026')!;
+  const font = invoice.fonts[0];
+  const gid = runs.fonts[font].glyphs['I'][0];
+  const { outlines } = value<{ outlines: Record<number, string> }>(handle({ id: 5, op: 'glyphs', font, gids: [gid] }));
+  expect(outlines[gid].length).toBeGreaterThan(20);
+  // An id the document doesn't have, a bad glyph id and a page that isn't there are errors, not crashes.
+  const unknown = handle({ id: 6, op: 'glyphs', font: 'b'.repeat(32), gids: [1] }).response;
+  expect(unknown.ok).toBe(false);
+  expect(!unknown.ok && unknown.error).toContain('missing-font:' + 'b'.repeat(32));
+  expect(handle({ id: 7, op: 'glyphs', font, gids: [-1] }).response.ok).toBe(false);
+  expect(handle({ id: 8, op: 'runs', index: 9 }).response.ok).toBe(false);
+  // The fonts are the document's: another document doesn't have this one's ids, and a closed one has nothing.
+  handle({ id: 9, op: 'open', bytes: fixture('plain.pdf') });
+  expect(handle({ id: 10, op: 'glyphs', font, gids: [gid] }).response.ok).toBe(false);
+  expect(value<{ runs: PageRuns }>(handle({ id: 11, op: 'runs', index: 0 })).runs.runs.map((r) => r.text)).toEqual(['Leaflet fixture page 1']);
+  handle({ id: 12, op: 'close' });
+  expect(handle({ id: 13, op: 'runs', index: 0 }).response.ok).toBe(false);
+});
+
+test('the runs op reads each opened document with its own font index', () => {
+  const handle = createDispatcher();
+  handle({ id: 1, op: 'open', bytes: fixture('edit.pdf') });
+  const first = value<{ runs: PageRuns }>(handle({ id: 2, op: 'runs', index: 0 })).runs;
+  handle({ id: 3, op: 'open', bytes: fixture('edit.pdf') });
+  const second = value<{ runs: PageRuns }>(handle({ id: 4, op: 'runs', index: 0 })).runs;
+  expect(second.runs.map((r) => r.key)).toEqual(first.runs.map((r) => r.key));
+  expect(Object.keys(second.fonts).sort()).toEqual(Object.keys(first.fonts).sort());
 });
 
 test('render hides fillable widgets unless showFields is set', () => {

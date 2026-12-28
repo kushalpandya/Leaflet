@@ -1,0 +1,951 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The page's own text as runs a person can pick and edit, and the embedded fonts that can draw new text in
+// the same face. Worker side: everything MuPDF made lives only for the call, except the document's font index
+// and the `Font`s made from its programs (`TextFonts`, freed when the document closes).
+//
+// A run is read from a walk of the page's drawing (glyph ids, fonts, exact positions) joined with MuPDF's structured
+// text (boxes and colours). The grouping, spacing, alignment and colour rules are pure functions over plain data.
+import { Buffer, ColorSpace, Device, DocumentWriter, Font, Matrix, Text, type PDFDocument, type PDFObject } from 'mupdf';
+import { fontInfo, type FontFamilyId } from '../text/fonts';
+import { direct, numberOf, subtypeOf } from './pdfobj';
+import { renderPage } from './render';
+import { sha256Hex } from './sha256';
+import type { EmbeddedFont, PageRuns, TextAnchor, TextRun } from './types';
+
+/** Runs at most this wide between one glyph's advance end and the next origin (em), ... */
+export const RUN_GAP_EM = 1;
+/** ... and at most this far back (em). */
+export const RUN_BACK_EM = 0.1;
+/** A gap of at least this (em) with no space glyph is a space in the text. */
+export const SPACE_GAP_EM = 0.15;
+/** The most glyphs in one run (a longer line is split). */
+export const RUN_GLYPHS_MAX = 2000;
+/** The most runs a page gives. */
+export const RUNS_MAX = 4000;
+/** The first this many pages' fonts and glyphs are read for coverage. */
+export const SCAN_PAGES = 300;
+/** Form XObjects are followed this deep when looking for fonts. */
+export const FONT_DEPTH = 8;
+/** At most this many candidate fonts per run. */
+export const CANDIDATES_MAX = 8;
+/** At most this many characters in one font's map. */
+export const MAP_GLYPHS_MAX = 4096;
+/** The most glyphs read from one page (a hostile page stays cheap). */
+export const PAGE_GLYPHS_MAX = 200_000;
+/** The most glyph ids one outline request may name. */
+export const OUTLINES_MAX = 4096;
+/** A target sits this far above the baseline (em). */
+const TARGET_EM = 0.25;
+/** Used when the structured text has no character for a glyph: its box runs this far above and below the baseline (em). */
+const FALLBACK_ASCENT = 0.8;
+const FALLBACK_DESCENT = 0.2;
+/** Font names are cut to this many characters (MuPDF's `Font.getName`). */
+const NAME_MAX = 31;
+/** The most pixels sampled from a run's box for its mask colour. */
+const MASK_SAMPLES = 40_000;
+/** A pair of glyphs deviating more than this (1/1000 em) from its nominal advance says nothing about tracking. */
+const TRACKING_PAIR_MAX = 100;
+/** A font program decoded larger than this (bytes) is not reused. */
+export const PROGRAM_MAX = 16 * 1024 * 1024;
+/** At most this many distinct fonts in one page's answer. */
+export const FONTS_MAX = 64;
+/** Float noise allowed in comparisons. */
+const EPS = 1e-9;
+
+/** Destroys every object, even when one of the destroys throws. */
+function release(...objects: { destroy(): void }[]): void {
+  let failed: unknown = null;
+  for (const o of objects) {
+    try {
+      o.destroy();
+    } catch (e) {
+      failed ??= e;
+    }
+  }
+  if (failed !== null) throw failed;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Pure helpers
+
+/** One glyph of the page's drawing, in view space. `advance` is in em, `text` the characters it stands for (a ligature has several). */
+export type RunGlyph = {
+  font: string;
+  x: number;
+  baseline: number;
+  size: number;
+  advance: number;
+  gid: number;
+  text: string;
+  color: string | null;
+  upright: boolean;
+};
+
+const isSpace = (g: RunGlyph): boolean => g.text.trim() === '';
+
+/** True when two glyphs have one size (within 0.1%) and one baseline (within `max(0.01, 0.005 * size)`). */
+function sameLine(a: RunGlyph, b: RunGlyph): boolean {
+  return Math.abs(b.size - a.size) <= 0.001 * a.size && Math.abs(b.baseline - a.baseline) <= Math.max(0.01, 0.005 * a.size);
+}
+
+function joins(prev: RunGlyph, cur: RunGlyph): boolean {
+  if (prev.font !== cur.font || prev.color !== cur.color || !sameLine(prev, cur)) return false;
+  const gap = cur.x - (prev.x + prev.advance * prev.size);
+  return gap <= RUN_GAP_EM * prev.size + EPS && gap >= -RUN_BACK_EM * prev.size - EPS;
+}
+
+/**
+ * Groups glyphs, in content order, into runs: the same font, size, colour and baseline, no gap wider than 1 em and
+ * no step back of more than 0.1 em. A glyph that isn't upright breaks the run and is left out. A run is at most
+ * `RUN_GLYPHS_MAX` glyphs (a longer one is split), its leading and trailing space glyphs are cut, a run of only white
+ * space is dropped, and at most `maxRuns` come back.
+ */
+export function groupGlyphs<T extends RunGlyph>(glyphs: T[], maxRuns = RUNS_MAX): T[][] {
+  const runs: T[][] = [];
+  let run: T[] = [];
+  const flush = (): void => {
+    // Leading and trailing space glyphs are blank: the run (its x, width, key and targets) starts and ends at ink.
+    let from = 0;
+    let to = run.length;
+    while (from < to && isSpace(run[from])) from++;
+    while (to > from && isSpace(run[to - 1])) to--;
+    if (to > from) runs.push(run.slice(from, to));
+    run = [];
+  };
+  for (const g of glyphs) {
+    if (runs.length >= maxRuns) break;
+    if (!g.upright) {
+      flush();
+      continue;
+    }
+    if (run.length > 0 && (run.length >= RUN_GLYPHS_MAX || !joins(run[run.length - 1], g))) flush();
+    run.push(g);
+  }
+  if (runs.length < maxRuns) flush();
+  return runs.slice(0, maxRuns);
+}
+
+/**
+ * A run's text, and the x of each of its characters (one per code point, view space): a ligature's characters
+ * share its glyph's x, and a space is inserted, at the end of the glyph before it, where a gap of 0.15 em or more
+ * has no space glyph.
+ */
+export function runText(glyphs: RunGlyph[]): { text: string; xs: number[] } {
+  let text = '';
+  const xs: number[] = [];
+  glyphs.forEach((g, i) => {
+    if (i > 0) {
+      const prev = glyphs[i - 1];
+      const end = prev.x + prev.advance * prev.size;
+      if (g.x - end >= SPACE_GAP_EM * g.size - EPS && !isSpace(prev) && !isSpace(g)) {
+        text += ' ';
+        xs.push(end);
+      }
+    }
+    for (const ch of g.text) {
+      text += ch;
+      xs.push(g.x);
+    }
+  });
+  return { text, xs };
+}
+
+function median(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = sorted.length >> 1;
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
+
+/**
+ * `space` and `tracking`, in 1/1000 em. Space: the median advance of the run's space glyphs, else the median of its
+ * gaps of at least 0.15 em, else `fontSpace` (the font's space glyph as the document draws it), else 250. Tracking: the
+ * median of actual minus nominal advance between consecutive glyphs that are not spaces, clamped to -200..200 and
+ * rounded (0 under one unit, which is rounding in the PDF's widths), 0 when there are fewer than two such pairs.
+ */
+export function spacingOf(glyphs: RunGlyph[], fontSpace: number | null): { space: number; tracking: number } {
+  const spaces = glyphs.filter(isSpace).map((g) => g.advance * 1000);
+  const gaps: number[] = [];
+  const deltas: number[] = [];
+  for (let i = 1; i < glyphs.length; i++) {
+    const prev = glyphs[i - 1];
+    const cur = glyphs[i];
+    const gap = (cur.x - (prev.x + prev.advance * prev.size)) / prev.size;
+    if (gap >= SPACE_GAP_EM - EPS) gaps.push(gap * 1000);
+    if (!isSpace(prev) && !isSpace(cur)) {
+      // A pair that is off by more than 0.1 em is a word gap or a kerning jump, not tracking.
+      const delta = ((cur.x - prev.x) / prev.size - prev.advance) * 1000;
+      if (Math.abs(delta) <= TRACKING_PAIR_MAX + EPS) deltas.push(delta);
+    }
+  }
+  const raw = spaces.length > 0 ? median(spaces) : gaps.length > 0 ? median(gaps) : (fontSpace ?? 250);
+  const space = clamp(Math.round(raw * 100) / 100, 0, 2000);
+  // Under one unit is the rounding of PDF widths (to whole 1/1000 em) against the font's own, not tracking.
+  const typical = deltas.length >= 2 ? clamp(median(deltas), -200, 200) : 0;
+  const tracking = Math.abs(typical) < 1 ? 0 : Math.round(typical);
+  return { space, tracking };
+}
+
+/** The decimal separator of a number a run ends in (one to four digits after it, white space at the end ignored), and the x of that character. */
+export function separatorOf(text: string, xs: number[]): { point: '.' | ','; x: number } | null {
+  const trimmed = text.trimEnd();
+  const match = /[.,]\d{1,4}$/.exec(trimmed);
+  if (!match) return null;
+  const x = xs[Array.from(trimmed.slice(0, match.index)).length];
+  return x === undefined ? null : { point: match[0][0] as '.' | ',', x };
+}
+
+/** What alignment needs of a run (all in view space). */
+export type AnchorItem = { text: string; x: number; width: number; baseline: number; size: number; point: '.' | ',' | null; pointX: number | null };
+
+/**
+ * The edge each run keeps when its width changes. Neighbours are the up to two nearest runs above and two below (by
+ * baseline, more than half an em off so a run on the same line is no neighbour) within 3 em, of a size within 30%
+ * and whose extent overlaps or touches the run's, all within the tolerance `max(0.5, 0.05 * size)`.
+ * Decimal: the run ends in a number and a neighbour's separator lines up while that neighbour's own edges do not
+ * (columns whose right or left edges line up are right or left). Right: a neighbour's right edge matches and none
+ * of the left edges do. Centre: a neighbour's centre matches and no left or right edge does, or there are no
+ * neighbours and the run's centre is within 1 pt of the page's. Left otherwise.
+ */
+export function inferAnchors(items: AnchorItem[], pageWidth: number): { anchor: TextAnchor; point: '.' | ',' | null }[] {
+  const order = items.map((_, i) => i).sort((a, b) => items[a].baseline - items[b].baseline);
+  const at = new Array<number>(items.length);
+  order.forEach((index, position) => (at[index] = position));
+  return items.map((item, i) => {
+    const tol = Math.max(0.5, 0.05 * item.size);
+    const right = item.x + item.width;
+    const neighbours: AnchorItem[] = [];
+    const consider = (step: 1 | -1): void => {
+      let found = 0;
+      for (let p = at[i] + step; p >= 0 && p < order.length && found < 2; p += step) {
+        const other = items[order[p]];
+        const dy = Math.abs(other.baseline - item.baseline);
+        if (dy > 3 * item.size) break;
+        if (dy <= 0.5 * item.size) continue;
+        if (Math.abs(other.size - item.size) > 0.3 * Math.max(other.size, item.size)) continue;
+        if (other.x - tol > right || other.x + other.width + tol < item.x) continue;
+        neighbours.push(other);
+        found++;
+      }
+    };
+    consider(-1);
+    consider(1);
+    const leftOf = (n: AnchorItem): boolean => Math.abs(n.x - item.x) <= tol;
+    const rightOf = (n: AnchorItem): boolean => Math.abs(n.x + n.width - right) <= tol;
+    const left = neighbours.some(leftOf);
+    const rightMatch = neighbours.some(rightOf);
+    const decimal =
+      item.point !== null &&
+      item.pointX !== null &&
+      neighbours.some((n) => n.point === item.point && n.pointX !== null && Math.abs(n.pointX - item.pointX!) <= tol && !leftOf(n) && !rightOf(n));
+    if (decimal) return { anchor: 'decimal', point: item.point };
+    if (rightMatch && !left) return { anchor: 'right', point: null };
+    const centre = item.x + item.width / 2;
+    const centred = neighbours.some((n) => Math.abs(n.x + n.width / 2 - centre) <= tol);
+    if ((centred && !left && !rightMatch) || (neighbours.length === 0 && Math.abs(centre - pageWidth / 2) <= 1)) return { anchor: 'center', point: null };
+    return { anchor: 'left', point: null };
+  });
+}
+
+const hex2 = (v: number): string => Math.round(clamp(v, 0, 255)).toString(16).padStart(2, '0').toUpperCase();
+const hexOf = (r: number, g: number, b: number): string => `#${hex2(r)}${hex2(g)}${hex2(b)}`;
+
+/** `#RRGGBB` for a device colour of 1 (grey), 3 (RGB) or 4 (CMYK, converted naively) components; null for anything else. */
+export function deviceHex(color: ArrayLike<number>): string | null {
+  const c = Array.from(color);
+  if (c.some((v) => !Number.isFinite(v))) return null;
+  if (c.length === 1) return hexOf(c[0] * 255, c[0] * 255, c[0] * 255);
+  if (c.length === 3) return hexOf(c[0] * 255, c[1] * 255, c[2] * 255);
+  if (c.length === 4) return hexOf((1 - c[0]) * (1 - c[3]) * 255, (1 - c[1]) * (1 - c[3]) * 255, (1 - c[2]) * (1 - c[3]) * 255);
+  return null;
+}
+
+/**
+ * The paper under a box: the most common colour among the render's pixels inside it (view-space `box`, `scale` pixels
+ * per point), colours grouped at 5 bits per channel, the mean of the winning group returned. At most about
+ * `MASK_SAMPLES` pixels are looked at. White for an empty box.
+ */
+export function modeColor(data: Uint8ClampedArray, width: number, height: number, box: [number, number, number, number], scale: number): string {
+  const x0 = Math.max(0, Math.floor(box[0] * scale));
+  const y0 = Math.max(0, Math.floor(box[1] * scale));
+  const x1 = Math.min(width, Math.ceil(box[2] * scale));
+  const y1 = Math.min(height, Math.ceil(box[3] * scale));
+  if (!(x1 > x0 && y1 > y0)) return '#FFFFFF';
+  const stride = Math.max(1, Math.ceil(Math.sqrt(((x1 - x0) * (y1 - y0)) / MASK_SAMPLES)));
+  const groups = new Map<number, { n: number; r: number; g: number; b: number }>();
+  let best: { n: number; r: number; g: number; b: number } | null = null;
+  for (let y = y0; y < y1; y += stride) {
+    for (let x = x0; x < x1; x += stride) {
+      const i = (y * width + x) * 4;
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+      let group = groups.get(key);
+      if (!group) groups.set(key, (group = { n: 0, r: 0, g: 0, b: 0 }));
+      group.n++;
+      group.r += r;
+      group.g += g;
+      group.b += b;
+      if (!best || group.n > best.n) best = group;
+    }
+  }
+  return best ? hexOf(best.r / best.n, best.g / best.n, best.b / best.n) : '#FFFFFF';
+}
+
+/** Bundled families by name, in the order they are looked for (the longer name first). Names are compared lower case without spaces or hyphens. */
+const FAMILIES: readonly [string, FontFamilyId][] = [
+  ['inter', 'inter'],
+  ['robotomono', 'roboto-mono'],
+  ['roboto', 'roboto'],
+  ['opensans', 'open-sans'],
+  ['lora', 'lora'],
+  ['merriweather', 'merriweather'],
+  ['playfairdisplay', 'playfair-display'],
+  ['caveat', 'caveat'],
+  ['arimo', 'arimo'],
+  ['tinos', 'tinos'],
+  ['cousine', 'cousine'],
+];
+
+const SUBSET_TAG = /^[A-Z]{6}\+/;
+const stripTag = (name: string): string => name.replace(SUBSET_TAG, '');
+
+/**
+ * The bundled family and style closest to a font: by name first (a name that starts with a bundled family's name, which then
+ * ends at punctuation or a capital), else by kind
+ * (monospace is Cousine, serif Tinos, anything else Arimo, metric-compatible with Helvetica and Arial); bold and
+ * italic from the descriptor's `/Flags` (ForceBold bit 19, Italic bit 7) or the name. A family without italic gets none.
+ */
+export function standInFor(names: string[], flags: number): { font: FontFamilyId; bold: boolean; italic: boolean } {
+  const cleaned = names.map(stripTag);
+  let font: FontFamilyId | null = null;
+  for (const name of cleaned.map((n) => n.replace(/\s/g, ''))) {
+    const lower = name.toLowerCase();
+    // The name starts with the family's, which then ends there, at a punctuation mark or at a capital (`Interstate` is no Inter).
+    font = FAMILIES.find(([part]) => lower.startsWith(part) && !/[a-z0-9]/.test(name[part.length] ?? ' '))?.[1] ?? null;
+    if (font) break;
+  }
+  if (!font) {
+    const lower = cleaned.map((n) => n.toLowerCase());
+    const mono =
+      (flags & 1) !== 0 || lower.some((n) => /courier|consol|menlo|monospace/.test(n)) || cleaned.some((n) => /Mono(?![a-z])|(?<![A-Za-z])mono(?![a-z])/.test(n));
+    const serif =
+      (flags & 2) !== 0 || lower.some((n) => /times|georgia|garamond|cambria|book|minion|palatino|baskerville/.test(n) || (/serif/.test(n) && !/sans/.test(n)));
+    font = mono ? 'cousine' : serif ? 'tinos' : 'arimo';
+  }
+  const lower = cleaned.map((n) => n.toLowerCase());
+  const bold = (flags & (1 << 18)) !== 0 || lower.some((n) => /bold|black|heavy|semibold|demi/.test(n));
+  const italic = ((flags & (1 << 6)) !== 0 || lower.some((n) => /italic|oblique/.test(n))) && fontInfo(font).hasItalic;
+  return { font, bold, italic };
+}
+
+/**
+ * What a document's drawing teaches about a font: `[character, glyph id, advance in 1/1000 em]` for every glyph that
+ * is exactly one character (a ligature, or a glyph with no known character, teaches nothing). `advance` is in em.
+ * A glyph whose advance is not within 0 to 10,000 (a negative CFF width, a hostile hmtx) teaches nothing either: a
+ * source holding it would fail `parseSource`, and one bad entry must not make every line of its font uneditable.
+ */
+export function mapEntries(glyphs: { gid: number; text: string; advance: number }[]): [string, number, number][] {
+  const out: [string, number, number][] = [];
+  for (const g of glyphs) {
+    if (g.gid < 0 || g.text === '\uFFFD' || Array.from(g.text).length !== 1) continue;
+    const advance = Math.round(g.advance * 100_000) / 100;
+    if (!(advance >= 0 && advance <= 10_000)) continue;
+    out.push([g.text, g.gid, advance]);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The font index
+
+type FontKind = 'truetype' | 'cff' | 'opentype' | 'type1' | 'type3' | 'none';
+
+/** One font dictionary: the names MuPDF may call it (cut to 31 characters), what its program is, and the descriptor's flags. */
+type FontEntry = { name: string; names: string[]; kind: FontKind; flags: number; program: PDFObject | null; programNumber: number | null };
+
+/** An embedded font program in this document, by id: its names (no subset tag, lower case) and what the document draws with it. */
+type Program = {
+  id: string;
+  program: PDFObject;
+  name: string;
+  names: Set<string>;
+  /** Character to `[gid, advance]`, the advance in 1/1000 em as the document draws it (learnt from pitches, else the program's). */
+  glyphs: Map<string, [number, number]>;
+  /** The program's own advance per character (1/1000 em): what pitches are judged against. */
+  base: Map<string, number>;
+  /** The pitches seen after each character (1/1000 em, rounded) and how often. */
+  pitches: Map<string, Map<number, number>>;
+};
+
+/** What a glyph's font turned out to be, found by name among the page's font dictionaries. */
+type Resolved = { names: string[]; flags: number; embedded: boolean; program: string | null; skip: boolean };
+
+const textOf = (obj: PDFObject): string | null => {
+  const d = direct(obj);
+  return d.isName() ? d.asName() : d.isString() ? d.asString() : null;
+};
+
+function readEntry(ref: PDFObject): FontEntry | null {
+  const font = direct(ref);
+  if (!font.isDictionary()) return null;
+  const subtype = subtypeOf(font);
+  let face = font;
+  if (subtype === 'Type0') {
+    const kids = direct(font.get('DescendantFonts'));
+    const first = kids.isArray() && kids.length > 0 ? direct(kids.get(0)) : null;
+    if (first?.isDictionary()) face = first;
+  }
+  const descriptor = direct(face.get('FontDescriptor'));
+  const described = descriptor.isDictionary() ? textOf(descriptor.get('FontName')) : null;
+  const base = textOf(font.get('BaseFont'));
+  const faceBase = textOf(face.get('BaseFont'));
+  const names: string[] = [];
+  for (const n of [described, base, faceBase]) if (n && !names.includes(n.slice(0, NAME_MAX))) names.push(n.slice(0, NAME_MAX));
+  let kind: FontKind = 'none';
+  let program: PDFObject | null = null;
+  if (subtype === 'Type3') kind = 'type3';
+  else if (descriptor.isDictionary()) {
+    const f2 = descriptor.get('FontFile2');
+    const f3 = descriptor.get('FontFile3');
+    const f1 = descriptor.get('FontFile');
+    if (!f2.isNull()) [kind, program] = ['truetype', f2];
+    else if (!f3.isNull()) {
+      const st = subtypeOf(direct(f3));
+      [kind, program] = [st === 'OpenType' ? 'opentype' : st === 'Type1C' || st === 'CIDFontType0C' ? 'cff' : 'type1', f3];
+    } else if (!f1.isNull()) [kind, program] = ['type1', f1];
+  }
+  const flags = descriptor.isDictionary() && direct(descriptor.get('Flags')).isNumber() ? direct(descriptor.get('Flags')).asNumber() : 0;
+  return { name: described ?? faceBase ?? base ?? '', names, kind, flags, program, programNumber: program ? numberOf(program) : null };
+}
+
+const reusable = (e: FontEntry): boolean => (e.kind === 'truetype' || e.kind === 'cff' || e.kind === 'opentype') && e.programNumber !== null;
+
+/** The decoded bytes of a font program stream; throws `program-too-large` past `max` bytes decoded. */
+export function readProgram(program: PDFObject, max = PROGRAM_MAX): Uint8Array {
+  const buffer = program.readStream();
+  try {
+    if (buffer.getLength() > max) throw new Error('program-too-large');
+    return buffer.asUint8Array().slice();
+  } finally {
+    buffer.destroy();
+  }
+}
+
+/**
+ * Per open document: the font index (the font dictionaries of the first 300 pages, found when first needed), each
+ * program's id and the characters the document draws with it, and the `Font`s made from programs. `destroy` frees
+ * the `Font`s; call it when the document closes.
+ */
+export class TextFonts {
+  /** Font dictionaries by object number (null: not a usable font). */
+  readonly entries = new Map<number, FontEntry | null>();
+  /** The font dictionaries each page reaches, by page index. */
+  readonly pages = new Map<number, FontEntry[]>();
+  /** Program ids by the program's object number (null: unreadable). */
+  readonly ids = new Map<number, string | null>();
+  /** Programs by id. */
+  readonly programs = new Map<string, Program>();
+  /** `Font`s made from programs, by id. */
+  readonly loaded = new Map<string, Font>();
+  /** Pages whose glyphs are in the maps. */
+  readonly mapped = new Set<number>();
+  othersMapped = false;
+  indexed = false;
+
+  constructor(readonly doc: PDFDocument) {}
+
+  destroy(): void {
+    const fonts = [...this.loaded.values()];
+    this.loaded.clear();
+    this.entries.clear();
+    this.pages.clear();
+    this.ids.clear();
+    this.programs.clear();
+    this.mapped.clear();
+    release(...fonts);
+  }
+}
+
+/** The font dictionaries page `index` reaches through its resources (inherited ones included) and, to depth 8, those of its form XObjects. */
+function pageFontEntries(fonts: TextFonts, index: number): FontEntry[] {
+  const known = fonts.pages.get(index);
+  if (known) return known;
+  const out: FontEntry[] = [];
+  const seenFonts = new Set<number>();
+  const seenForms = new Set<number>();
+  const visit = (resources: PDFObject, depth: number): void => {
+    const r = direct(resources);
+    if (!r.isDictionary()) return;
+    const list = direct(r.get('Font'));
+    if (list.isDictionary()) {
+      list.forEach((ref) => {
+        const n = numberOf(ref);
+        if (n !== null) {
+          if (seenFonts.has(n)) return;
+          seenFonts.add(n);
+        }
+        let entry: FontEntry | null | undefined = n === null ? undefined : fonts.entries.get(n);
+        if (entry === undefined) {
+          try {
+            entry = readEntry(ref);
+          } catch {
+            entry = null;
+          }
+          if (n !== null) fonts.entries.set(n, entry);
+        }
+        if (entry) out.push(entry);
+      });
+    }
+    const forms = direct(r.get('XObject'));
+    if (depth < FONT_DEPTH && forms.isDictionary()) {
+      forms.forEach((ref) => {
+        const n = numberOf(ref);
+        if (n !== null) {
+          if (seenForms.has(n)) return;
+          seenForms.add(n);
+        }
+        const form = direct(ref);
+        if (form.isDictionary() && subtypeOf(form) === 'Form') visit(form.get('Resources'), depth + 1);
+      });
+    }
+  };
+  const page = fonts.doc.findPage(index);
+  visit(page.getInheritable('Resources'), 0);
+  fonts.pages.set(index, out);
+  return out;
+}
+
+/** The id of a program: the first 32 hex characters of the SHA-256 of its decoded bytes, computed once; null when it can't be read. */
+function programId(fonts: TextFonts, entry: FontEntry): string | null {
+  const number = entry.programNumber;
+  if (number === null || !entry.program) return null;
+  if (fonts.ids.has(number)) return fonts.ids.get(number)!;
+  let id: string | null = null;
+  try {
+    const bytes = readProgram(entry.program);
+    if (bytes.length > 0) id = sha256Hex(bytes).slice(0, 32);
+  } catch {
+    id = null;
+  }
+  fonts.ids.set(number, id);
+  return id;
+}
+
+const nameKey = (name: string): string => stripTag(name).toLowerCase();
+
+/** The program of a reusable font dictionary (made known on first use), null when it has none or can't be read. */
+function programOf(fonts: TextFonts, entry: FontEntry): Program | null {
+  if (!reusable(entry)) return null;
+  const id = programId(fonts, entry);
+  if (id === null) return null;
+  let program = fonts.programs.get(id);
+  if (!program) {
+    program = { id, program: entry.program!, name: entry.name, names: new Set(), glyphs: new Map(), base: new Map(), pitches: new Map() };
+    fonts.programs.set(id, program);
+  }
+  for (const n of entry.names) program.names.add(nameKey(n));
+  return program;
+}
+
+/** Finds a walked font among a page's dictionaries by its name. A name two programs share, or none, has no program. */
+function resolveFont(fonts: TextFonts, entries: FontEntry[], name: string): Resolved {
+  const matches = entries.filter((e) => e.names.includes(name.slice(0, NAME_MAX)));
+  if (matches.length === 0) return { names: [name], flags: 0, embedded: true, program: null, skip: false };
+  const ids = new Set(matches.map((e) => programOf(fonts, e)?.id ?? null));
+  const only = ids.size === 1 ? [...ids][0] : null;
+  const names = [...new Set(matches.flatMap((e) => e.names))];
+  return { names, flags: matches[0].flags, embedded: matches[0].kind !== 'none', program: only, skip: matches.every((e) => e.kind === 'type3') };
+}
+
+/** Makes every reusable program of the first 300 pages known (so an id from stored edits can be found in a fresh session). */
+function indexAll(fonts: TextFonts): void {
+  if (fonts.indexed) return;
+  fonts.indexed = true;
+  const count = Math.min(fonts.doc.countPages(), SCAN_PAGES);
+  for (let i = 0; i < count; i++) {
+    try {
+      for (const entry of pageFontEntries(fonts, i)) programOf(fonts, entry);
+    } catch {
+      // A page that can't be read has no fonts here.
+    }
+  }
+}
+
+/** The `Font` for a program id, made once from its bytes in this document; null when the id isn't in it. */
+export function fontFor(fonts: TextFonts, id: string): Font | null {
+  const made = fonts.loaded.get(id);
+  if (made) return made;
+  let program = fonts.programs.get(id);
+  if (!program) {
+    indexAll(fonts);
+    program = fonts.programs.get(id);
+  }
+  if (!program) return null;
+  const font = new Font(id, readProgram(program.program));
+  fonts.loaded.set(id, font);
+  return font;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Reading a page
+
+type ScanGlyph = RunGlyph & { program: string | null };
+type Stext = { quad: number[]; color: number[] };
+type Scan = { glyphs: ScanGlyph[]; resolved: Map<string, Resolved>; stext: Map<string, Stext[]> | null; width: number };
+
+const originKey = (x: number, y: number): string => `${x.toFixed(3)}:${y.toFixed(3)}`;
+const charOf = (unicode: number): string => (unicode > 0 && unicode !== 0xfffd && unicode <= 0x10ffff && !(unicode >= 0xd800 && unicode <= 0xdfff) ? String.fromCodePoint(unicode) : '\uFFFD');
+
+/**
+ * Walks page `index` with a device (its contents only, as `pageRules`) and lists its filled glyphs in content
+ * order; with `withText`, also reads the structured text (boxes and colours by origin). Adds the glyphs to the
+ * font maps the first time the page is read.
+ */
+function scanPage(fonts: TextFonts, doc: PDFDocument, index: number, withText: boolean): Scan {
+  const entries = pageFontEntries(fonts, index);
+  const page = doc.loadPage(index);
+  let device: Device | null = null;
+  let stext: ReturnType<typeof page.toStructuredText> | null = null;
+  try {
+    const [left, , right] = page.getBounds();
+    const glyphs: ScanGlyph[] = [];
+    const resolved = new Map<string, Resolved>();
+    const byPointer = new Map<number, string>();
+    device = new Device({
+      fillText(text, ctm, colorspace, color) {
+        try {
+          if (glyphs.length >= PAGE_GLYPHS_MAX) return;
+          // A pointer names a font only while MuPDF holds it, so the cache lasts one `Text`.
+          byPointer.clear();
+          const fill = deviceHex(color);
+          text.walk({
+            showGlyph(font, trm, gid, unicode, wmode) {
+              if (glyphs.length >= PAGE_GLYPHS_MAX) return;
+              // A ligature's later characters arrive with no glyph of their own.
+              if (gid < 0) {
+                const last = glyphs[glyphs.length - 1];
+                if (last) last.text += charOf(unicode);
+                return;
+              }
+              let key = byPointer.get(font.pointer);
+              if (key === undefined) {
+                const name = font.getName();
+                key = `${font.pointer}:${name}`;
+                byPointer.set(font.pointer, key);
+                resolved.set(key, resolveFont(fonts, entries, name));
+              }
+              const info = resolved.get(key)!;
+              if (info.skip) return;
+              const m = Matrix.concat(trm, ctm);
+              const upright = wmode === 0 && m[0] > 0 && m[3] < 0 && Math.abs(m[1]) <= 0.001 * m[0] && Math.abs(m[2]) <= 0.001 * m[0] && Math.abs(m[0] + m[3]) <= 0.01 * m[0];
+              const advance = font.advanceGlyph(gid);
+              glyphs.push({
+                font: key,
+                x: m[4],
+                baseline: m[5],
+                size: m[0],
+                advance: Number.isFinite(advance) ? advance : 0,
+                gid,
+                text: charOf(unicode),
+                color: fill,
+                upright,
+                program: info.program,
+              });
+            },
+          });
+        } finally {
+          release(text, colorspace);
+        }
+      },
+    });
+    page.runPageContents(device, Matrix.identity);
+
+    let chars: Map<string, Stext[]> | null = null;
+    // A page that hit the glyph cap is hostile or huge: its structured text isn't built (boxes fall back to the advances).
+    if (withText && glyphs.length < PAGE_GLYPHS_MAX) {
+      stext = page.toStructuredText('preserve-whitespace');
+      const found = new Map<string, Stext[]>();
+      let count = 0;
+      stext.walk({
+        onChar(_c, origin, _font, _size, quad, color) {
+          if (count++ >= PAGE_GLYPHS_MAX) return;
+          const key = originKey(origin[0], origin[1]);
+          const list = found.get(key);
+          const entry = { quad: Array.from(quad), color: Array.from(color) };
+          if (list) list.push(entry);
+          else found.set(key, [entry]);
+        },
+      });
+      chars = found;
+    }
+    if (!fonts.mapped.has(index)) {
+      fonts.mapped.add(index);
+      addToMaps(fonts, glyphs);
+    }
+    return { glyphs, resolved, stext: chars, width: right - left };
+  } finally {
+    // Each step runs even when an earlier one throws.
+    try {
+      device?.close();
+    } finally {
+      try {
+        device?.destroy();
+      } finally {
+        try {
+          stext?.destroy();
+        } finally {
+          page.destroy();
+        }
+      }
+    }
+  }
+}
+
+/** The most common value of a count table; the smaller wins a tie. */
+function modal(counts: Map<number, number>): number {
+  let best = 0;
+  let most = 0;
+  for (const [value, n] of counts) {
+    if (n > most || (n === most && value < best)) [best, most] = [value, n];
+  }
+  return best;
+}
+
+/**
+ * Adds what the glyphs teach to their programs' maps. A character keeps the first glyph seen for it (up to 4,096 per
+ * program). Its advance is what the document draws: for each pair of consecutive glyphs on one line in one font whose
+ * first is that character's glyph, the pitch `(next.x - x) / size` in 1/1000 em, rounded, is counted when it is within
+ * 0.5x to 1.5x of the program's advance (kerning, word gaps and TJ jumps fall outside); the most common pitch (the
+ * smaller on a tie) is the advance, the program's own while there is none.
+ */
+function addToMaps(fonts: TextFonts, glyphs: ScanGlyph[]): void {
+  for (const g of glyphs) {
+    if (g.program === null) continue;
+    const program = fonts.programs.get(g.program);
+    if (!program) continue;
+    for (const [ch, gid, advance] of mapEntries([g])) {
+      if (!program.glyphs.has(ch) && program.glyphs.size < MAP_GLYPHS_MAX) {
+        program.glyphs.set(ch, [gid, advance]);
+        program.base.set(ch, advance);
+      }
+    }
+  }
+  for (let i = 0; i + 1 < glyphs.length; i++) {
+    const g = glyphs[i];
+    const next = glyphs[i + 1];
+    if (g.program === null || !g.upright || !next.upright || g.font !== next.font || !sameLine(g, next)) continue;
+    const program = fonts.programs.get(g.program);
+    const entry = program?.glyphs.get(g.text);
+    const base = program?.base.get(g.text);
+    if (!program || !entry || entry[0] !== g.gid || !base || base <= 0) continue;
+    const pitch = Math.round(((next.x - g.x) / g.size) * 1000);
+    if (!(pitch >= 0.5 * base && pitch <= 1.5 * base)) continue;
+    let seen = program.pitches.get(g.text);
+    if (!seen) program.pitches.set(g.text, (seen = new Map()));
+    seen.set(pitch, (seen.get(pitch) ?? 0) + 1);
+    entry[1] = modal(seen);
+  }
+}
+
+/** Gives each glyph the advance its program's map has learnt for its character (em), where the map's glyph is its own. */
+function applyLearnt(fonts: TextFonts, glyphs: ScanGlyph[]): void {
+  for (const g of glyphs) {
+    if (g.program === null) continue;
+    const entry = fonts.programs.get(g.program)?.glyphs.get(g.text);
+    if (entry && entry[0] === g.gid) g.advance = entry[1] / 1000;
+  }
+}
+
+/**
+ * Keeps each run's candidate list to what fits `max` distinct fonts across the page: a run takes the longest prefix of
+ * its list that is already in, or fits, so the first font stays its own program.
+ */
+export function capFonts(lists: string[][], max = FONTS_MAX): string[][] {
+  const used = new Set<string>();
+  return lists.map((list) => {
+    const kept: string[] = [];
+    for (const id of list) {
+      if (!used.has(id) && used.size >= max) break;
+      used.add(id);
+      kept.push(id);
+    }
+    return kept;
+  });
+}
+
+/** Reads the other pages of the first 300 for the maps, once. A page that can't be read teaches nothing. */
+function mapOtherPages(fonts: TextFonts, doc: PDFDocument): void {
+  if (fonts.othersMapped) return;
+  fonts.othersMapped = true;
+  const count = Math.min(doc.countPages(), SCAN_PAGES);
+  for (let i = 0; i < count; i++) {
+    if (fonts.mapped.has(i)) continue;
+    try {
+      scanPage(fonts, doc, i, false);
+    } catch {
+      // Skipped.
+    }
+  }
+}
+
+/** The candidate font ids for a run: its own program first, then other programs with the same name, most characters first. */
+function candidatesFor(fonts: TextFonts, own: string | null, names: string[]): string[] {
+  const wanted = new Set(names.map(nameKey));
+  const others = [...fonts.programs.values()]
+    .filter((p) => p.id !== own && p.glyphs.size > 0 && [...p.names].some((n) => wanted.has(n)))
+    .sort((a, b) => b.glyphs.size - a.glyphs.size);
+  return [...(own ? [own] : []), ...others.map((p) => p.id)].slice(0, CANDIDATES_MAX);
+}
+
+const bounds = (quad: number[]): [number, number, number, number] => [
+  Math.min(quad[0], quad[2], quad[4], quad[6]),
+  Math.min(quad[1], quad[3], quad[5], quad[7]),
+  Math.max(quad[0], quad[2], quad[4], quad[6]),
+  Math.max(quad[1], quad[3], quad[5], quad[7]),
+];
+
+/** The page rendered once at scale 1 with its fields drawn, for the paper under each run; null when it can't be rendered. */
+function renderMask(doc: PDFDocument, index: number) {
+  try {
+    return renderPage(doc, index, 1);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The runs of page `index` (0-based), in content order, and the embedded fonts they can be redrawn in. The picked
+ * page is read first and the other pages of the first 300 once after it (for each font's coverage). At most 4,000
+ * runs and 2,000 glyphs per run. Everything MuPDF made is destroyed before returning.
+ */
+export function pageRuns(doc: PDFDocument, index: number, fonts: TextFonts): PageRuns {
+  const scan = scanPage(fonts, doc, index, true);
+  mapOtherPages(fonts, doc);
+  applyLearnt(fonts, scan.glyphs);
+  const groups = groupGlyphs(scan.glyphs);
+  if (groups.length === 0) return { runs: [], fonts: {} };
+  const mask = renderMask(doc, index);
+  const candidateCache = new Map<string, string[]>();
+  const draft: { run: Omit<TextRun, 'anchor' | 'point'>; item: AnchorItem }[] = [];
+
+  for (const group of groups) {
+    const first = group[0];
+    const last = group[group.length - 1];
+    const size = first.size;
+    const { text, xs } = runText(group);
+    const width = last.x + last.advance * last.size - first.x;
+    let placed: [number, number, number, number] | null = null;
+    let color: string | null = null;
+    for (const [i, g] of group.entries()) {
+      const hits: Stext[] = [];
+      const list = scan.stext?.get(originKey(g.x, g.baseline));
+      for (let n = Array.from(g.text).length; n > 0 && list && list.length > 0; n--) hits.push(list.shift()!);
+      const own: [number, number, number, number] = hits.length > 0
+        ? hits.map((h) => bounds(h.quad)).reduce((a, b) => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])])
+        : [g.x, g.baseline - FALLBACK_ASCENT * g.size, g.x + g.advance * g.size, g.baseline + FALLBACK_DESCENT * g.size];
+      placed = placed ? [Math.min(placed[0], own[0]), Math.min(placed[1], own[1]), Math.max(placed[2], own[2]), Math.max(placed[3], own[3])] : own;
+      if (i === 0 && hits.length > 0 && hits[0].color.length === 3) color = hexOf(hits[0].color[0] * 255, hits[0].color[1] * 255, hits[0].color[2] * 255);
+    }
+    if (!placed || ![first.x, first.baseline, size, width, ...placed].every(Number.isFinite)) continue;
+    // At most the 2 em `parseSource` accepts (a bogus ascender must not make the line uneditable); the box stays as it is.
+    let ascent = Math.min(2, Math.max(0, (first.baseline - placed[1]) / size));
+    let descent = Math.min(2, Math.max(0, (placed[3] - first.baseline) / size));
+    if (ascent + descent <= 0) [ascent, descent] = [FALLBACK_ASCENT, FALLBACK_DESCENT];
+    const info = scan.resolved.get(first.font)!;
+    const cacheKey = `${info.program}|${info.names.join('|')}`;
+    let candidates = candidateCache.get(cacheKey);
+    if (!candidates) candidateCache.set(cacheKey, (candidates = candidatesFor(fonts, info.program, info.names)));
+    const separator = separatorOf(text, xs);
+    const fontSpace = (info.program && fonts.programs.get(info.program)?.glyphs.get(' ')?.[1]) || null;
+    const { space, tracking } = spacingOf(group, fontSpace);
+    draft.push({
+      run: {
+        key: `${first.x.toFixed(2)}:${first.baseline.toFixed(2)}:${group.length}`,
+        text,
+        x: first.x,
+        baseline: first.baseline,
+        width: Math.max(0, width),
+        size,
+        color: color ?? first.color ?? '#000000',
+        box: placed,
+        ascent,
+        descent,
+        targets: group.map((g) => [g.x + (g.advance * g.size) / 2, g.baseline - TARGET_EM * g.size] as [number, number]),
+        space,
+        tracking,
+        mask: mask ? modeColor(mask.data, mask.width, mask.height, placed, mask.scale) : '#FFFFFF',
+        fonts: candidates,
+        standIn: { ...standInFor(info.names, info.flags), embedded: info.embedded },
+      },
+      item: {
+        text,
+        x: first.x,
+        width: Math.max(0, width),
+        baseline: first.baseline,
+        size,
+        point: separator?.point ?? null,
+        pointX: separator?.x ?? null,
+      },
+    });
+  }
+
+  const anchors = inferAnchors(
+    draft.map((d) => d.item),
+    scan.width,
+  );
+  const capped = capFonts(draft.map((d) => d.run.fonts));
+  const runs: TextRun[] = draft.map((d, i) => ({ ...d.run, ...anchors[i], fonts: capped[i] }));
+  const used: Record<string, EmbeddedFont> = {};
+  for (const run of runs) {
+    for (const id of run.fonts) {
+      const program = fonts.programs.get(id);
+      if (program && !used[id]) used[id] = { id, name: program.name.slice(0, 128), glyphs: Object.fromEntries(program.glyphs) };
+    }
+  }
+  return { runs, fonts: used };
+}
+
+/**
+ * SVG path data (em units, y up) for each glyph id of a font program, '' for a glyph with no outline: what the
+ * screen draws an edited line with. Throws `missing-font:<id>` for an id the document doesn't have.
+ */
+export function glyphOutlines(fonts: TextFonts, id: string, gids: number[]): Record<number, string> {
+  if (gids.length > OUTLINES_MAX || gids.some((g) => !Number.isInteger(g) || g < 0 || g > 65535)) throw new Error('invalid-glyphs');
+  const font = fontFor(fonts, id);
+  if (!font) throw new Error(`missing-font:${id}`);
+  const out: Record<number, string> = {};
+  for (const gid of gids) out[gid] = '';
+  if (gids.length === 0) return out;
+  const buffer = new Buffer();
+  let writer: DocumentWriter | null = null;
+  let device: Device | null = null;
+  let text: Text | null = null;
+  try {
+    writer = new DocumentWriter(buffer, 'svg', 'text=path');
+    device = writer.beginPage([0, 0, 100, 100]);
+    text = new Text();
+    for (const gid of gids) text.showGlyph(font, [1, 0, 0, -1, 0, 0], gid, 65);
+    device.fillText(text, Matrix.identity, ColorSpace.DeviceRGB, [0, 0, 0], 1);
+    writer.endPage();
+    writer.close();
+    for (const m of buffer.asString().matchAll(/<path id="font_\d+_(\d+)" d="([^"]*)"\s*\/>/g)) out[Number(m[1])] = m[2];
+    return out;
+  } finally {
+    try {
+      text?.destroy();
+    } finally {
+      try {
+        device?.destroy();
+      } finally {
+        try {
+          writer?.destroy();
+        } finally {
+          buffer.destroy();
+        }
+      }
+    }
+  }
+}

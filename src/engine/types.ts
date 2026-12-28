@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Shared types between the engine worker and the UI.
+import type { FontFamilyId } from '../text/fonts';
 import type { TextStyle } from '../text/layout';
 
 /** Largest canvas iOS will draw (4096 x 4096). Bigger canvases render blank there. The engine never renders more. */
@@ -254,3 +255,23 @@ export type PageText = { lines: { chars: string[]; quads: number[] }[] };
  * the baseline of a line of text goes to sit on it (see `pageRules`, `snapPlacement`).
  */
 export type Rule = { x0: number; x1: number; baseline: number };
+
+/** An embedded font program a line can be drawn in: its id (32 hex, SHA-256 of the program), PDF name, and the characters the document draws with it. */
+export type EmbeddedFont = { id: string; name: string; glyphs: Record<string, [gid: number, advance: number]> };
+/** Which edge of a run stays put when its width changes. */
+export type TextAnchor = 'left' | 'center' | 'right' | 'decimal';
+/**
+ * A run of the page's own text that Edit text can pick (see runs.ts). View space; em values are fractions of the
+ * size, spacing in 1/1000 em. `targets` are one `[x, y]` per original glyph, `mask` the colour of the paper under
+ * the run, `fonts` the candidate font ids in order (keys of `PageRuns.fonts`), and `standIn` the bundled font to use
+ * when none of them has the new text (`embedded`: the original font is in the file).
+ */
+export type TextRun = {
+  key: string; text: string; x: number; baseline: number; width: number; size: number; color: string;
+  box: [number, number, number, number]; ascent: number; descent: number; targets: [number, number][];
+  anchor: TextAnchor; point: '.' | ',' | null; space: number; tracking: number; mask: string;
+  fonts: string[];
+  standIn: { font: FontFamilyId; bold: boolean; italic: boolean; embedded: boolean };
+};
+/** A page's runs and the embedded fonts they name. */
+export type PageRuns = { runs: TextRun[]; fonts: Record<string, EmbeddedFont> };

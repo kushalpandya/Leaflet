@@ -95,6 +95,33 @@ test('pageRules posts the page and unwraps the rules', async () => {
   await expect(result).resolves.toEqual(rules);
 });
 
+test('pageRuns posts the page and unwraps the runs', async () => {
+  const worker = new FakeWorker();
+  const client = new EngineClient(worker);
+  const result = client.pageRuns(4);
+  expect(worker.posted[0].message).toMatchObject({ op: 'runs', index: 4 });
+  const runs = { runs: [], fonts: {} };
+  worker.reply({ id: worker.posted[0].message.id, ok: true, value: { runs } });
+  await expect(result).resolves.toEqual(runs);
+});
+
+test('glyphOutlines posts the font and glyph ids and unwraps the paths', async () => {
+  const worker = new FakeWorker();
+  const client = new EngineClient(worker);
+  const result = client.glyphOutlines('a'.repeat(32), [3, 7]);
+  expect(worker.posted[0].message).toMatchObject({ op: 'glyphs', font: 'a'.repeat(32), gids: [3, 7] });
+  worker.reply({ id: worker.posted[0].message.id, ok: true, value: { outlines: { 3: 'M0 0Z', 7: '' } } });
+  await expect(result).resolves.toEqual({ 3: 'M0 0Z', 7: '' });
+});
+
+test('glyphOutlines rejects with the engine`s error for an unknown font', async () => {
+  const worker = new FakeWorker();
+  const client = new EngineClient(worker);
+  const result = client.glyphOutlines('b'.repeat(32), [1]);
+  worker.reply({ id: worker.posted[0].message.id, ok: false, error: 'missing-font:' + 'b'.repeat(32) });
+  await expect(result).rejects.toThrow('missing-font:');
+});
+
 test('pageText posts the page and unwraps the text', async () => {
   const worker = new FakeWorker();
   const client = new EngineClient(worker);
