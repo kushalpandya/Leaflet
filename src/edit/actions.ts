@@ -2,10 +2,20 @@
 // What the Text tool, the boxes, the format row and the keyboard do to the open document's
 // objects. Every change goes through the session's edit model, so it can be undone and is stored.
 import { session } from '../app/session.svelte';
-import { clampItem, fitItemSize, normalizeRotation, resizeFromCorner, type Corner } from '../engine/geometry';
+import { clampItem, clampLine, dragBox, dragLine, fitItemSize, normalizeRotation, resizeFromCorner, type Corner } from '../engine/geometry';
 import { INK_COLOURS } from '../engine/ink';
 import { SIZE_MAX, SIZE_MIN } from '../engine/objects';
-import { isItem, type ItemObject, type PageObject, type Stroke, type TextObject } from '../engine/types';
+import {
+  isItem,
+  isLine,
+  type ItemObject,
+  type LineObject,
+  type PageObject,
+  type ShapeKind,
+  type ShapeObject,
+  type Stroke,
+  type TextObject,
+} from '../engine/types';
 import { prepareImage, prepareSignaturePhoto, type PreparedImage } from '../images/prepare';
 import { newDocId } from '../recents/address';
 import { getImage, putImage, rememberSignature, forgetSignature, type RememberedSignature } from '../recents/store';
@@ -37,6 +47,11 @@ function itemById(id: string | null): ItemObject | undefined {
 function pageSize(index: number): { width: number; height: number } | null {
   const state = session.state;
   return state.kind === 'ready' ? (state.info.pages[index] ?? null) : null;
+}
+
+/** The shown size of `obj`'s page (points). */
+function pageOf(obj: PageObject): { width: number; height: number } {
+  return pageSize(obj.page) ?? { width: Infinity, height: Infinity };
 }
 
 /** `x, y` moved as little as possible to keep the box on its page (top-left first when it is larger). */
@@ -247,6 +262,66 @@ export async function placeRememberedSignature(sig: RememberedSignature, stale: 
   return id;
 }
 
+/** Adds a placed shape or line, selects it, and returns the tool to Select unless it was kept. Its id, or null if refused. */
+function addShape(obj: ShapeObject | LineObject): string | null {
+  if (!session.edits.add(obj)) return null;
+  editor.selected = obj.id;
+  if (!editor.keepTool) editor.setTool('select');
+  return obj.id;
+}
+
+/** How big a placed shape is, in points: a circle 72 across, the others 96 by 64 (a line or arrow is 96 long). */
+const PLACED_SIZE: Record<ShapeKind, { width: number; height: number }> = {
+  rectangle: { width: 96, height: 64 },
+  ellipse: { width: 72, height: 72 },
+  triangle: { width: 96, height: 64 },
+};
+const PLACED_LINE = 96;
+
+/**
+ * Places the armed shape (`editor.shapeKind`) at the default size centred on `x, y` of `page` (kept on
+ * it), in the style of the last shape styled. It is selected and the tool returns to Select unless it was
+ * kept. Returns its id, or null when it wasn't placed.
+ */
+export function placeShape(page: number, x: number, y: number): string | null {
+  const size = pageSize(page);
+  if (!size) return null;
+  endEditing();
+  const kind = editor.shapeKind;
+  const { stroke, thickness, fill } = editor.lastShapeStyle;
+  if (kind === 'line' || kind === 'arrow') {
+    const ends = clampLine({ x1: x - PLACED_LINE / 2, y1: y, x2: x + PLACED_LINE / 2, y2: y }, size);
+    return addShape({ type: 'line', id: newDocId(), page, arrow: kind === 'arrow', ...ends, stroke, thickness });
+  }
+  const { width, height } = PLACED_SIZE[kind];
+  const box = { type: 'shape', id: newDocId(), page, kind, x: x - width / 2, y: y - height / 2, width, height, rotation: 0, stroke, thickness, fill } as const;
+  return addShape({ ...box, ...clampItem(box, size) });
+}
+
+/**
+ * Draws the armed shape from the press at `x1, y1` to the release at `x2, y2` on `page`: a box from the
+ * two corners (square with `shift`), or a line between the points (snapped to 45 degrees with `shift`),
+ * both kept on the page. A drag under the minimum size is a click: the default shape goes at the press
+ * point. Returns the new id, or null when nothing was placed.
+ */
+export function drawShape(page: number, x1: number, y1: number, x2: number, y2: number, shift: boolean): string | null {
+  const size = pageSize(page);
+  if (!size) return null;
+  const kind = editor.shapeKind;
+  if (kind === 'line' || kind === 'arrow') {
+    const ends = dragLine(x1, y1, x2, y2, shift, size);
+    if (!ends) return placeShape(page, x1, y1);
+    endEditing();
+    const { stroke, thickness } = editor.lastShapeStyle;
+    return addShape({ type: 'line', id: newDocId(), page, arrow: kind === 'arrow', ...ends, stroke, thickness });
+  }
+  const box = dragBox(x1, y1, x2, y2, shift, size);
+  if (!box) return placeShape(page, x1, y1);
+  endEditing();
+  const { stroke, thickness, fill } = editor.lastShapeStyle;
+  return addShape({ type: 'shape', id: newDocId(), page, kind, ...box, rotation: 0, stroke, thickness, fill });
+}
+
 /** Turns the selected item a quarter turn clockwise (90) or anticlockwise (-90), staying on its page. */
 export function rotateBy(deg: 90 | -90): void {
   const obj = itemById(editor.selected);
@@ -269,14 +344,15 @@ let resizeStart: { key: string; item: ItemObject } | null = null;
 
 /**
  * Resizes `id` by dragging `corner` by `dx, dy` points (view space) from where the drag began, the
- * aspect ratio kept and the opposite corner fixed, then kept on the page. `mergeKey` names one drag.
+ * opposite corner fixed, then kept on the page. With `lock` (pictures and ink, and a shape while Shift
+ * is held) the aspect ratio is kept; without it each side follows the drag. `mergeKey` names one drag.
  */
-export function resizeItem(id: string, corner: Corner, dx: number, dy: number, mergeKey: string): void {
+export function resizeItem(id: string, corner: Corner, dx: number, dy: number, mergeKey: string, lock = true): void {
   const current = itemById(id);
   if (!current) return;
   if (resizeStart?.key !== mergeKey) resizeStart = { key: mergeKey, item: current };
   const start = resizeStart.item;
-  const box = resizeFromCorner(start, corner, dx, dy);
+  const box = resizeFromCorner(start, corner, dx, dy, lock);
   session.edits.update(id, { ...box, ...keepItemOnPage({ ...start, ...box }) }, mergeKey);
 }
 
@@ -365,12 +441,18 @@ export function nudge(dx: number, dy: number): void {
     session.edits.update(obj.id, keepItemOnPage({ ...obj, x: obj.x + dx, y: obj.y + dy }), `nudge:${obj.id}`);
     return;
   }
-  // Lines have two ends, not a position: they are moved by their own code.
-  if (obj.type !== 'text') return;
+  if (isLine(obj)) {
+    const ends = clampLine({ x1: obj.x1 + dx, y1: obj.y1 + dy, x2: obj.x2 + dx, y2: obj.y2 + dy }, pageOf(obj));
+    session.edits.update(obj.id, ends, `nudge:${obj.id}`);
+    return;
+  }
   session.edits.update(obj.id, clampToPage(obj, obj.x + dx, obj.y + dy), `nudge:${obj.id}`);
 }
 
-/** Moves `id` to `x, y` (clamped to its page). `mergeKey` names one drag. */
+/**
+ * Moves `id` to `x, y` (clamped to its page), `x, y` being its top-left (a line's: the top-left of the
+ * box around its ends, which both ends move with). `mergeKey` names one drag.
+ */
 export function moveTo(id: string, x: number, y: number, mergeKey: string): void {
   const obj = objectById(id);
   if (!obj) return;
@@ -378,8 +460,29 @@ export function moveTo(id: string, x: number, y: number, mergeKey: string): void
     session.edits.update(id, keepItemOnPage({ ...obj, x, y }), mergeKey);
     return;
   }
-  if (obj.type !== 'text') return;
+  if (isLine(obj)) {
+    const dx = x - Math.min(obj.x1, obj.x2);
+    const dy = y - Math.min(obj.y1, obj.y2);
+    const ends = clampLine({ x1: obj.x1 + dx, y1: obj.y1 + dy, x2: obj.x2 + dx, y2: obj.y2 + dy }, pageOf(obj));
+    session.edits.update(id, ends, mergeKey);
+    return;
+  }
   session.edits.update(id, clampToPage(obj, x, y), mergeKey);
+}
+
+/**
+ * Moves one end of line `id` to `x, y`, kept on the page and, with `shift`, snapped to 45 degrees about
+ * the other end (the line shortened where the snapped end would pass the page's edge). A move that would
+ * leave the line under `LINE_MIN` long is ignored. `mergeKey` names one drag.
+ */
+export function moveLineEnd(id: string, end: 1 | 2, x: number, y: number, shift: boolean, mergeKey: string): void {
+  const obj = objectById(id);
+  if (!obj || !isLine(obj)) return;
+  const [fx, fy] = end === 1 ? [obj.x2, obj.y2] : [obj.x1, obj.y1];
+  // Drawn from the fixed end, as a new line is, so a snapped end keeps its angle at the page's edge.
+  const moved = dragLine(fx, fy, x, y, shift, pageOf(obj));
+  if (!moved) return;
+  session.edits.update(id, end === 1 ? { x1: moved.x2, y1: moved.y2 } : { x2: moved.x2, y2: moved.y2 }, mergeKey);
 }
 
 /** Sets `id`'s left edge and fixed width (both in points), kept on its page. `mergeKey` names one drag. */

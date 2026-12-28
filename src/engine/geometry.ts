@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure geometry for items (images and ink): the screen overlay and the engine both use it, so a
 // saved item sits where it was shown. View space: points from the page's top-left, y down.
-import type { ItemObject } from './types';
+import { LINE_MIN, snapAngle } from './shapes';
+import type { ItemObject, LineObject } from './types';
 
 /** `[a, b, c, d, e, f]` as MuPDF's: x' = a x + c y + e, y' = b x + d y + f. */
 export type Matrix = [number, number, number, number, number, number];
@@ -90,15 +91,17 @@ export function fitItemSize(width: number, height: number, maxWidth: number, max
 }
 
 /**
- * The item's box after dragging `corner` by `dx, dy` (view space). The aspect ratio stays, the
- * opposite corner stays where it is (in view space, so also when rotated), and the shorter side
- * is at least `ITEM_MIN`. The new scale follows whichever axis the corner moved further along.
+ * The item's box after dragging `corner` by `dx, dy` (view space). The opposite corner stays where it
+ * is (in view space, so also when rotated) and each side is at least `ITEM_MIN`. With `lock` (the
+ * default) the aspect ratio stays and the new scale follows whichever axis the corner moved further
+ * along; without it each side follows the drag along its own axis.
  */
 export function resizeFromCorner(
   o: Box,
   corner: Corner,
   dx: number,
   dy: number,
+  lock = true,
 ): Pick<ItemObject, 'x' | 'y' | 'width' | 'height'> {
   const cos = Math.cos(rad(o.rotation));
   const sin = Math.sin(rad(o.rotation));
@@ -107,9 +110,16 @@ export function resizeFromCorner(
   const ly = -dx * sin + dy * cos;
   const sx = corner === 'ne' || corner === 'se' ? 1 : -1;
   const sy = corner === 'sw' || corner === 'se' ? 1 : -1;
-  const want = Math.max((o.width + sx * lx) / o.width, (o.height + sy * ly) / o.height);
-  const scale = Math.max(want, ITEM_MIN / Math.min(o.width, o.height));
-  const { width, height } = withMinimum(o.width * scale, o.height * scale, o.width, o.height);
+  let width: number;
+  let height: number;
+  if (lock) {
+    const want = Math.max((o.width + sx * lx) / o.width, (o.height + sy * ly) / o.height);
+    const scale = Math.max(want, ITEM_MIN / Math.min(o.width, o.height));
+    ({ width, height } = withMinimum(o.width * scale, o.height * scale, o.width, o.height));
+  } else {
+    width = Math.max(ITEM_MIN, o.width + sx * lx);
+    height = Math.max(ITEM_MIN, o.height + sy * ly);
+  }
   // The opposite corner, relative to the centre, before and after, turned into view space.
   const cx = o.x + o.width / 2;
   const cy = o.y + o.height / 2;
@@ -119,4 +129,66 @@ export function resizeFromCorner(
   const ncx = cx + ax - bx;
   const ncy = cy + ay - by;
   return { x: ncx - width / 2, y: ncy - height / 2, width, height };
+}
+
+type Page = { width: number; height: number };
+const within = (v: number, max: number) => Math.max(0, Math.min(v, max));
+
+/**
+ * The box a drag from `(x1, y1)` to `(x2, y2)` draws, kept on the page (the pointer past an edge stops
+ * there), square when `square` (as large as the longer side, still from the press point). Null when a side
+ * would be under `ITEM_MIN`: such a drag counts as a click.
+ */
+export function dragBox(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  square: boolean,
+  page: Page,
+): Pick<ItemObject, 'x' | 'y' | 'width' | 'height'> | null {
+  const ax = within(x1, page.width);
+  const ay = within(y1, page.height);
+  const sx = x2 < ax ? -1 : 1;
+  const sy = y2 < ay ? -1 : 1;
+  let w = Math.abs(within(x2, page.width) - ax);
+  let h = Math.abs(within(y2, page.height) - ay);
+  if (square) {
+    const room = Math.min(sx < 0 ? ax : page.width - ax, sy < 0 ? ay : page.height - ay);
+    const side = Math.min(Math.max(Math.abs(x2 - ax), Math.abs(y2 - ay)), room);
+    w = h = side;
+  }
+  if (w < ITEM_MIN || h < ITEM_MIN) return null;
+  return { x: sx < 0 ? ax - w : ax, y: sy < 0 ? ay - h : ay, width: w, height: h };
+}
+
+type Ends = Pick<LineObject, 'x1' | 'y1' | 'x2' | 'y2'>;
+
+/**
+ * The line's ends shifted the least that puts both on the page: its length and angle stay. An axis the
+ * line is too long for is centred.
+ */
+export function clampLine(o: Ends, page: Page): Ends {
+  const dx = shift(Math.min(o.x1, o.x2), Math.max(o.x1, o.x2), page.width);
+  const dy = shift(Math.min(o.y1, o.y2), Math.max(o.y1, o.y2), page.height);
+  return { x1: o.x1 + dx, y1: o.y1 + dy, x2: o.x2 + dx, y2: o.y2 + dy };
+}
+
+/**
+ * The line a drag from `(x1, y1)` to `(x2, y2)` draws: the end snapped to 45 degrees when `snap`, and
+ * shortened (the angle kept) where it would pass the page's edge. Null when it is under `LINE_MIN` long:
+ * such a drag counts as a click.
+ */
+export function dragLine(x1: number, y1: number, x2: number, y2: number, snap: boolean, page: Page): Ends | null {
+  const ax = within(x1, page.width);
+  const ay = within(y1, page.height);
+  const end = snap ? snapAngle(ax, ay, x2, y2) : { x2, y2 };
+  const dx = end.x2 - ax;
+  const dy = end.y2 - ay;
+  // The share of the way to the pointer that stays on the page.
+  const fit = (d: number, at: number, max: number) => (d > 0 ? (max - at) / d : d < 0 ? -at / d : Infinity);
+  const k = Math.min(1, fit(dx, ax, page.width), fit(dy, ay, page.height));
+  const length = Math.hypot(dx, dy) * k;
+  if (!(length >= LINE_MIN)) return null;
+  return { x1: ax, y1: ay, x2: ax + dx * k, y2: ay + dy * k };
 }

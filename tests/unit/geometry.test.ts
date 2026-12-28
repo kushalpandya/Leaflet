@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ITEM_MIN,
   clampItem,
+  dragBox,
   fitItemSize,
   itemMatrix,
   normalizeRotation,
@@ -199,5 +200,83 @@ describe('fitItemSize', () => {
     near(r.width, 2400);
     const tiny = fitItemSize(5, 5, 306, 396);
     expect(tiny).toEqual({ width: ITEM_MIN, height: ITEM_MIN });
+  });
+});
+
+describe('resizeFromCorner without the aspect lock', () => {
+  it('moves each side along its own axis', () => {
+    const o = { x: 0, y: 0, width: 100, height: 50, rotation: 0 };
+    const r = resizeFromCorner(o, 'se', 20, 30, false);
+    near(r.width, 120);
+    near(r.height, 80);
+    near(r.x, 0);
+    near(r.y, 0);
+  });
+
+  it('keeps the opposite corner fixed in view space when rotated', () => {
+    for (const rotation of [0, 90, 30, 200]) {
+      const o = { x: 200, y: 300, width: 100, height: 50, rotation };
+      for (const [corner, u, v] of [['nw', 1, 1], ['ne', 0, 1], ['sw', 1, 0], ['se', 0, 0]] as const) {
+        const before = apply(itemMatrix(o), u, v);
+        const r = resizeFromCorner(o, corner, 17, -9, false);
+        const after = apply(itemMatrix({ ...o, ...r }), u, v);
+        near(after[0], before[0]);
+        near(after[1], before[1]);
+      }
+    }
+  });
+
+  it('turns the drag into the shape own axes when rotated 90 degrees', () => {
+    // Dragging the se corner down 30 on a box turned 90 degrees clockwise widens it (its x axis points down).
+    const o = { x: 100, y: 100, width: 100, height: 50, rotation: 90 };
+    const r = resizeFromCorner(o, 'se', 0, 30, false);
+    near(r.width, 130);
+    near(r.height, 50);
+  });
+
+  it('never leaves a side under ITEM_MIN, each side on its own', () => {
+    const o = { x: 20, y: 30, width: 100, height: 50, rotation: 0 };
+    const r = resizeFromCorner(o, 'se', -500, 10, false);
+    expect(r.width).toBe(ITEM_MIN);
+    near(r.height, 60);
+    const q = resizeFromCorner(o, 'se', 10, -500, false);
+    near(q.width, 110);
+    expect(q.height).toBe(ITEM_MIN);
+  });
+
+  it('is the locked behaviour by default', () => {
+    const o = { x: 20, y: 30, width: 100, height: 50, rotation: 0 };
+    expect(resizeFromCorner(o, 'se', 50, 0)).toEqual(resizeFromCorner(o, 'se', 50, 0, true));
+    near(resizeFromCorner(o, 'se', 50, 0).height, 75);
+  });
+});
+
+describe('dragBox', () => {
+  const page = { width: 612, height: 792 };
+
+  it('is the box between the two corners, whichever way the drag went', () => {
+    expect(dragBox(100, 100, 220, 180, false, page)).toEqual({ x: 100, y: 100, width: 120, height: 80 });
+    expect(dragBox(220, 180, 100, 100, false, page)).toEqual({ x: 100, y: 100, width: 120, height: 80 });
+    expect(dragBox(100, 180, 220, 100, false, page)).toEqual({ x: 100, y: 100, width: 120, height: 80 });
+  });
+
+  it('is square with Shift, as large as the longer side, from the press point', () => {
+    expect(dragBox(100, 100, 220, 180, true, page)).toEqual({ x: 100, y: 100, width: 120, height: 120 });
+    expect(dragBox(100, 100, 40, 180, true, page)).toEqual({ x: 20, y: 100, width: 80, height: 80 });
+  });
+
+  it('stops at the page edge, a square staying square', () => {
+    expect(dragBox(500, 700, 900, 900, false, page)).toEqual({ x: 500, y: 700, width: 112, height: 92 });
+    const sq = dragBox(500, 700, 900, 900, true, page)!;
+    expect(sq.width).toBe(sq.height);
+    expect(sq.x + sq.width).toBeLessThanOrEqual(612);
+    expect(sq.y + sq.height).toBeLessThanOrEqual(792);
+  });
+
+  it('is null when a side is under the minimum', () => {
+    expect(dragBox(100, 100, 108, 300, false, page)).toBeNull();
+    expect(dragBox(100, 100, 300, 105, false, page)).toBeNull();
+    expect(dragBox(100, 100, 100, 100, false, page)).toBeNull();
+    expect(dragBox(100, 100, 112, 112, false, page)).not.toBeNull();
   });
 });

@@ -20,6 +20,8 @@ To sign a document, select **Image**, then **Draw signature** and sign with your
 
 The last three signatures you place are remembered in this browser on this device, and show first in the **Image** menu so you can sign the next document in one tap. Select the cross beside one to remove it. They stay after you clear your recent documents, and no part of a document is kept with them.
 
+To mark up a page, select **Shapes** and choose a line, arrow, rectangle, ellipse or triangle. Drag on the page with a mouse or Apple Pencil to draw it (hold Shift for a square, a circle or a straight line), or click or tap to place one at a standard size. Drag a shape to move it, a corner to resize it, or the round handle above it to turn it; for a line or arrow, drag either end.
+
 Changes you haven't saved yet are kept in this browser, so they're still there after a reload or when you come back later. PDFs with a password are the exception: their changes are kept only until you close the tab, and Leaflet warns you before you leave. Once you save an unlocked copy, changes to it are kept like any other. If you open the same document in a second tab, it opens read-only there; select **Edit here instead** to move editing to that tab.
 
 What happens when you save depends on your device:

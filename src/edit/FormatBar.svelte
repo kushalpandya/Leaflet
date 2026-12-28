@@ -45,8 +45,11 @@
   const text = $derived(obj.type === 'text' ? obj : null);
   const style = $derived(text?.style ?? null);
   const italicAvailable = $derived(style ? fontInfo(style.font).hasItalic : false);
-  /** The control the roving tab stop starts on: the font menu for text, Rotate left for the rest. */
-  const first = $derived(style ? 'font' : 'rotate-left');
+  /** A line or arrow has no rotation (its ends are the rotation). */
+  const line = $derived(obj.type === 'line');
+  const shape = $derived(obj.type === 'shape' || line);
+  /** The control the roving tab stop starts on: the font menu for text, Rotate left for the rest (Delete for a line). */
+  const first = $derived(style ? 'font' : line ? 'delete' : 'rotate-left');
   const INK_NAMES = [copy.inkRoast, copy.inkBlack, copy.inkBlue];
 
   // Roving tab stop: one control in the Tab order, the last one focused; arrow keys move between them.
@@ -113,7 +116,7 @@
     el.style.visibility = hide ? 'hidden' : 'visible';
     const width = el.offsetWidth;
     const height = el.offsetHeight;
-    const above = style ? 0 : HANDLES_ABOVE;
+    const above = style ? 0 : line ? HANDLES_BELOW : HANDLES_ABOVE;
     const below = style ? 0 : HANDLES_BELOW;
     let top = box.top - GAP - above - height;
     if (top < area.top) top = box.bottom + GAP + below;
@@ -274,7 +277,7 @@
   bind:this={row}
   class="format-bar"
   role="toolbar"
-  aria-label={style ? copy.formatBarLabel : copy.itemBarLabel}
+  aria-label={style ? copy.formatBarLabel : shape ? copy.shapeBarLabel : copy.itemBarLabel}
   data-keeps-editing
   onfocusin={focusin}
   onfocusout={focusout}
@@ -399,6 +402,7 @@
       <ColourPicker color={text?.color ?? ''} tabindex={tab('colour')} onpick={setColor} />
     </div>
   {:else}
+  {#if !line}
   <div class="group" role="group" aria-label={copy.rotateHandle}>
     <button
       type="button"
@@ -429,6 +433,7 @@
       </svg>
     </button>
   </div>
+  {/if}
 
   {#if obj.type === 'ink'}
     <span class="sep" aria-hidden="true"></span>
@@ -452,7 +457,9 @@
   {/if}
   {/if}
 
-  <span class="sep" aria-hidden="true"></span>
+  {#if !line}
+    <span class="sep" aria-hidden="true"></span>
+  {/if}
 
   <div class="group">
     <button
@@ -460,8 +467,8 @@
       class="delete"
       data-item="delete"
       tabindex={tab('delete')}
-      aria-label={style ? copy.deleteText : copy.deleteImage}
-      title={style ? copy.deleteText : copy.deleteImage}
+      aria-label={style ? copy.deleteText : shape ? copy.deleteShape : copy.deleteImage}
+      title={style ? copy.deleteText : shape ? copy.deleteShape : copy.deleteImage}
       onpointerdown={keepTyping}
       onclick={() => removeSelected()}
     >

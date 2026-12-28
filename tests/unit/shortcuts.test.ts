@@ -99,3 +99,12 @@ test('R rotates right and Shift+R rotates left, with no modifier', () => {
     expect(matchShortcut(key('r', { altKey: true }), platform)).toBeNull();
   }
 });
+
+test('the shape tool adds no key of its own: R still means rotate and Escape is unchanged', () => {
+  for (const platform of [MAC, WIN]) {
+    expect(matchShortcut(key('r'), platform)).toBe('rotate-right');
+    expect(matchShortcut(key('R', { shiftKey: true }), platform)).toBe('rotate-left');
+    expect(matchShortcut(key('Escape'), platform)).toBe('escape');
+    expect(matchShortcut(key('Escape', { shiftKey: true }), platform)).toBe('escape');
+  }
+});

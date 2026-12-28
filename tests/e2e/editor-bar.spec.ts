@@ -224,12 +224,12 @@ for (const scheme of ['light', 'dark'] as const) {
   });
 }
 
-test('the Image button follows Text and is as big as the other tools', async ({ page }) => {
+test('the Image and Shapes buttons follow Text and are as big as the other tools', async ({ page }) => {
   await openFixture(page, 'plain.pdf');
   const bar = page.getByRole('toolbar', { name: 'Document toolbar' });
   await expect(bar.getByRole('button', { name: 'Select' })).toBeVisible();
   const names = await bar.getByRole('group', { name: 'Tools' }).getByRole('button').evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')));
-  expect(names.slice(0, 4)).toEqual(['Select', 'Text', 'Image', 'Undo']);
+  expect(names.slice(0, 5)).toEqual(['Select', 'Text', 'Image', 'Shapes', 'Undo']);
   const text = (await bar.getByRole('button', { name: 'Text', exact: true }).boundingBox())!;
   const image = (await bar.getByRole('button', { name: 'Image', exact: true }).boundingBox())!;
   expect(image.height).toBeCloseTo(text.height, 1);

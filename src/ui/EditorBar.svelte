@@ -1,8 +1,9 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script lang="ts">
   import copy from '../app/copy';
-  import type { Tool } from '../edit/editor.svelte';
+  import type { ShapeTool, Tool } from '../edit/editor.svelte';
   import ImageMenu from '../edit/ImageMenu.svelte';
+  import ShapesMenu from '../edit/ShapesMenu.svelte';
   import { ZOOM_MAX, ZOOM_MIN, zoomInStep, zoomOutStep } from '../viewer/layout';
 
   type Props = {
@@ -22,10 +23,12 @@
     canRedo: boolean;
     onundo: () => void;
     onredo: () => void;
-    /** Another tab edits the document: Text, Image, Undo and Redo are disabled. */
+    /** Another tab edits the document: Text, Image, Shapes, Undo and Redo are disabled. */
     readOnly?: boolean;
     /** An image file was picked from the Image menu. */
     onimage: (file: File) => void;
+    /** A shape was picked from the Shapes menu; `keep` when the button was double-clicked. */
+    onshape: (kind: ShapeTool, keep: boolean) => void;
   };
 
   let {
@@ -43,6 +46,7 @@
     onredo,
     readOnly = false,
     onimage,
+    onshape,
   }: Props = $props();
 
   const canUndo = $derived(undoable && !readOnly);
@@ -114,6 +118,7 @@
         </svg>
       </button>
       <ImageMenu {readOnly} onpick={onimage} />
+      <ShapesMenu {readOnly} armed={tool === 'shape'} onpick={onshape} />
       <button
         type="button"
         class="icon"

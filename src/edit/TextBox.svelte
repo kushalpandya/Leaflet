@@ -30,6 +30,8 @@
     `inset(${-obj.y * scale}px ${(layout.width - (pageWidth - obj.x)) * scale}px ${(layout.height - (pageHeight - obj.y)) * scale}px ${-obj.x * scale}px)`,
   );
   const selected = $derived(editor.selected === obj.id);
+  /** A shape or text tool is armed: presses go to the page, so the handles take none. */
+  const armed = $derived(editor.tool !== 'select');
   const editing = $derived(editor.editing === obj.id);
   /** The CSS family of the font the layout drew with (one family per style, see ensureFont). */
   const family = $derived(`leaflet-${fontKey(layout.font, obj.style)}`);
@@ -324,6 +326,8 @@
     wasSelected = selected;
     dragged = false;
     if (editing || e.button !== 0) return;
+    // With a shape tool armed the page under the box takes the press: a shape is drawn or placed there.
+    if (editor.tool === 'shape') return;
     // The page under the box mustn't place or deselect.
     e.stopPropagation();
     if (editor.tool === 'text') return;
@@ -384,6 +388,7 @@
   }
 
   function onclick(e: MouseEvent) {
+    if (editor.tool === 'shape') return;
     e.stopPropagation();
     if (editing) return;
     if (dragged) {
@@ -489,6 +494,7 @@
       <div
         class={['handle', side]}
         data-handle={side}
+        style:pointer-events={armed ? 'none' : undefined}
         aria-hidden="true"
         onpointerdown={(e) => onhandledown(e, side)}
         {onpointermove}

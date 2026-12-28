@@ -95,9 +95,9 @@
         return;
       case 'rotate-right':
       case 'rotate-left': {
-        // Only for a picture or ink; with a box or nothing selected the key does nothing.
+        // Only for a picture, ink or shape; with a box, a line or nothing selected the key does nothing.
         const selected = objectById(editor.selected);
-        if (!selected || selected.type === 'text') return;
+        if (!selected || selected.type === 'text' || selected.type === 'line') return;
         event.preventDefault();
         rotateBy(action === 'rotate-right' ? 90 : -90);
         return;
@@ -188,6 +188,11 @@
       onredo={redo}
       readOnly={session.readOnly}
       onimage={(file) => void addImageFile(file)}
+      onshape={(kind, keep) => {
+        if (session.readOnly) return;
+        endEditing();
+        editor.armShape(kind, keep);
+      }}
     />
     <main class="content">
       {#if notices.length > 0 || session.readOnly}

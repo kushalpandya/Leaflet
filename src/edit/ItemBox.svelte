@@ -3,6 +3,7 @@
   import copy from '../app/copy';
   import { snapRotation, type Corner } from '../engine/geometry';
   import { inkOutlines, outlinePath } from '../engine/ink';
+  import { MITER_LIMIT, segmentsToSvg, shapeSegments } from '../engine/shapes';
   import type { ItemObject } from '../engine/types';
   import { images } from '../images/cache.svelte';
   import { moveTo, resizeItem, rotateTo, select } from './actions';
@@ -23,8 +24,12 @@
   let { obj, scale, pageWidth, pageHeight, box = $bindable() }: Props = $props();
 
   const selected = $derived(editor.selected === obj.id);
+  /** A shape or text tool is armed: presses go to the page, so the handles take none. */
+  const armed = $derived(editor.tool !== 'select');
   const signature = $derived(obj.type === 'ink' || (obj.type === 'image' && obj.signature));
-  const label = $derived(signature ? copy.itemLabelSignature : copy.itemLabelImage);
+  const label = $derived(
+    obj.type === 'shape' ? copy.itemLabelShape : signature ? copy.itemLabelSignature : copy.itemLabelImage,
+  );
   const url = $derived(obj.type === 'image' ? images.url(obj.image) : undefined);
   const missing = $derived(obj.type === 'image' && !url && images.missing(obj.image));
   // The ink's strokes as one path in the item's own points. The outline depends on the strokes and
@@ -34,6 +39,10 @@
   const inkWidth = $derived(obj.width);
   const inkHeight = $derived(obj.height);
   const path = $derived(strokes ? outlinePath(inkOutlines({ strokes, width: inkWidth, height: inkHeight })) : '');
+  // A shape's outline in its own points: the same segments the PDF is drawn from.
+  const shapePath = $derived(obj.type === 'shape' ? segmentsToSvg(shapeSegments(obj)) : '');
+  /** The outline takes presses over at least 12 CSS pixels, so a thin or unfilled shape stays easy to hit. */
+  const hitWidth = $derived(obj.type === 'shape' ? Math.max(obj.thickness, 12 / scale) : 0);
 
   /**
    * The page's corners in the item's own (unrotated) frame, as a clip: the PDF clips anything past the
@@ -121,14 +130,15 @@
       angle: mode === 'rotate' ? angleOf(e, centreX, centreY) : 0,
       rotation: obj.rotation,
     };
-    (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+    // The captured element is the one pressed: a shape's own box takes no presses, its outline does.
+    (e.target as Element).setPointerCapture?.(e.pointerId);
   }
 
   function onpointerdown(e: PointerEvent) {
     pressType = e.pointerType;
     dragged = false;
-    // With the Text tool a click on a picture places text there: the page under it takes the press.
-    if (e.button !== 0 || editor.tool === 'text') return;
+    // With the Text or a shape tool a click on an item places there: the page under it takes the press.
+    if (e.button !== 0 || editor.tool !== 'select') return;
     // The page under the item mustn't deselect.
     e.stopPropagation();
     if (e.pointerType === 'mouse') {
@@ -166,7 +176,8 @@
       const turned = d.rotation + angleOf(e, d.centreX, d.centreY) - d.angle;
       rotateTo(obj.id, e.shiftKey ? snapRotation(turned) : turned, d.key);
     } else {
-      resizeItem(obj.id, d.mode, dxPx / scale, dyPx / scale, d.key);
+      // A shape resizes freely, keeping its proportions while Shift is held; a picture always keeps them.
+      resizeItem(obj.id, d.mode, dxPx / scale, dyPx / scale, d.key, obj.type === 'shape' ? e.shiftKey : true);
     }
   }
 
@@ -184,7 +195,7 @@
   }
 
   function onclick(e: MouseEvent) {
-    if (editor.tool === 'text') return;
+    if (editor.tool !== 'select') return;
     e.stopPropagation();
     if (dragged) {
       dragged = false;
@@ -234,7 +245,7 @@
 
 <!-- A button (pressed when selected): Tab reaches it, arrow keys move it, Delete removes it. -->
 <div
-  class={['item', { selected, moving: selected }]}
+  class={['item', { selected, moving: selected, shape: obj.type === 'shape' }]}
   data-object-id={obj.id}
   data-item-type={obj.type}
   role="button"
@@ -259,7 +270,34 @@
   onfocus={(e) => e.target === box && !selected && select(obj.id)}
 >
   <div class="content" style:clip-path={pageClip}>
-    {#if obj.type === 'ink'}
+    {#if obj.type === 'shape'}
+      <!-- Drawn in points (the viewBox), so the weight scales with the zoom as the box does. -->
+      <svg
+        class="shape"
+        viewBox="0 0 {obj.width} {obj.height}"
+        preserveAspectRatio="none"
+        aria-hidden="true"
+        focusable="false"
+      >
+        <path
+          d={shapePath}
+          fill={obj.fill ?? 'none'}
+          stroke={obj.stroke}
+          stroke-width={obj.thickness}
+          stroke-linejoin="miter"
+          stroke-miterlimit={String(MITER_LIMIT)}
+          style:pointer-events={obj.fill ? 'visiblePainted' : 'none'}
+        />
+        <path
+          class="hit"
+          d={shapePath}
+          fill="none"
+          stroke="transparent"
+          stroke-width={hitWidth}
+          stroke-linejoin="round"
+        />
+      </svg>
+    {:else if obj.type === 'ink'}
       <svg viewBox="0 0 {obj.width} {obj.height}" preserveAspectRatio="none" aria-hidden="true" focusable="false">
         <path d={path} fill={obj.color} />
       </svg>
@@ -274,6 +312,7 @@
       <div
         class={['handle', corner]}
         data-handle={corner}
+        style:pointer-events={armed ? 'none' : undefined}
         aria-hidden="true"
         title={copy.resizeHandle(copy.cornerNames[corner])}
         onpointerdown={(e) => onhandledown(e, corner)}
@@ -283,6 +322,7 @@
     <div
       class="handle rotate"
       data-handle="rotate"
+      style:pointer-events={armed ? 'none' : undefined}
       aria-hidden="true"
       title={copy.rotateHandle}
       onpointerdown={(e) => onhandledown(e, 'rotate')}
@@ -325,6 +365,20 @@
     pointer-events: none;
   }
 
+  /* A shape's box takes no presses (a click inside an unfilled one reaches what is under it): its outline
+     does, through the paths below, and its handles. */
+  .item.shape {
+    pointer-events: none;
+  }
+
+  svg.shape {
+    overflow: visible;
+  }
+
+  .hit {
+    pointer-events: stroke;
+  }
+
   img,
   svg {
     display: block;
@@ -357,6 +411,7 @@
     width: 44px;
     height: 44px;
     touch-action: none;
+    pointer-events: auto;
   }
 
   .handle::after {
