@@ -83,6 +83,8 @@ const copy = {
   updateReload: 'Reload',
   /** Update available, but this document's edits can't be kept across a reload until it is saved. */
   updateSaveFirst: 'Update available. Save your document to reload without losing changes.',
+  /** Reload was pressed and the edits didn't finish being stored within the wait. */
+  updateStoreSlow: 'Your changes are taking a while to store on this device. Try Reload again, or save the document first.',
   installHintIos:
     'Add Leaflet to your Home Screen so it keeps working offline: tap Share, then Add to Home Screen.',
   zoomIn: 'Zoom in',

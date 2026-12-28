@@ -447,6 +447,67 @@ test('undoing a delete after another tab swept the picture stores it again', asy
   await expect.poll(editsNaming).toBe(1);
 });
 
+test('leaving is unsafe while a picture the edits name is still being written', async ({ page }) => {
+  await openDoc(page);
+  await addImage(page, 'alpha.png');
+  const unsafe = () => page.evaluate(() => (window as unknown as { __leafletTest: { unsafeToLeave(): boolean } }).__leafletTest.unsafeToLeave());
+  const editsNaming = () =>
+    page.evaluate(
+      () =>
+        new Promise<number>((resolve, reject) => {
+          const request = indexedDB.open('leaflet');
+          request.onerror = () => reject(request.error);
+          request.onsuccess = () => {
+            const get = request.result.transaction('edits').objectStore('edits').getAll();
+            get.onsuccess = () => {
+              request.result.close();
+              resolve((get.result[0]?.objects ?? []).length);
+            };
+          };
+        }),
+    );
+  await expect.poll(editsNaming).toBe(1);
+  await bar(page).getByRole('button', { name: 'Delete image' }).click();
+  await expect.poll(editsNaming).toBe(0);
+  // Another tab sweeps the picture after the grace period.
+  await page.evaluate(async () => {
+    const now = Date.now;
+    Date.now = () => now() + 120_000;
+    await (window as unknown as { __leafletTest: { store: { sweep(): Promise<void> } } }).__leafletTest.store.sweep();
+  });
+  // Storing a picture now takes 1.5 s: the transaction is kept open by reads until then.
+  await page.evaluate(() => {
+    const get = IDBObjectStore.prototype.get;
+    IDBObjectStore.prototype.get = function (this: IDBObjectStore, ...args: Parameters<IDBObjectStore['get']>) {
+      const request = get.apply(this, args);
+      if (this.name !== 'images') return request;
+      const until = performance.now() + 1500;
+      const store = this;
+      Object.defineProperty(request, 'onsuccess', {
+        configurable: true,
+        set(handler: (this: IDBRequest, event: Event) => void) {
+          request.addEventListener('success', function wait(event) {
+            if (performance.now() >= until) {
+              request.removeEventListener('success', wait);
+              handler.call(request, event);
+              return;
+            }
+            store.count().addEventListener('success', () => request.dispatchEvent(new Event('success')));
+          });
+        },
+      });
+      return request;
+    };
+  });
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(itemBoxes(page)).toHaveCount(1);
+  // The undo's edits name a picture whose write is running: leaving would lose it.
+  await expect.poll(unsafe, { timeout: 1000 }).toBe(true);
+  // Once it landed, nothing is lost by leaving.
+  await expect.poll(unsafe, { timeout: 8000 }).toBe(false);
+  await expect.poll(editsNaming).toBe(1);
+});
+
 test('an item whose image is missing shows a placeholder', async ({ page }) => {
   await openDoc(page);
   await addImage(page, 'alpha.png');

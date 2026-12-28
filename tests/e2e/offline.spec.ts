@@ -57,6 +57,60 @@ test("Reload on an update waits for a save when edits can't be kept", async ({ p
   await expect(page.getByRole('button', { name: 'Reload' })).toBeDisabled();
 });
 
+test('Reload says so when storing the edits takes too long, and can be pressed again', async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.addInitScript(() => {
+    const w = window as unknown as { __leafletTestHooks: boolean; __leafletUpdateTimeoutMs: number };
+    w.__leafletTestHooks = true;
+    w.__leafletUpdateTimeoutMs = 1500;
+  });
+  await waitingUpdate(page);
+  await openFixture(page, 'plain.pdf');
+  await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
+  await addText(page, 'kept through a slow update');
+  // Writes of the edits now hang until the test lets them go: each read keeps its transaction open.
+  await page.evaluate(() => {
+    const w = window as unknown as { __hang: boolean };
+    w.__hang = true;
+    const get = IDBObjectStore.prototype.get;
+    IDBObjectStore.prototype.get = function (this: IDBObjectStore, ...args: Parameters<IDBObjectStore['get']>) {
+      const request = get.apply(this, args);
+      if (this.name !== 'edits' || !w.__hang) return request;
+      const store = this;
+      Object.defineProperty(request, 'onsuccess', {
+        configurable: true,
+        set(handler: (this: IDBRequest, event: Event) => void) {
+          request.addEventListener('success', function wait(event) {
+            if (!w.__hang) {
+              request.removeEventListener('success', wait);
+              handler.call(request, event);
+              return;
+            }
+            store.count().addEventListener('success', () => request.dispatchEvent(new Event('success')));
+          });
+        },
+      });
+      return request;
+    };
+  });
+  // A change the edits' throttle holds back: Reload has a write to wait for.
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await page.getByRole('button', { name: 'Redo' }).click();
+  const reload = page.getByRole('button', { name: 'Reload' });
+  await reload.click();
+  await expect(page.getByText('Your changes are taking a while to store on this device. Try Reload again, or save the document first.')).toBeVisible({
+    timeout: 5000,
+  });
+  await expect(reload).toBeEnabled();
+  // Storage answers again: pressing Reload retries and goes through.
+  await page.evaluate(() => ((window as unknown as { __hang: boolean }).__hang = false));
+  await Promise.all([page.waitForEvent('load', { timeout: 30_000 }), reload.click()]);
+  await expect(page.getByText('kept through a slow update')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText('Update available')).toHaveCount(0);
+  await expect(page.getByText('Your changes are taking a while', { exact: false })).toHaveCount(0);
+});
+
 test('works offline after the first visit', async ({ page, context }) => {
   test.setTimeout(60_000); // the first visit downloads and precaches the 10 MB engine
   await page.goto('/');

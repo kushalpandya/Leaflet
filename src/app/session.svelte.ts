@@ -198,6 +198,8 @@ class Session {
   #editWrites = new Set<Promise<void>>();
   /** Writes of pictures to storage the edits' first write waits for (restored pictures, an unlocked copy's). */
   #imageWrites = new Set<Promise<void>>();
+  /** How many of those belong to the open document and are still running (reactive: `unsafeToLeave` reads it). */
+  #imageWritesPending = $state(0);
   /** Another tab upgraded storage: nothing more can be stored from this tab. */
   #stale = $state(storageStale());
   /** Set by reloadForUpdate: the next beforeunload needn't warn. */
@@ -279,10 +281,11 @@ class Session {
   /**
    * True when leaving the page would lose edits: they are unsaved and can't be stored (a password
    * document, storage off or full, a failed write of the edits or of a picture, or storage taken over
-   * by a newer tab).
+   * by a newer tab), or while a picture's write is still running: a hiding flush stashes edits that name
+   * pictures synchronously, and the picture's bytes only land once the write finishes.
    */
   get unsafeToLeave(): boolean {
-    return !this.#readOnly && this.dirty && (this.#editsTarget === null || this.#editsFailed || this.#stale || this.#failedImages.size > 0);
+    return !this.#readOnly && this.dirty && (this.#editsTarget === null || this.#editsFailed || this.#stale || this.#failedImages.size > 0 || this.#imageWritesPending > 0);
   }
 
   /** True once a newer Leaflet in another tab upgraded storage. */
@@ -560,8 +563,8 @@ class Session {
 
   /** Resolves once every queued storage write (documents, thumbnails, positions, edits) has finished. */
   async settled(): Promise<void> {
-    while (this.#writes.size > 0 || this.#editWrites.size > 0) {
-      await Promise.all([...this.#writes.values(), ...this.#editWrites]);
+    while (this.#writes.size > 0 || this.#editWrites.size > 0 || this.#imageWrites.size > 0) {
+      await Promise.allSettled([...this.#writes.values(), ...this.#editWrites, ...this.#imageWrites]);
     }
   }
 
@@ -728,8 +731,14 @@ class Session {
           // The entry is about to hold the saved file, boxes drawn in. Any stored edits would draw
           // them a second time: stop storing them, swap the bytes, and only then remove them, so a
           // failed swap (storage full) leaves the original and its edits agreeing.
-          if (hasEdits && target && this.#editsTarget === target) this.#editsTarget = null;
-          if (!(await replaceBytes(recentId, bytes, hash, written))) return;
+          const stopped = hasEdits && target !== null && this.#editsTarget === target;
+          if (stopped) this.#editsTarget = null;
+          if (!(await replaceBytes(recentId, bytes, hash, written))) {
+            // The entry still holds the original, so its edits (as saved, not dirty) reopen correctly:
+            // keep storing them instead of leaving every later edit unstored.
+            if (stopped && target) this.#resumeStoring(target, docId);
+            return;
+          }
           if (hasEdits) await removeEdits(recentId);
           if (asCopy) await updateRecent(recentId, renamed);
           // replaceBytes dropped the thumbnail; the page shown now is what was saved.
@@ -741,6 +750,20 @@ class Session {
     } finally {
       if (this.#savingDocId === docId) this.#savingDocId = null;
     }
+  }
+
+  /**
+   * A save stopped storing the edits (see #saveNow) and then couldn't swap the entry's bytes: start again,
+   * with what the document holds now. Not when the document changed, this tab went read-only, lost its edit
+   * lock, or something else already started storing meanwhile.
+   */
+  #resumeStoring(target: { id: string; docId: number }, docId: number): void {
+    if (docId !== this.#docCounter || this.#readOnly || this.#editsTarget !== null) return;
+    const lock = this.#lock;
+    const holds = typeof navigator === 'undefined' || !navigator.locks || (lock !== null && lock.id === target.id && lock.docId === docId);
+    if (!holds) return;
+    this.#editsTarget = target;
+    void this.#writeEditsNow();
   }
 
   /**
@@ -866,6 +889,8 @@ class Session {
    * then the reload mustn't happen.
    */
   async prepareForUpdate(): Promise<boolean> {
+    // A picture's write still running makes leaving unsafe only until it lands: wait for it, not give up.
+    await Promise.allSettled([...this.#imageWrites]);
     if (this.unsafeToLeave) return false;
     this.flush();
     await this.settled();
@@ -941,8 +966,12 @@ class Session {
   #trackImageWrite(hash: string, write: Promise<boolean>): void {
     const docId = this.#docCounter;
     const done = write.then((ok) => {
-      if (docId === this.#docCounter) this.#imageWritten(hash, ok);
+      if (docId === this.#docCounter) {
+        this.#imageWritten(hash, ok);
+        this.#imageWritesPending--;
+      }
     });
+    this.#imageWritesPending++;
     this.#imageWrites.add(done);
     void done.then(() => this.#imageWrites.delete(done));
   }
@@ -1174,6 +1203,8 @@ class Session {
     this.#glyphsQueued.clear();
     this.#glyphsFailed.clear();
     this.#failedImages = new Set();
+    // The old document's picture writes finish on their own; they no longer count (see #trackImageWrite).
+    this.#imageWritesPending = 0;
     images.reset();
     this.#notRemembered = null;
     this.#position = null;

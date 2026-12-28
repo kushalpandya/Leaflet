@@ -1342,6 +1342,46 @@ test.describe('edits', () => {
       await expectTextOnceInSave(page, 'Drawn in');
     });
 
+    test('a failed swap of the stored bytes after a save keeps storing edits', async ({ page }) => {
+      await openStored(page, 'plain.pdf');
+      const before = await storedRow(page);
+      await page.evaluate(() => {
+        (window as unknown as { __put: typeof IDBObjectStore.prototype.put }).__put = IDBObjectStore.prototype.put;
+      });
+      await breakEditsStore(page);
+      await addText(page, { text: 'Drawn in' });
+      // The byte swap fails too: no private file system write, and IndexedDB refuses the file.
+      await page.evaluate(() => {
+        const w = window as unknown as { __createWritable: unknown };
+        const put = IDBObjectStore.prototype.put;
+        IDBObjectStore.prototype.put = function (this: IDBObjectStore, ...args: Parameters<IDBObjectStore['put']>) {
+          if (this.name === 'files' || this.name === 'edits') throw new DOMException('full', 'QuotaExceededError');
+          return put.apply(this, args);
+        };
+        w.__createWritable = FileSystemFileHandle.prototype.createWritable;
+        FileSystemFileHandle.prototype.createWritable = () => Promise.reject(new DOMException('full', 'QuotaExceededError'));
+      });
+      await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save' }).click()]);
+      await expect.poll(() => dirty(page)).toBe(false);
+      // Let the entry's queued write (and its failed swap) finish, then storage works again.
+      await page.evaluate(() => (window as unknown as { __leafletTest: { settled(): Promise<void> } }).__leafletTest.settled());
+      await page.evaluate(() => {
+        const w = window as unknown as { __put: typeof IDBObjectStore.prototype.put; __createWritable: typeof FileSystemFileHandle.prototype.createWritable };
+        IDBObjectStore.prototype.put = w.__put;
+        FileSystemFileHandle.prototype.createWritable = w.__createWritable;
+      });
+      // Still the original bytes in the entry.
+      expect(await storedRow(page)).toMatchObject({ sha256: before.sha256, size: before.size });
+      await addText(page, { text: 'After the save' });
+      await expect.poll(() => storedTexts(page)).toEqual(['Drawn in', 'After the save']);
+      const unsafe = () => page.evaluate(() => (window as unknown as { __leafletTest: { unsafeToLeave(): boolean } }).__leafletTest.unsafeToLeave());
+      await expect.poll(unsafe).toBe(false);
+      // Reloading shows both boxes, from the stored original and its edits.
+      await page.reload();
+      await expect(toolbarName(page, 'plain.pdf')).toBeVisible();
+      await expect.poll(async () => (await objects(page)).map((o) => o.text)).toEqual(['Drawn in', 'After the save']);
+    });
+
     test('opening a saved file whose edits are gone starts a new entry', async ({ page }) => {
       await openStored(page, 'plain.pdf');
       const first = (await currentAddress(page))?.id;

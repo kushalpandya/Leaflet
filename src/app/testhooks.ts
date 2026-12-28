@@ -31,6 +31,8 @@ export type LeafletTestHooks = {
   storageBusy(): boolean;
   /** Marks the current engine stalled, as if a request had gone unanswered for its threshold (until a later request is answered). */
   stallEngine(): void;
+  /** Resolves once every queued storage write of the session has finished. */
+  settled(): Promise<void>;
   /** What the update prompt's Reload does before reloading: stores the edits; false when it can't. */
   prepareForUpdate(): Promise<boolean>;
   /** Prepares an image as placing one does (orientation applied, metadata gone, 2400 px at most). */
@@ -55,6 +57,8 @@ export type LeafletTestHooks = {
 declare global {
   interface Window {
     __leafletTestHooks?: boolean;
+    /** With test hooks on: how long the update prompt's Reload waits for the edits to be stored, in ms. */
+    __leafletUpdateTimeoutMs?: number;
     __leafletTest?: LeafletTestHooks;
   }
 }
@@ -85,6 +89,7 @@ export function installTestHooks(): void {
     editsUnreadable: () => session.editsUnreadable,
     storageBusy,
     stallEngine: () => session.simulateEngineStall(),
+    settled: () => session.settled(),
     prepareForUpdate: () => session.prepareForUpdate(),
     prepare: async (file) => forTest(await prepareImage(file)),
     prepareSignaturePhoto: async (file) => {
