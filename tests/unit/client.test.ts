@@ -243,7 +243,7 @@ test('save sends the font files its objects need once, before the save', async (
   worker.reply({ id: fonts.message.id, ok: true, value: undefined });
   await new Promise((r) => setTimeout(r, 0));
   expect(worker.posted[1].message).toMatchObject({ op: 'save', objects: [textBox] });
-  worker.reply({ id: worker.posted[1].message.id, ok: true, value: new Uint8Array([1]) });
+  worker.reply({ id: worker.posted[1].message.id, ok: true, value: { bytes: new Uint8Array([1]), preview: null } });
   await first;
 
   void client.save([textBox]);
@@ -311,7 +311,7 @@ test('save sends each image once', async () => {
   worker.reply({ id: images.message.id, ok: true, value: undefined });
   await tick();
   expect(worker.posted[1].message).toMatchObject({ op: 'save' });
-  worker.reply({ id: worker.posted[1].message.id, ok: true, value: new Uint8Array([1]) });
+  worker.reply({ id: worker.posted[1].message.id, ok: true, value: { bytes: new Uint8Array([1]), preview: null } });
   await first;
 
   // A second save needing that hash and a new one sends only the new one.
@@ -425,6 +425,22 @@ test('save sends form values and the flatten flag, and sends neither when not gi
   void client.save([]);
   expect(worker.posted[0].message).toMatchObject({ op: 'save', objects: [], fields, flatten: true });
   expect(worker.posted[1].message).toEqual({ id: worker.posted[1].message.id, op: 'save', objects: [] });
+});
+
+test('save resolves the bytes; saveWithPreview also the preview, and sends the size only when asked', async () => {
+  const worker = new FakeWorker();
+  const client = new EngineClient(worker);
+  const plain = client.save([]);
+  const bytes = new Uint8Array([9, 8]);
+  const preview = page(0);
+  worker.reply({ id: worker.posted[0].message.id, ok: true, value: { bytes, preview } });
+  expect(await plain).toBe(bytes);
+  expect(worker.posted[0].message).not.toHaveProperty('preview');
+
+  const both = client.saveWithPreview([], async () => null, { preview: 160 });
+  expect(worker.posted[1].message).toMatchObject({ op: 'save', objects: [], preview: 160 });
+  worker.reply({ id: worker.posted[1].message.id, ok: true, value: { bytes, preview } });
+  expect(await both).toEqual({ bytes, preview });
 });
 
 describe('stall watch', () => {

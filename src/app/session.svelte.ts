@@ -49,7 +49,7 @@ import {
   type EditsBody,
   type StoredEdits,
 } from '../recents/store';
-import { makeThumbnail } from '../recents/thumbnail';
+import { encodeThumbnail, makeThumbnail, THUMBNAIL_SIZE } from '../recents/thumbnail';
 import { fontInfo } from '../text/fonts';
 import { Lru } from '../viewer/lru';
 
@@ -83,6 +83,8 @@ type Pending = {
   initialZoom: number | null;
   /** The stored entry has no thumbnail yet: make one once the document shows, unless it is locked. */
   needsThumbnail: boolean;
+  /** Its render, requested before `#restore` takes the saved boxes out of the pages, so they show in it. */
+  thumbnail?: Promise<Blob>;
   /** Edits may be stored with the entry: false for a locked document (until an unlocked copy is saved). */
   storeEdits: boolean;
   /** Edits stored with the entry, to show again. */
@@ -475,6 +477,14 @@ class Session {
   async #show(pending: Pending, outcome: Exclude<OpenOutcome, { status: 'unsupported' }>): Promise<void> {
     if (outcome.status !== 'ok') return this.#askPassword(pending);
     this.#markNewer(pending);
+    // Asked for before the restore, so the engine renders page 1 with the boxes a saved file holds still drawn in.
+    if (pending.recentId && pending.needsThumbnail && outcome.info.pages.length > 0) {
+      const engine = this.#engine;
+      if (engine) {
+        pending.thumbnail = makeThumbnail(engine, outcome.info.pages[0]);
+        pending.thumbnail.catch(() => {});
+      }
+    }
     // Before the lock, so a tab that shows the document read-only shows the same pages.
     if (!(await this.#restore(pending, outcome.info)) || !(await this.#claimFor(pending, outcome.info))) return;
     this.#ready(pending, outcome.info);
@@ -688,9 +698,15 @@ class Session {
         canShareFiles: canShareFiles(),
         isTouchApple: isTouchApple(),
       });
-      const bytes = await engine.save([...objects], (hash) => images.bytes(hash), { fields: [...fields] });
+      // The engine also renders page 1 of what it saves, for the list's thumbnail: with the boxes drawn in
+      // and the fields as written. Never for a password document, whose first page isn't kept.
+      const { bytes, preview } = await engine.saveWithPreview([...objects], (hash) => images.bytes(hash), {
+        fields: [...fields],
+        ...(recentId && !info.wasEncrypted && !this.#readOnly ? { preview: THUMBNAIL_SIZE } : {}),
+      });
       // Another file was opened meanwhile; these bytes may belong to either, so drop them.
       if (!isCurrent()) return;
+      const thumbnail = preview ? encodeThumbnail(preview).catch(() => null) : Promise.resolve(null);
       // A password document's entry becomes its unlocked original plus the edits, so the
       // boxes stay boxes. Asked for now, while this document is the one open in the engine.
       const toUnlocked = info.wasEncrypted && recentId !== null;
@@ -716,6 +732,8 @@ class Session {
           // Only once the edits are stored: the original alone would lose the saved boxes.
           if (storeOriginal && (await editsWritten)) {
             await updateRecent(recentId, { ...renamed, savedSha256: hash || null, savedSize: bytes.byteLength }, written);
+            // The entry keeps the original bytes, so its thumbnail was the original page 1: now the saved one.
+            await this.#putPreview(recentId, await thumbnail);
             return;
           }
           const unlockedOriginal = await original;
@@ -741,8 +759,12 @@ class Session {
           }
           if (hasEdits) await removeEdits(recentId);
           if (asCopy) await updateRecent(recentId, renamed);
-          // replaceBytes dropped the thumbnail; the page shown now is what was saved.
-          if (!info.wasEncrypted) this.#storeThumbnail(recentId, docId, info);
+          // replaceBytes dropped the thumbnail. The engine's preview is what was saved; without one (it
+          // couldn't render) the page shown now is the best there is.
+          if (info.wasEncrypted) return;
+          const image = await thumbnail;
+          if (image) await this.#putPreview(recentId, image);
+          else this.#storeThumbnail(recentId, docId, info);
         });
       }
     } catch (err) {
@@ -1428,7 +1450,7 @@ class Session {
     this.#state = { kind: 'ready', name, info, docId, recentId, initialPage, initialZoom };
     carried?.();
     // Not for a document that needed a password: its first page is content of a protected file.
-    if (recentId && pending.needsThumbnail && !info.wasEncrypted) this.#storeThumbnail(recentId, docId, info);
+    if (recentId && pending.needsThumbnail && !info.wasEncrypted) this.#storeThumbnail(recentId, docId, info, pending.thumbnail);
   }
 
   /**
@@ -1804,12 +1826,18 @@ class Session {
     this.#handedOver.add(this.#docCounter);
   }
 
+  /** Stores `image` as the entry's thumbnail (the saved page 1 from a save), if the entry is still there. Best effort. */
+  async #putPreview(id: string, image: Blob | null): Promise<void> {
+    if (!image || !(await hasRecent(id))) return;
+    if (await putThumbnail(id, image)) await updateRecent(id, { hasThumbnail: true });
+  }
+
   /** Renders and stores the list's thumbnail for the document now open, and its page count. Best effort. */
-  #storeThumbnail(id: string, docId: number, info: DocInfo): void {
+  #storeThumbnail(id: string, docId: number, info: DocInfo, requested?: Promise<Blob>): void {
     const engine = this.#engine;
     if (!engine || docId !== this.#docCounter || info.pages.length === 0) return;
-    // The render is requested now, while this document is the one open in the engine.
-    const making = makeThumbnail(engine, info.pages[0]);
+    // The render is requested now, while this document is the one open in the engine (or was, before the restore).
+    const making = requested ?? makeThumbnail(engine, info.pages[0]);
     making.catch(() => {});
     void this.#queue(id, async () => {
       const image = await making;

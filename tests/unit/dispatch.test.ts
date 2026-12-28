@@ -5,10 +5,11 @@ import { expect, test } from 'vitest';
 import { PDFDocument } from 'mupdf';
 import { createDispatcher, type Dispatcher } from '../../src/engine/dispatch';
 import { fontsFor } from '../../src/engine/objects';
-import type { Response } from '../../src/engine/protocol';
+import type { Response, SaveResult } from '../../src/engine/protocol';
 import type { DocInfo, OpenOutcome, PageObject, PageRuns, PageText, RenderedPage, Rule } from '../../src/engine/types';
 import { FONT_MENU } from '../../src/text/fonts';
-import { fixture, hasDarkPixelIn, pageText } from './helpers';
+import { renderPage } from '../../src/engine/render';
+import { fixture, hasDarkPixelIn, pageText, redactObject } from './helpers';
 
 const PUBLIC = fileURLToPath(new URL('../../public/', import.meta.url));
 
@@ -29,9 +30,69 @@ test('opens, renders and saves, transferring result buffers', () => {
   expect(rendered.transfer).toEqual([page.data.buffer]);
 
   const saved = handle({ id: 3, op: 'save', objects: [] });
-  const bytes = value<Uint8Array>(saved);
+  const { bytes, preview } = value<SaveResult>(saved);
   expect(new TextDecoder().decode(bytes.subarray(0, 5))).toBe('%PDF-');
+  expect(preview).toBeNull();
   expect(saved.transfer).toEqual([bytes.buffer]);
+});
+
+test('a save asked for a preview answers page 1 of the saved file, drawn, and transfers both buffers', () => {
+  const handle = createDispatcher();
+  handle({ id: 1, op: 'open', bytes: fixture('plain.pdf') });
+  const box = redactObject({ id: 'r', page: 0, x: 300, y: 400, width: 100, height: 60 });
+  const plain = value<SaveResult>(handle({ id: 2, op: 'save', objects: [], preview: 160 }));
+  const saved = handle({ id: 3, op: 'save', objects: [box], preview: 160 });
+  const { bytes, preview } = value<SaveResult>(saved);
+  expect(plain.preview).not.toBeNull();
+  expect(preview).not.toBeNull();
+  if (!preview || !plain.preview) return;
+  expect(Math.max(preview.width, preview.height)).toBe(160);
+  expect(saved.transfer).toEqual([bytes.buffer, preview.data.buffer]);
+  // The box is a black rectangle in the preview, and not in the file's own first page without it.
+  const at = (r: RenderedPage, x: number, y: number) => ({ x: Math.floor(x * r.scale), y: Math.floor(y * r.scale), w: Math.max(2, Math.floor(20 * r.scale)), h: Math.max(2, Math.floor(20 * r.scale)) });
+  expect(hasDarkPixelIn(preview, at(preview, 330, 420))).toBe(true);
+  expect(hasDarkPixelIn(plain.preview, at(plain.preview, 330, 420))).toBe(false);
+  // It is what the saved file renders as.
+  const doc = new PDFDocument(bytes);
+  try {
+    const own = renderPage(doc, 0, preview.scale);
+    expect(own.width).toBe(preview.width);
+    expect(own.height).toBe(preview.height);
+    expect(Buffer.from(own.data).equals(Buffer.from(preview.data))).toBe(true);
+  } finally {
+    doc.destroy();
+  }
+});
+
+test('asking for a preview never changes the saved bytes', () => {
+  for (const name of ['plain.pdf', 'form.pdf', 'edit.pdf', 'rotated.pdf']) {
+    const handle = createDispatcher();
+    handle({ id: 1, op: 'open', bytes: fixture(name) });
+    const objects = [boxOn('b', 'Hello')];
+    const files: Record<string, Uint8Array> = {};
+    for (const f of fontsFor(objects)) files[f.key] = new Uint8Array(readFileSync(PUBLIC + f.url));
+    value(handle({ id: 2, op: 'fonts', files }));
+    const without = value<SaveResult>(handle({ id: 3, op: 'save', objects })).bytes;
+    const withPreview = value<SaveResult>(handle({ id: 4, op: 'save', objects, preview: 160 }));
+    expect(withPreview.preview, name).not.toBeNull();
+    expect(Buffer.from(withPreview.bytes).equals(Buffer.from(without)), name).toBe(true);
+  }
+});
+
+test('asking for a preview never changes the bytes of a save with form values, or a flattened one', () => {
+  const fields = [{ id: 'field:name', type: 'field' as const, name: 'name', value: 'Previewed' }];
+  const cases: [string, { fields?: typeof fields; flatten?: boolean }][] = [
+    ['values', { fields }],
+    ['flattened', { fields, flatten: true }],
+  ];
+  for (const [name, form] of cases) {
+    const handle = createDispatcher();
+    handle({ id: 1, op: 'open', bytes: fixture('form.pdf') });
+    const without = value<SaveResult>(handle({ id: 2, op: 'save', objects: [], ...form })).bytes;
+    const withPreview = value<SaveResult>(handle({ id: 3, op: 'save', objects: [], ...form, preview: 160 }));
+    expect(withPreview.preview, name).not.toBeNull();
+    expect(Buffer.from(withPreview.bytes).equals(Buffer.from(without)), name).toBe(true);
+  }
 });
 
 test('keeps a password-protected document open for unlock and allows retries', () => {
@@ -104,7 +165,7 @@ function saveWith(handle: Dispatcher, objects: PageObject[]): Uint8Array {
   const files: Record<string, Uint8Array> = {};
   for (const f of fontsFor(objects)) files[f.key] = new Uint8Array(readFileSync(PUBLIC + f.url));
   value(handle({ id: 90, op: 'fonts', files }));
-  return value<Uint8Array>(handle({ id: 91, op: 'save', objects }));
+  return value<SaveResult>(handle({ id: 91, op: 'save', objects })).bytes;
 }
 
 test('restore without a document is an error response', () => {
@@ -254,7 +315,7 @@ test('save carries form values and the flatten flag to the saved file', () => {
   const handle = createDispatcher();
   value(handle({ id: 1, op: 'open', bytes: fixture('form.pdf') }));
   const fields = [{ id: 'field:name', type: 'field' as const, name: 'name', value: 'Dispatched' }];
-  const filled = value<Uint8Array>(handle({ id: 2, op: 'save', objects: [], fields }));
+  const filled = value<SaveResult>(handle({ id: 2, op: 'save', objects: [], fields })).bytes;
   const text = (bytes: Uint8Array) => {
     const doc = new PDFDocument(bytes);
     try {
@@ -270,7 +331,7 @@ test('save carries form values and the flatten flag to the saved file', () => {
   };
   expect(text(filled)).toMatchObject({ form: true });
   expect(text(filled).content).toContain('(Dispatched) Tj');
-  const flat = value<Uint8Array>(handle({ id: 3, op: 'save', objects: [], fields, flatten: true }));
+  const flat = value<SaveResult>(handle({ id: 3, op: 'save', objects: [], fields, flatten: true })).bytes;
   expect(text(flat).form).toBe(false);
   expect(text(flat).content).toContain('Dispatched');
 });

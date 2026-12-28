@@ -8,7 +8,8 @@ import { findRestorable, pageGeometry, removeRecords, stripPages } from './recor
 import { direct, numberOf } from './pdfobj';
 import { cutIds } from './removal';
 import { isTagged, TaggingError } from './structure';
-import { isRedact, type DocInfo, type FormValue, type OpenOutcome, type PageObject, type PageSize, type TextObject, type XfaKind } from './types';
+import { renderPage } from './render';
+import { isRedact, type DocInfo, type FormValue, type OpenOutcome, type PageObject, type PageSize, type RenderedPage, type TextObject, type XfaKind } from './types';
 
 /** Full rewrite: drops earlier revisions, unused objects and any encryption. Never incremental. */
 const SAVE_OPTIONS = 'garbage=compact,compress,encrypt=none';
@@ -113,6 +114,24 @@ export function saveWithObjects(
   form: { fields?: FormValue[]; flatten?: boolean } = {},
   embedded: Map<string, Font> = new Map(),
 ): Uint8Array {
+  return saveWithPreview(original, objects, fonts, restored, images, form, embedded).bytes;
+}
+
+/**
+ * `saveWithObjects`, and with `preview` (a longer side in pixels) also page 1 of the fresh copy rendered after
+ * everything is drawn and written, before the copy is saved: form fields drawn as written, nothing hidden. The
+ * preview is null when not asked for or when it can't be rendered: a preview never fails a save.
+ */
+export function saveWithPreview(
+  original: Uint8Array,
+  objects: PageObject[],
+  fonts: Map<string, Font>,
+  restored: number[],
+  images: Map<string, Uint8Array>,
+  form: { fields?: FormValue[]; flatten?: boolean } = {},
+  embedded: Map<string, Font> = new Map(),
+  preview?: number,
+): { bytes: Uint8Array; preview: RenderedPage | null } {
   const boxes = objects.filter(isRedact);
   const cut = cutIds(objects);
   // Edited lines of the page's own text, apart: their originals are removed first and they are drawn unrecorded.
@@ -138,7 +157,8 @@ export function saveWithObjects(
       // Edited lines are ordinary page text once saved: untagged and unrecorded, inside the recorded streams of the rest.
       drawObjects(copy, keptEdits, fonts, images, false, false, embedded);
       drawObjects(copy, kept, fonts, images, tag);
-      return savePdf(copy);
+      const shown = preview ? previewOf(copy, preview) : null;
+      return { bytes: savePdf(copy), preview: shown };
     } finally {
       copy.destroy();
     }
@@ -149,6 +169,23 @@ export function saveWithObjects(
     // A structure tree that can't take the boxes never stops a save: draw them untagged, on a fresh copy.
     if (!(e instanceof TaggingError)) throw e;
     return attempt(false);
+  }
+}
+
+/** Page 1 rendered with its longer side `size` pixels, fields drawn (nothing hidden); null when it can't be. */
+function previewOf(doc: PDFDocument, size: number): RenderedPage | null {
+  try {
+    const page = doc.loadPage(0);
+    let longer: number;
+    try {
+      const [x0, y0, x1, y1] = page.getBounds();
+      longer = Math.max(x1 - x0, y1 - y0, 1);
+    } finally {
+      page.destroy();
+    }
+    return renderPage(doc, 0, size / longer);
+  } catch {
+    return null;
   }
 }
 

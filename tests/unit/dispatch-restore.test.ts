@@ -5,7 +5,7 @@ import { expect, test, vi } from 'vitest';
 import { PDFDocument } from 'mupdf';
 import { createDispatcher, type Dispatcher } from '../../src/engine/dispatch';
 import { fontsFor } from '../../src/engine/objects';
-import type { Response } from '../../src/engine/protocol';
+import type { Response, SaveResult } from '../../src/engine/protocol';
 import type { DocInfo, OpenOutcome, PageObject, RenderedPage, RestoreResult } from '../../src/engine/types';
 import { FONT_MENU } from '../../src/text/fonts';
 import { fixture, imageObject, PNG, PNG_HASH, pageText, redPage, sendImages } from './helpers';
@@ -39,7 +39,7 @@ function saveWith(handle: Dispatcher, objects: PageObject[]): Uint8Array {
   const files: Record<string, Uint8Array> = {};
   for (const f of fontsFor(objects)) files[f.key] = new Uint8Array(readFileSync(PUBLIC + f.url));
   value(handle({ id: 90, op: 'fonts', files }));
-  return value<Uint8Array>(handle({ id: 91, op: 'save', objects }));
+  return value<SaveResult>(handle({ id: 91, op: 'save', objects })).bytes;
 }
 
 test('pages stripped before a restore fails are still stripped by later saves', () => {
@@ -94,7 +94,7 @@ test('a restored image saves once with its transparency', () => {
   const first = createDispatcher();
   first({ id: 1, op: 'open', bytes: redPage() });
   sendImages(first, { [PNG_HASH]: PNG.slice() });
-  const saved = value<Uint8Array>(first({ id: 2, op: 'save', objects }));
+  const saved = value<SaveResult>(first({ id: 2, op: 'save', objects })).bytes;
   expect(imageObjects(saved)).toEqual({ images: 2, masked: 1 }); // the colours and their soft mask
 
   // A fresh worker: it has no bytes but those the page gives back.
@@ -106,7 +106,7 @@ test('a restored image saves once with its transparency', () => {
   expect(restoredPages).toEqual([0]);
   expect(pictures.map((i) => i.hash)).toEqual([PNG_HASH]);
   sendImages(handle, Object.fromEntries(pictures.map((i) => [i.hash, i.bytes])));
-  const again = value<Uint8Array>(handle({ id: 3, op: 'save', objects: page.objects }));
+  const again = value<SaveResult>(handle({ id: 3, op: 'save', objects: page.objects })).bytes;
 
   expect(imageObjects(again)).toEqual({ images: 2, masked: 1 });
   expect(Math.abs(again.length - saved.length) / saved.length).toBeLessThan(0.05);

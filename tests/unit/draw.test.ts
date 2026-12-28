@@ -9,7 +9,7 @@ import { postScriptName, stackBalance } from '../../src/engine/draw';
 import { itemMatrix } from '../../src/engine/geometry';
 import { fontsFor } from '../../src/engine/objects';
 import { sha256Hex } from '../../src/engine/sha256';
-import type { Response } from '../../src/engine/protocol';
+import type { Response, SaveResult } from '../../src/engine/protocol';
 import type { DocInfo, OpenOutcome, PageObject, Quad, RenderedPage, TextObject } from '../../src/engine/types';
 import { FONT_MENU, fontFileUrl } from '../../src/text/fonts';
 import { layoutText, type TextStyle } from '../../src/text/layout';
@@ -62,7 +62,7 @@ function opened(name: string, password?: string): Dispatcher {
 function save(handle: Dispatcher, objects: PageObject[]): Uint8Array {
   loadFonts(handle, objects);
   if (objects.some((o) => o.type === 'image')) sendImages(handle);
-  return value<Uint8Array>(handle({ id: 91, op: 'save', objects }));
+  return value<SaveResult>(handle({ id: 91, op: 'save', objects })).bytes;
 }
 
 function saveWith(name: string, objects: PageObject[]): Uint8Array {
@@ -602,7 +602,7 @@ test('an image is upright, not mirrored', () => {
   const handle = createDispatcher();
   value(handle({ id: 1, op: 'open', bytes: redPage() }));
   sendImages(handle, { [hash]: quarter });
-  const bytes = value<Uint8Array>(handle({ id: 2, op: 'save', objects: [imageObject({ image: hash, x: 0, y: 0, width: 200, height: 100 })] }));
+  const bytes = value<SaveResult>(handle({ id: 2, op: 'save', objects: [imageObject({ image: hash, x: 0, y: 0, width: 200, height: 100 })] })).bytes;
   const r = render(reopened(bytes), 1);
   const at = (x: number, y: number) => Array.from(r.data.subarray((y * r.width + x) * 4, (y * r.width + x) * 4 + 3));
   expect(at(50, 25)).toEqual([0, 0, 255]);
@@ -653,7 +653,7 @@ test('PNG keeps its transparency', () => {
   const handle = createDispatcher();
   value(handle({ id: 1, op: 'open', bytes: redPage() }));
   sendImages(handle);
-  const bytes = value<Uint8Array>(handle({ id: 2, op: 'save', objects: [imageObject({ image: PNG_HASH, x: 0, y: 0, width: 200, height: 100 })] }));
+  const bytes = value<SaveResult>(handle({ id: 2, op: 'save', objects: [imageObject({ image: PNG_HASH, x: 0, y: 0, width: 200, height: 100 })] })).bytes;
   const { doc, image } = imageXObject(bytes);
   try {
     expect(image.get('SMask').isNull()).toBe(false);

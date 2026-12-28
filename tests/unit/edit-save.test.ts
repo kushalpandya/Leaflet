@@ -396,8 +396,8 @@ describe('through the dispatcher', () => {
     const obj = edit(runs, 0, '1,250.00', '1,275.00');
     const saved = handle({ id: 3, op: 'save', objects: [obj] }).response;
     if (!saved.ok) throw new Error(saved.error);
-    expect(textOf(saved.value as Uint8Array)).toContain('1,275.00');
-    expect(textOf(saved.value as Uint8Array)).not.toContain('1,250.00');
+    expect(textOf((saved.value as { bytes: Uint8Array }).bytes)).toContain('1,275.00');
+    expect(textOf((saved.value as { bytes: Uint8Array }).bytes)).not.toContain('1,250.00');
 
     const id = 'f'.repeat(32);
     const glyphs = Object.fromEntries([...'1,27.50'].map((c, i) => [c, [i + 1, 500] as [number, number]]));
@@ -450,8 +450,8 @@ describe('a font used only past page 300', () => {
     expect((found.value as { outlines: Record<number, string> }).outlines[gid]).toMatch(/^M/);
     const saved = fresh({ id: 4, op: 'save', objects: [obj] }).response;
     if (!saved.ok) throw new Error(saved.error);
-    expect(textOf(saved.value as Uint8Array, 303)).toContain('Hell');
-    expect(textOf(saved.value as Uint8Array, 303)).not.toContain('Hello');
+    expect(textOf((saved.value as { bytes: Uint8Array }).bytes, 303)).toContain('Hell');
+    expect(textOf((saved.value as { bytes: Uint8Array }).bytes, 303)).not.toContain('Hello');
     fresh({ id: 5, op: 'close' });
 
     // Without the page, the last-resort index of every later page still finds it (once, on this rare miss).

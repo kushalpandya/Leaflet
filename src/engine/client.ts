@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Promise-based RPC from the UI thread to the engine worker.
 import { fontsFor, imagesFor } from './objects';
-import type { Request, Response } from './protocol';
+import type { Request, Response, SaveResult } from './protocol';
 import type { DocInfo, FormValue, OpenOutcome, PageObject, PageRuns, PageText, RenderedPage, RestoreResult, Rule } from './types';
 
 export type WorkerLike = Pick<Worker, 'postMessage' | 'addEventListener' | 'terminate'>;
@@ -161,11 +161,24 @@ export class EngineClient {
    * with an `EngineError` coded `'missing-image'`, without saving. `options.fields` are form values to
    * write into the saved file's fields, `options.flatten` bakes the form into the pages (see `saveWithObjects`).
    */
-  save(
+  async save(
     objects: PageObject[] = [],
     imageBytes: ImageBytes = async () => null,
     options: { fields?: FormValue[]; flatten?: boolean } = {},
   ): Promise<Uint8Array> {
+    return (await this.saveWithPreview(objects, imageBytes, options)).bytes;
+  }
+
+  /**
+   * `save`, and with `options.preview` (a longer side in pixels) also page 1 of the saved document rendered
+   * by the engine (fields as written, nothing hidden): `preview` is null when not asked for or when it
+   * couldn't be rendered.
+   */
+  saveWithPreview(
+    objects: PageObject[] = [],
+    imageBytes: ImageBytes = async () => null,
+    options: { fields?: FormValue[]; flatten?: boolean; preview?: number } = {},
+  ): Promise<SaveResult> {
     const needed = fontsFor(objects);
     const missing = needed.filter((f) => !this.fontLoads.has(f.key));
     if (missing.length > 0) {
@@ -196,7 +209,8 @@ export class EngineClient {
     const call: Call = { op: 'save', objects };
     if (options.fields) call.fields = options.fields;
     if (options.flatten) call.flatten = true;
-    const save = () => this.call<Uint8Array>(call);
+    if (options.preview) call.preview = options.preview;
+    const save = () => this.call<SaveResult>(call);
     const waits = [...needed.map((f) => this.fontLoads.get(f.key)!), ...hashes.map((h) => this.imageLoads.get(h)!)];
     if (waits.length === 0) return save();
     // Every save waits for each font and picture it needs, including loads another save started.

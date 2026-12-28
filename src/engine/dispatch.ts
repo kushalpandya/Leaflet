@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Turns protocol requests into calls on the engine modules. Runs inside the worker, tested in Node.
 import { Font, type PDFDocument } from 'mupdf';
-import { openPdf, savePdf, saveWithObjects, unlockForm } from './document';
+import { openPdf, savePdf, saveWithPreview, unlockForm } from './document';
 import { postScriptName } from './draw';
 import { pageText } from './pagetext';
 import { pageRules } from './rules';
@@ -10,7 +10,7 @@ import { layoutOf } from './objects';
 import { newPictureLedger, readPictures, stripPages } from './record';
 import type { PageObject, RestoreResult } from './types';
 import { renderPage } from './render';
-import { errorMessage, type Request, type Response } from './protocol';
+import { errorMessage, type Request, type Response, type SaveResult } from './protocol';
 
 export type Handled = { response: Response; transfer: Transferable[] };
 /**
@@ -126,8 +126,17 @@ export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDoc
         return { value: page, transfer: [page.data.buffer] };
       }
       case 'save': {
-        const bytes = saveWithObjects(savableOriginal(), request.objects, fonts, restored, images, { fields: request.fields, flatten: request.flatten }, embeddedFor(request.objects));
-        return { value: bytes, transfer: [bytes.buffer] };
+        const result: SaveResult = saveWithPreview(
+          savableOriginal(),
+          request.objects,
+          fonts,
+          restored,
+          images,
+          { fields: request.fields, flatten: request.flatten },
+          embeddedFor(request.objects),
+          request.preview,
+        );
+        return { value: result, transfer: result.preview ? [result.bytes.buffer, result.preview.data.buffer] : [result.bytes.buffer] };
       }
       case 'restore': {
         const open = current();

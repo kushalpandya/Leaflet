@@ -4,7 +4,7 @@ import type { EngineClient } from '../engine/client';
 import type { PageSize, RenderedPage } from '../engine/types';
 
 /** The thumbnail's longer side, in pixels. */
-const THUMBNAIL_SIZE = 160;
+export const THUMBNAIL_SIZE = 160;
 
 /**
  * Renders the open document's first page with its longer side THUMBNAIL_SIZE pixels and encodes
@@ -15,10 +15,11 @@ const THUMBNAIL_SIZE = 160;
 export async function makeThumbnail(engine: EngineClient, firstPage: PageSize): Promise<Blob> {
   const scale = THUMBNAIL_SIZE / Math.max(firstPage.width, firstPage.height, 1);
   const rendered = await engine.render(0, scale, undefined, true);
-  return encode(rendered);
+  return encodeThumbnail(rendered);
 }
 
-async function encode({ width, height, data }: RenderedPage): Promise<Blob> {
+/** Encodes a rendered page (see `THUMBNAIL_SIZE`) as WebP, or PNG where the browser can't encode WebP. */
+export async function encodeThumbnail({ width, height, data }: RenderedPage): Promise<Blob> {
   const image = new ImageData(new Uint8ClampedArray(data), width, height);
   // OffscreenCanvas.convertToBlob is missing on older Safari: a document canvas there.
   if (typeof OffscreenCanvas !== 'undefined' && 'convertToBlob' in OffscreenCanvas.prototype) {

@@ -4,7 +4,9 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { test, expect } from '@playwright/test';
 import { PDFDocument } from 'mupdf';
-import { currentAddress, openFixture, scrollToPage } from './helpers';
+import { currentAddress, openBytes, openFixture, scrollToPage } from './helpers';
+import { saveWithObjects } from '../../src/engine/document';
+import type { ShapeObject } from '../../src/engine/types';
 
 type Page = import('@playwright/test').Page;
 type BrowserContext = import('@playwright/test').BrowserContext;
@@ -1323,6 +1325,113 @@ test.describe('edits', () => {
       await expect.poll(async () => (await objects(page)).map((o) => o.text)).toEqual(['Drawn once']);
       expect((await currentAddress(page))?.id).toBe(address?.id);
       expect(await storedRecents(page)).toHaveLength(1);
+    });
+
+    /** Dark pixels (every channel under 64) in the first stored thumbnail, decoded in the page; -1 when there is none. */
+    const thumbnailInk = (page: Page) =>
+      page.evaluate(
+        () =>
+          new Promise<number>((resolve, reject) => {
+            const request = indexedDB.open('leaflet');
+            request.onerror = () => reject(request.error);
+            request.onsuccess = () => {
+              const db = request.result;
+              const all = db.transaction('thumbnails').objectStore('thumbnails').getAll();
+              all.onerror = () => reject(all.error);
+              all.onsuccess = async () => {
+                db.close();
+                const row = all.result[0] as { type: string; data: Blob | ArrayBuffer } | undefined;
+                if (!row) return resolve(-1);
+                const bitmap = await createImageBitmap(row.data instanceof Blob ? row.data : new Blob([row.data], { type: row.type }));
+                const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+                const context = canvas.getContext('2d')!;
+                context.drawImage(bitmap, 0, 0);
+                const { data } = context.getImageData(0, 0, bitmap.width, bitmap.height);
+                let dark = 0;
+                for (let i = 0; i < data.length; i += 4) if (data[i] < 64 && data[i + 1] < 64 && data[i + 2] < 64) dark++;
+                resolve(dark);
+              };
+            };
+          }),
+      );
+
+    /** Draws a large Redact box on page 1 with the mouse. */
+    async function drawRedaction(page: Page): Promise<void> {
+      const bar = page.getByRole('toolbar', { name: 'Document toolbar' });
+      await bar.getByRole('button', { name: 'Redact', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Redact', exact: true }).click();
+      const scale = Number(await page.locator('[data-page="0"] [data-scale]').getAttribute('data-scale'));
+      const rect = (await page.locator('[data-page="0"]').boundingBox())!;
+      await page.mouse.move(rect.x + 300 * scale, rect.y + 300 * scale);
+      await page.mouse.down();
+      await page.mouse.move(rect.x + 400 * scale, rect.y + 360 * scale, { steps: 5 });
+      await page.mouse.move(rect.x + 500 * scale, rect.y + 420 * scale, { steps: 5 });
+      await page.mouse.up();
+      await expect(page.locator('[data-item-type="redact"]')).toHaveCount(1);
+    }
+
+    async function saveThroughWarning(page: Page): Promise<void> {
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
+      const warning = page.getByRole('dialog', { name: 'Save with redactions?' });
+      await warning.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect(warning).toHaveCount(0);
+    }
+
+    test('after a save that keeps the original, the list thumbnail shows the saved page', async ({ page }, info) => {
+      test.skip(!!info.project.use.hasTouch, 'the box is drawn with the mouse');
+      await openStored(page, 'plain.pdf');
+      await expect.poll(() => thumbnailInk(page)).toBeGreaterThanOrEqual(0);
+      const before = await thumbnailInk(page);
+      await drawRedaction(page);
+      await saveThroughWarning(page);
+      await expect.poll(() => dirty(page)).toBe(false);
+      // The entry still holds the original bytes (the box is kept as an edit): the thumbnail is the saved page.
+      await expect.poll(() => storedRow(page)).toMatchObject({ savedSha256: expect.stringMatching(/^[0-9a-f]{64}$/), hasThumbnail: true });
+      await expect.poll(() => thumbnailInk(page)).toBeGreaterThan(before + 300);
+    });
+
+    test('after a save that replaces the stored bytes, the list thumbnail shows the saved page', async ({ page }, info) => {
+      test.skip(!!info.project.use.hasTouch, 'the box is drawn with the mouse');
+      await openStored(page, 'plain.pdf');
+      await expect.poll(() => thumbnailInk(page)).toBeGreaterThanOrEqual(0);
+      const before = await thumbnailInk(page);
+      await breakEditsStore(page);
+      await drawRedaction(page);
+      await saveThroughWarning(page);
+      await expect.poll(() => storedRow(page)).toMatchObject({ savedSha256: null, hasThumbnail: true });
+      await expect.poll(() => thumbnailInk(page)).toBeGreaterThan(before + 300);
+    });
+
+    test('opening a saved file as a new entry makes its thumbnail with the boxes it holds', async ({ page }) => {
+      const box: ShapeObject = {
+        id: 'sq',
+        type: 'shape',
+        kind: 'rectangle',
+        page: 0,
+        x: 100,
+        y: 100,
+        width: 300,
+        height: 300,
+        rotation: 0,
+        stroke: '#000000',
+        thickness: 2,
+        fill: '#000000',
+      };
+      const original = new Uint8Array(readFileSync(fileURLToPath(new URL('../fixtures/out/plain.pdf', import.meta.url))));
+      const saved = saveWithObjects(original, [box], new Map(), [], new Map());
+      await openBytes(page, 'plain.pdf', original);
+      await expect(toolbarName(page, 'plain.pdf')).toBeVisible();
+      await expect.poll(async () => (await storedRecents(page))[0]?.hasThumbnail).toBe(true);
+      const plain = await thumbnailInk(page);
+      await page.getByRole('button', { name: 'Back to start' }).click();
+      await page.getByRole('button', { name: 'Clear all' }).click();
+      await expect.poll(async () => (await storedRecents(page)).length).toBe(0);
+      // Its record gives the square back as a box, which the engine takes out of the page: the thumbnail is made before that.
+      await openBytes(page, 'plain.pdf', saved);
+      await expect(toolbarName(page, 'plain.pdf')).toBeVisible();
+      await expect.poll(async () => (await objects(page)).map((o) => o.id)).toHaveLength(1);
+      await expect.poll(async () => (await storedRecents(page))[0]?.hasThumbnail).toBe(true);
+      await expect.poll(() => thumbnailInk(page)).toBeGreaterThan(plain + 1000);
     });
 
     test('a save whose edits cannot be stored keeps the saved file instead', async ({ page }) => {

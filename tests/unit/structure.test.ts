@@ -6,7 +6,7 @@ import { PDFDocument, type PDFObject } from 'mupdf';
 import { savePdf } from '../../src/engine/document';
 import { createDispatcher, type Dispatcher } from '../../src/engine/dispatch';
 import { fontsFor } from '../../src/engine/objects';
-import type { Response } from '../../src/engine/protocol';
+import type { Response, SaveResult } from '../../src/engine/protocol';
 import { isTagged } from '../../src/engine/structure';
 import type { DocInfo, OpenOutcome, PageObject, RestoreResult, TextObject } from '../../src/engine/types';
 import { FONT_MENU } from '../../src/text/fonts';
@@ -30,7 +30,7 @@ function save(handle: Dispatcher, objects: PageObject[]): Uint8Array {
   const files: Record<string, Uint8Array> = {};
   for (const f of fontsFor(objects)) files[f.key] = new Uint8Array(readFileSync(PUBLIC + f.url));
   value(handle({ id: 90, op: 'fonts', files }));
-  return value<Uint8Array>(handle({ id: 91, op: 'save', objects }));
+  return value<SaveResult>(handle({ id: 91, op: 'save', objects })).bytes;
 }
 
 function open(bytes: Uint8Array): { handle: Dispatcher; info: DocInfo } {

@@ -7,7 +7,7 @@ import { PDFDocument, PDFObject } from 'mupdf';
 import { savePdf } from '../../src/engine/document';
 import { createDispatcher, type Dispatcher } from '../../src/engine/dispatch';
 import { fontsFor } from '../../src/engine/objects';
-import type { Response } from '../../src/engine/protocol';
+import type { Response, SaveResult } from '../../src/engine/protocol';
 import { findRestorable, jpegSize, rawMax, RECORD_HEAD_MAX, RECORD_MAX_BYTES, RECORD_TAIL_MAX, stripPages } from '../../src/engine/record';
 import type { DocInfo, OpenOutcome, PageObject, RenderedPage, RestoredImage, RestoreResult, TextObject } from '../../src/engine/types';
 import { FONT_MENU } from '../../src/text/fonts';
@@ -37,7 +37,7 @@ function loadFonts(handle: Dispatcher, objects: PageObject[]): void {
 function save(handle: Dispatcher, objects: PageObject[]): Uint8Array {
   loadFonts(handle, objects);
   if (objects.some((o) => o.type === 'image')) sendImages(handle);
-  return value<Uint8Array>(handle({ id: 91, op: 'save', objects }));
+  return value<SaveResult>(handle({ id: 91, op: 'save', objects })).bytes;
 }
 
 /** A dispatcher with `bytes` open (unlocked with `password` if given) and the document's info. */
@@ -1081,7 +1081,7 @@ test('a flattened form saved with a text box reopens with the text box restorabl
   const fields = [{ id: 'field:name', type: 'field' as const, name: 'name', value: 'Flat' }];
   const objects = [box({ page: 0, x: 72, y: 300, text: 'Typed over the form' })];
   loadFonts(handle, objects);
-  const bytes = value<Uint8Array>(handle({ id: 95, op: 'save', objects, fields, flatten: true }));
+  const bytes = value<SaveResult>(handle({ id: 95, op: 'save', objects, fields, flatten: true })).bytes;
   const doc = new PDFDocument(bytes);
   try {
     expect(doc.getTrailer().get('Root', 'AcroForm').isNull()).toBe(true);
