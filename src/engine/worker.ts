@@ -1,38 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Module worker entry. Listens straight away and loads MuPDF (which uses top-level await) in the
 // background, so no message is lost while the engine starts. Requests are answered strictly in the
-// order received: MuPDF is single-threaded and the UI relies on the ordering.
-import type { Dispatcher } from './dispatch';
-import { errorMessage, type Request, type Response } from './protocol';
+// order received (MuPDF is single-threaded and the UI relies on the ordering), with one exception,
+// kept in queue.ts: while the first `runs` request of a document scans fonts, in steps, the `render`
+// requests directly behind it are answered between the steps.
+import type { Request } from './protocol';
+import { createQueue } from './queue';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 const ready = import('./dispatch').then((m) => m.createDispatcher());
-let queue: Promise<void> = Promise.resolve();
 
-scope.addEventListener('message', (event: MessageEvent<Request>) => {
-  const request = event.data;
-  queue = queue
-    .then(async () => {
-      let handle: Dispatcher;
-      try {
-        handle = await ready;
-      } catch (err) {
-        // The engine failed to load, so it never will: tell the client to give up on this worker.
-        const response: Response = { id: request.id, ok: false, error: errorMessage(err), fatal: true };
-        scope.postMessage(response);
-        return;
-      }
-      // The dispatcher never throws; failures come back as ordinary error responses.
-      const { response, transfer } = handle(request);
-      scope.postMessage(response, transfer);
-    })
-    .catch((err) => {
-      // postMessage can throw (a value that can't be cloned, a bad transfer list). Fail this request only: a
-      // rejected queue would skip every later request and leave the app loading for ever.
-      try {
-        scope.postMessage({ id: request.id, ok: false, error: errorMessage(err) } satisfies Response);
-      } catch {
-        // Nothing more can be said for this request; later ones still run.
-      }
-    });
-});
+// A message channel round trip lets queued messages in without the clamping nested timers get.
+const channel = new MessageChannel();
+const ticks: (() => void)[] = [];
+channel.port1.onmessage = () => ticks.shift()?.();
+const tick = (): Promise<void> =>
+  new Promise((resolve) => {
+    ticks.push(resolve);
+    channel.port2.postMessage(null);
+  });
+
+const enqueue = createQueue({ load: ready, post: (response, transfer) => scope.postMessage(response, transfer), tick });
+
+scope.addEventListener('message', (event: MessageEvent<Request>) => enqueue(event.data));

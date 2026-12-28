@@ -789,6 +789,9 @@ export function capFonts(lists: string[][], max = FONTS_MAX): string[][] {
   });
 }
 
+/** How long one `prepareRuns` step may keep scanning pages (at least one page is always read). */
+export const SCAN_SLICE_MS = 30;
+
 /** Reads the other pages of the first 300 for the maps, once. A page that can't be read teaches nothing. */
 function mapOtherPages(fonts: TextFonts, doc: PDFDocument): void {
   if (fonts.othersMapped) return;
@@ -802,6 +805,55 @@ function mapOtherPages(fonts: TextFonts, doc: PDFDocument): void {
       // Skipped.
     }
   }
+}
+
+/**
+ * The font scan `pageRuns` does first, in slices. Each call to the returned step maps glyphs for about
+ * `sliceMs` (at least one page) and returns true once everything is mapped. The order is the one `pageRuns`
+ * uses (the picked page, then pages 0..299 not yet mapped, ascending), so the maps, and so every run, come out
+ * the same whether or not the scan was prepared. A picked page that can't be read stops the scan with the
+ * other pages unmapped (as `pageRuns` throws before reading them); `pageRuns` then fails the same way.
+ * Null when there is nothing left to map.
+ */
+export function prepareRuns(fonts: TextFonts, doc: PDFDocument, index: number, sliceMs = SCAN_SLICE_MS, now: () => number = () => performance.now()): (() => boolean) | null {
+  if (fonts.othersMapped) return null;
+  const count = Math.min(doc.countPages(), SCAN_PAGES);
+  let pickedDone = false;
+  let next = 0;
+  return () => {
+    if (fonts.othersMapped) return true;
+    const started = now();
+    do {
+      if (!pickedDone) {
+        pickedDone = true;
+        if (!fonts.mapped.has(index)) {
+          try {
+            scanPage(fonts, doc, index, false);
+          } catch {
+            // `pageRuns` will meet the same page and fail.
+            return true;
+          }
+        }
+        continue;
+      }
+      if (next >= count) {
+        fonts.othersMapped = true;
+        return true;
+      }
+      const i = next++;
+      if (fonts.mapped.has(i)) continue;
+      try {
+        scanPage(fonts, doc, i, false);
+      } catch {
+        // Skipped.
+      }
+    } while (now() - started < sliceMs);
+    if (next >= count) {
+      fonts.othersMapped = true;
+      return true;
+    }
+    return false;
+  };
 }
 
 /** The candidate font ids for a run: its own program first, then other programs with the same name, most characters first. */

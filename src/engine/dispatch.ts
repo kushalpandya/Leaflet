@@ -5,7 +5,7 @@ import { openPdf, savePdf, saveWithObjects, unlockForm } from './document';
 import { postScriptName } from './draw';
 import { pageText } from './pagetext';
 import { pageRules } from './rules';
-import { TextFonts, fontFor, glyphOutlines, pageRuns } from './runs';
+import { TextFonts, fontFor, glyphOutlines, pageRuns, prepareRuns } from './runs';
 import { layoutOf } from './objects';
 import { newPictureLedger, readPictures, stripPages } from './record';
 import type { PageObject, RestoreResult } from './types';
@@ -13,7 +13,14 @@ import { renderPage } from './render';
 import { errorMessage, type Request, type Response } from './protocol';
 
 export type Handled = { response: Response; transfer: Transferable[] };
-export type Dispatcher = (request: Request) => Handled;
+/**
+ * Answers one request. `prepare(request)` is the part of a request that can be done in slices: for a `runs`
+ * request while the font scan isn't finished, a step function (each call does a little work and returns true
+ * once done); otherwise null. Calling it first leaves the answer unchanged, it only moves the scan's time out
+ * of `handle` so the worker can answer renders between steps. It never throws: a failure ends the preparation
+ * and `handle` then does the work itself, failing as it always did.
+ */
+export type Dispatcher = ((request: Request) => Handled) & { prepare(request: Request): (() => boolean) | null };
 
 /**
  * A handler holding the one open document. It never throws: failures become `{ ok: false }` responses.
@@ -175,7 +182,7 @@ export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDoc
     }
   }
 
-  return (request) => {
+  const handle = (request: Request): Handled => {
     try {
       const { value, transfer } = run(request);
       return { response: { id: request.id, ok: true, value }, transfer };
@@ -183,4 +190,23 @@ export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDoc
       return { response: { id: request.id, ok: false, error: errorMessage(err) }, transfer: [] };
     }
   };
+
+  const prepare = (request: Request): (() => boolean) | null => {
+    if (request.op !== 'runs') return null;
+    try {
+      const step = prepareRuns(textFontsOf(), current(), request.index);
+      if (!step) return null;
+      return () => {
+        try {
+          return step();
+        } catch {
+          return true;
+        }
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  return Object.assign(handle, { prepare });
 }
