@@ -85,6 +85,16 @@ test('restore posts the pages to take the earlier drawing out of', async () => {
   await expect(result).resolves.toBeUndefined();
 });
 
+test('pageRules posts the page and unwraps the rules', async () => {
+  const worker = new FakeWorker();
+  const client = new EngineClient(worker);
+  const result = client.pageRules(2);
+  expect(worker.posted[0].message).toMatchObject({ op: 'rules', index: 2 });
+  const rules = [{ x0: 10, x1: 100, baseline: 50 }];
+  worker.reply({ id: worker.posted[0].message.id, ok: true, value: { rules } });
+  await expect(result).resolves.toEqual(rules);
+});
+
 test('pageText posts the page and unwraps the text', async () => {
   const worker = new FakeWorker();
   const client = new EngineClient(worker);

@@ -194,6 +194,12 @@
     };
   });
 
+  // With the Text tool armed the page's form lines are read ahead (once per page, kept by the session), so the click
+  // that places a box finds them; placing never waits for them.
+  $effect(() => {
+    if (editor.tool === 'text') void session.pageRules(index);
+  });
+
   // A tool disarmed with a draw or stroke in progress (Escape) leaves no preview behind.
   $effect(() => {
     if (editor.tool !== 'shape' && editor.tool !== 'redact') draw = null;
@@ -235,7 +241,7 @@
     }
     const x = pointOf(e).x;
     const y = pointOf(e).y;
-    const id = editor.tool === 'comment' ? placeComment(index, x, y) : placeText(index, x, y);
+    const id = editor.tool === 'comment' ? placeComment(index, x, y) : placeText(index, x, y, !e.altKey);
     if (id === null) return;
     // Focus within the click itself: iOS opens the keyboard only then.
     flushSync();

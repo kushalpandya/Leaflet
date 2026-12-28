@@ -6,7 +6,7 @@ import { PDFDocument } from 'mupdf';
 import { createDispatcher, type Dispatcher } from '../../src/engine/dispatch';
 import { fontsFor } from '../../src/engine/objects';
 import type { Response } from '../../src/engine/protocol';
-import type { DocInfo, OpenOutcome, PageObject, PageText, RenderedPage } from '../../src/engine/types';
+import type { DocInfo, OpenOutcome, PageObject, PageText, RenderedPage, Rule } from '../../src/engine/types';
 import { FONT_MENU } from '../../src/text/fonts';
 import { fixture, hasDarkPixelIn, pageText } from './helpers';
 
@@ -147,6 +147,16 @@ test('the text op answers the page text of the open document, and fails cleanly 
   expect(handle({ id: 5, op: 'text', index: 9 }).response.ok).toBe(false);
   handle({ id: 6, op: 'close' });
   expect(handle({ id: 7, op: 'text', index: 0 }).response.ok).toBe(false);
+});
+
+test('the rules op answers the form lines of the open document, and fails cleanly without one', () => {
+  const handle = createDispatcher();
+  expect(handle({ id: 1, op: 'rules', index: 0 }).response.ok).toBe(false);
+  handle({ id: 2, op: 'open', bytes: fixture('flat-form.pdf') });
+  expect(value<{ rules: Rule[] }>(handle({ id: 3, op: 'rules', index: 0 })).rules).toHaveLength(3);
+  expect(handle({ id: 4, op: 'rules', index: 9 }).response.ok).toBe(false);
+  handle({ id: 5, op: 'close' });
+  expect(handle({ id: 6, op: 'rules', index: 0 }).response.ok).toBe(false);
 });
 
 test('render hides fillable widgets unless showFields is set', () => {

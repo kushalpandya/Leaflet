@@ -2,12 +2,13 @@
 <script lang="ts">
   import { flushSync, untrack } from 'svelte';
   import copy from '../app/copy';
+  import { session } from '../app/session.svelte';
   import { BUBBLE_LINE, BUBBLE_PAD, bubbleSegments, segmentsToSvg } from '../engine/shapes';
   import type { CommentObject, TextObject } from '../engine/types';
   import { fontKey } from '../text/fonts';
   import { ensureFont } from '../text/fontface';
   import { advance, drawableText, hasGlyphs, type LaidLine } from '../text/layout';
-  import { moveTail, moveTo, resize, select, setText, startEditing, endEditing } from './actions';
+  import { moveTail, moveTo, resize, select, setText, snapText, startEditing, endEditing } from './actions';
   import { editor, layoutFor, outerSize } from './editor.svelte';
   import { inputText } from './model.svelte';
 
@@ -316,7 +317,7 @@
   }
 
   // Selecting, dragging and resizing.
-  type Drag = { pointer: number; startX: number; startY: number; x: number; y: number; width: number; tailX: number; tailY: number; moved: boolean; key: string; mode: 'move' | 'left' | 'right' | 'tail' };
+  type Drag = { pointer: number; startX: number; startY: number; x: number; y: number; width: number; tailX: number; tailY: number; moved: boolean; dyPx: number; key: string; mode: 'move' | 'left' | 'right' | 'tail' };
   let drag: Drag | null = null;
   let dragSerial = 0;
   /** A drag just ended on this box: the click that follows isn't a tap. */
@@ -331,7 +332,9 @@
   function beginDrag(e: PointerEvent, mode: Drag['mode']) {
     const width = obj.width ?? layout.width;
     const tail = obj.type === 'comment' ? { x: obj.tailX, y: obj.tailY } : { x: 0, y: 0 };
-    drag = { pointer: e.pointerId, startX: e.clientX, startY: e.clientY, x: obj.x, y: obj.y, width, tailX: tail.x, tailY: tail.y, moved: false, key: `${mode}:${obj.id}:${++dragSerial}`, mode };
+    // Reading the page's form lines now means a drop that ends a drag can snap to them.
+    if (mode === 'move' && obj.type === 'text') void session.pageRules(obj.page);
+    drag = { pointer: e.pointerId, startX: e.clientX, startY: e.clientY, x: obj.x, y: obj.y, width, tailX: tail.x, tailY: tail.y, moved: false, dyPx: 0, key: `${mode}:${obj.id}:${++dragSerial}`, mode };
     (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
   }
 
@@ -374,6 +377,7 @@
     const dyPx = e.clientY - d.startY;
     if (!d.moved && Math.hypot(dxPx, dyPx) < DRAG_SLOP) return;
     d.moved = true;
+    d.dyPx = dyPx;
     editor.dragging = true;
     const dx = dxPx / scale;
     const dy = dyPx / scale;
@@ -403,6 +407,9 @@
     drag = null;
     editor.dragging = false;
     dragged = d.moved;
+    // The drop snaps to a form line near it, as part of the drag's one undo step (not on cancel). Only a drag that
+    // ended off its starting height snaps: sliding a box sideways never makes it jump. Alt or Option held at the drop skips it.
+    if (d.moved && d.mode === 'move' && d.dyPx !== 0 && e.type === 'pointerup' && !e.altKey) snapText(obj.id, d.key);
   }
 
   function onclick(e: MouseEvent) {

@@ -4,6 +4,7 @@ import { Font, type PDFDocument } from 'mupdf';
 import { openPdf, savePdf, saveWithObjects, unlockForm } from './document';
 import { postScriptName } from './draw';
 import { pageText } from './pagetext';
+import { pageRules } from './rules';
 import { newPictureLedger, readPictures, stripPages } from './record';
 import type { RestoreResult } from './types';
 import { renderPage } from './render';
@@ -122,6 +123,8 @@ export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDoc
       }
       case 'text':
         return { value: { text: pageText(current(), request.index) }, transfer: [] };
+      case 'rules':
+        return { value: { rules: pageRules(current(), request.index) }, transfer: [] };
       case 'fonts':
         for (const [key, bytes] of Object.entries(request.files)) {
           // Named by its PostScript name, which becomes its BaseFont in saved PDFs.

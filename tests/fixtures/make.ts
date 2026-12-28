@@ -535,6 +535,24 @@ function markup(): PDFDocument {
   return doc;
 }
 
+/**
+ * A flat form, for snapping: A4, Helvetica 12 pt. `Name: ` then 20 underscores at x 72, baseline user y 700;
+ * `Address:` at baseline 650 with a stroked line (0.75 w, 140 to 400 at y 648); a thin filled rectangle
+ * (72 598 300 1); and three lines that are not rules: a short one (18 pt), a thick one (6 w) and a vertical one.
+ */
+function flatForm(): PDFDocument {
+  const content = [
+    `BT /F1 12 Tf 72 700 Td (Name: ${'_'.repeat(20)}) Tj ET`,
+    'BT /F1 12 Tf 72 650 Td (Address:) Tj ET',
+    '0.75 w 140 648 m 400 648 l S',
+    '72 598 300 1 re f',
+    '0.5 w 72 550 m 90 550 l S',
+    '6 w 72 500 m 300 500 l S',
+    '0.5 w 450 400 m 450 700 l S',
+  ].join('\n');
+  return withContent(content);
+}
+
 export function makeFixtures(): void {
   mkdirSync(OUT, { recursive: true });
   const plainBytes = save(plain(), 'compress');
@@ -561,6 +579,7 @@ export function makeFixtures(): void {
   write('owner-restricted.pdf', save(plain(), 'encrypt=aes-128,owner-password=own2,permissions=-3904'));
   write('signed.pdf', save(signed(), 'compress'));
   write('form.pdf', save(form(), 'compress'));
+  write('flat-form.pdf', save(flatForm(), 'compress'));
   write('form-hybrid.pdf', save(formHybrid(), 'compress'));
   write('xfa-dynamic.pdf', save(xfaDynamic(), 'compress'));
   write('xfa-hybrid.pdf', save(xfaHybrid(), 'compress'));

@@ -46,8 +46,9 @@ import { prepareImage, prepareSignaturePhoto, type PreparedImage } from '../imag
 import { newDocId } from '../recents/address';
 import { getImage, putImage, rememberSignature, forgetSignature, type RememberedSignature } from '../recents/store';
 import { inputText, layoutText, type TextStyle } from '../text/layout';
-import { editor, outerSize, typingKey, type Tool } from './editor.svelte';
+import { editor, layoutFor, outerSize, typingKey, type Tool } from './editor.svelte';
 import { newTextObject } from './model.svelte';
+import { snapDrop, snapPlacement } from './snap';
 
 // Defined in engine/objects.ts, which the worker can import; the format row imports them from here.
 export { SIZE_MAX, SIZE_MIN };
@@ -121,12 +122,20 @@ export function fitOnPage(obj: TextObject | CommentObject): Pick<TextObject, 'x'
   };
 }
 
-/** A new empty box at `x, y` on `page`, being typed in. The tool returns to Select unless it was kept. */
-export function placeText(page: number, x: number, y: number): string {
+/**
+ * A new empty box at `x, y` on `page`, being typed in. The tool returns to Select unless it was kept. Where the page's
+ * form lines are already known (`session.peekRules`: placing never waits for them) and the click is on or just above
+ * one, the box's first baseline goes onto that line instead (`snapPlacement`); `snap` false (Alt or Option held) places it
+ * exactly at the click.
+ */
+export function placeText(page: number, x: number, y: number, snap = true): string {
   endEditing();
   const { style, color } = editor.lastStyle;
   const obj = { ...newTextObject(page, x, y), style: { ...style }, color };
-  const at = clampToPage(obj, x, y);
+  const rules = snap ? session.peekRules(page) : null;
+  const layout = layoutFor(obj);
+  const target = rules ? snapPlacement(rules, x, y, layout.lineHeight) : null;
+  const at = clampToPage(obj, x, target === null ? y : target - layout.ascent);
   const placed = { ...obj, ...at };
   session.edits.add(placed, typingKey(placed.id));
   editor.selected = placed.id;
@@ -801,6 +810,23 @@ export function moveTo(id: string, x: number, y: number, mergeKey: string): void
   }
   if (obj.type !== 'text' && obj.type !== 'comment') return;
   session.edits.update(id, clampToPage(obj, x, y), mergeKey);
+}
+
+/**
+ * Puts the first baseline of text box `id` on a form line when it is within `SNAP` of one (`snapDrop`), as the last
+ * part of a drag: `mergeKey` is the drag's, so the snap and the drag are one undo step. Does nothing for anything
+ * but a text box, while the page's lines aren't known (`session.peekRules`), or when no line is near. Nudges never call it.
+ */
+export function snapText(id: string, mergeKey: string): void {
+  const obj = objectById(id);
+  if (!obj || obj.type !== 'text') return;
+  const rules = session.peekRules(obj.page);
+  if (!rules) return;
+  const { ascent } = layoutFor(obj);
+  const target = snapDrop(rules, obj.x, obj.y + ascent);
+  if (target === null) return;
+  const { y } = clampToPage(obj, obj.x, target - ascent);
+  if (y !== obj.y) session.edits.update(id, { y }, mergeKey);
 }
 
 /**

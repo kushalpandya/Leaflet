@@ -248,3 +248,9 @@ export function isTextual(o: PageObject): o is TextObject | CommentObject {
  * lower right) in page view space.
  */
 export type PageText = { lines: { chars: string[]; quads: number[] }[] };
+
+/**
+ * A line on a flat form that text can sit on, in page view space: it spans `x0` to `x1` and `baseline` is where
+ * the baseline of a line of text goes to sit on it (see `pageRules`, `snapPlacement`).
+ */
+export type Rule = { x0: number; x1: number; baseline: number };

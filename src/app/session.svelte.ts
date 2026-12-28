@@ -9,7 +9,7 @@ import { EditModel } from '../edit/model.svelte';
 import { createEngine, EngineError, type EngineClient } from '../engine/client';
 import { imagesFor } from '../engine/objects';
 import { cutIds } from '../engine/removal';
-import { isRedact, type DocInfo, type FormField, type OpenOutcome, type PageObject, type PageText, type RestoredImage } from '../engine/types';
+import { isRedact, type DocInfo, type FormField, type OpenOutcome, type PageObject, type PageText, type RestoredImage, type Rule } from '../engine/types';
 import type { PreparedImage } from '../images/prepare';
 import {
   canShareFiles,
@@ -134,6 +134,8 @@ class Session {
   #noTextToMark = $state(false);
   /** The open document's pages' text for marking, by page: promises, so two presses on one page share one read. */
   #pageTexts = new Lru<number, Promise<PageText>>(PAGE_TEXT_CACHE);
+  /** Each page's form lines: the read, and the lines once it has resolved (for `peekRules`). */
+  #pageRules = new Lru<number, { promise: Promise<Rule[]>; rules: Rule[] | null }>(PAGE_TEXT_CACHE);
   /** Pictures whose write to storage failed (a reload would lose them), until a later write of the same one succeeds. */
   #failedImages = $state.raw<ReadonlySet<string>>(new Set());
   /** The document that couldn't be stored for lack of space, or null. */
@@ -924,6 +926,38 @@ class Session {
     return read;
   }
 
+  /**
+   * The lines of page `index` (0-based) that added text snaps to, read once per page and kept for the last
+   * `PAGE_TEXT_CACHE` pages of this document. Callers fire and forget (a press prepares the next placing); a read
+   * that fails (no engine, the worker's refusal) gives no rules and isn't kept, so the next ask tries again.
+   */
+  pageRules(index: number): Promise<Rule[]> {
+    const engine = this.#engine;
+    if (!engine || this.#state.kind !== 'ready') return Promise.resolve([]);
+    const cached = this.#pageRules.get(index);
+    if (cached) return cached.promise;
+    const cache = this.#pageRules;
+    const entry: { promise: Promise<Rule[]>; rules: Rule[] | null } = { promise: Promise.resolve([]), rules: null };
+    entry.promise = engine.pageRules(index).then(
+      (rules) => {
+        // A read that outlived its document (the cache was cleared) is not kept.
+        if (cache.peek(index) === entry) entry.rules = rules;
+        return rules;
+      },
+      () => {
+        if (cache.peek(index) === entry) cache.delete(index);
+        return [];
+      },
+    );
+    cache.set(index, entry);
+    return entry.promise;
+  }
+
+  /** The rules of page `index` if they have been read, else null: placing never waits for the engine. */
+  peekRules(index: number): Rule[] | null {
+    return this.#pageRules.peek(index)?.rules ?? null;
+  }
+
   /** Reads the pictures the shown objects name from storage (those not in memory already). */
   #loadImages(): void {
     void images.load(imagesFor([...this.#edits.objects]));
@@ -963,6 +997,7 @@ class Session {
     this.#noInkFound = false;
     this.#noTextToMark = false;
     this.#pageTexts.clear();
+    this.#pageRules.clear();
     this.#failedImages = new Set();
     images.reset();
     this.#notRemembered = null;

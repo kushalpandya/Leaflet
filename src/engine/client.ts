@@ -2,7 +2,7 @@
 // Promise-based RPC from the UI thread to the engine worker.
 import { fontsFor, imagesFor } from './objects';
 import type { Request, Response } from './protocol';
-import type { DocInfo, FormValue, OpenOutcome, PageObject, PageText, RenderedPage, RestoreResult } from './types';
+import type { DocInfo, FormValue, OpenOutcome, PageObject, PageText, RenderedPage, RestoreResult, Rule } from './types';
 
 export type WorkerLike = Pick<Worker, 'postMessage' | 'addEventListener' | 'terminate'>;
 
@@ -173,6 +173,11 @@ export class EngineClient {
   /** The characters of page `index` (0-based) and their quads, for marking text. */
   async pageText(index: number): Promise<PageText> {
     return (await this.call<{ text: PageText }>({ op: 'text', index })).text;
+  }
+
+  /** The lines on page `index` (0-based) that text can sit on (see `pageRules`), for snapping added text. */
+  async pageRules(index: number): Promise<Rule[]> {
+    return (await this.call<{ rules: Rule[] }>({ op: 'rules', index })).rules;
   }
 
   /** Hands the worker font files by fontKey. The bytes are transferred. Keys it already has are ignored. */
