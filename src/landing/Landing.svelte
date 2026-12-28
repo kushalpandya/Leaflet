@@ -37,14 +37,6 @@
     { title: copy.chipOfflineTitle, body: copy.chipOfflineBody, icon: 'offline' },
   ] as const;
 
-  const steps = [copy.howStep1, copy.howStep2, copy.howStep3];
-
-  // Scrolls to How it works without touching the address fragment, which names the open document.
-  function showHow(event: MouseEvent) {
-    event.preventDefault();
-    const smooth = !matchMedia('(prefers-reduced-motion: reduce)').matches;
-    document.getElementById('how')?.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' });
-  }
 </script>
 
 <div class="landing">
@@ -63,7 +55,6 @@
       <span class="wordmark">{copy.brand}</span>
     </div>
     <nav class="links">
-      <a class="how-link" href="#how" onclick={showHow}>{copy.navHowItWorks}</a>
       <a href={SOURCE_URL} target="_blank" rel="noopener noreferrer">{copy.sourceLink}</a>
     </nav>
   </header>
@@ -121,39 +112,17 @@
       {/each}
     </ul>
 
-    <section class="how" id="how" aria-labelledby="how-title">
-      <h2 id="how-title">{copy.howTitle}</h2>
-      <ol class="steps">
-        {#each steps as step, i (step)}
-          <li class="step">
-            <span class="step-number" aria-hidden="true">{i + 1}</span>
-            <span class="step-text">{step}</span>
-          </li>
-        {/each}
-      </ol>
-
-      <div class="panels">
-        <div class="panel privacy">
-          <span class="panel-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="22" height="22" focusable="false">
-              <path d="M12 3.5 5 6.2v5.3c0 4.3 2.9 7.6 7 9 4.1-1.4 7-4.7 7-9V6.2Z" />
-              <path d="m9 12 2.2 2.2L15.2 10" />
-            </svg>
-          </span>
-          <h3>{copy.privacyTitle}</h3>
-          <p>{copy.privacyBody}</p>
-          <p>{copy.privacyRecent}</p>
-          <p>{copy.privacySignatures}</p>
-        </div>
-        <div class="panel soon">
-          <h3>{copy.soonTitle}</h3>
-          <ul class="tools">
-            {#each copy.soonTools as tool (tool)}
-              <li>{tool}</li>
-            {/each}
-          </ul>
-        </div>
-      </div>
+    <section class="privacy" aria-labelledby="privacy-title">
+      <span class="panel-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="22" height="22" focusable="false">
+          <path d="M12 3.5 5 6.2v5.3c0 4.3 2.9 7.6 7 9 4.1-1.4 7-4.7 7-9V6.2Z" />
+          <path d="m9 12 2.2 2.2L15.2 10" />
+        </svg>
+      </span>
+      <h2 id="privacy-title">{copy.privacyTitle}</h2>
+      <p>{copy.privacyBody}</p>
+      <p>{copy.privacyRecent}</p>
+      <p>{copy.privacySignatures}</p>
     </section>
   </main>
 
@@ -271,13 +240,6 @@
 
   .links a:last-child {
     margin-right: -0.75rem;
-  }
-
-  /* No room for both links on the narrowest phones; How it works is just below anyway. */
-  @media (max-width: 379.98px) {
-    .how-link {
-      display: none !important;
-    }
   }
 
   /* Hero */
@@ -424,80 +386,24 @@
     color: var(--muted);
   }
 
-  /* How it works */
+  /* Privacy */
 
-  .how {
-    margin-top: 5rem;
-    padding-top: 1rem;
-    scroll-margin-top: 1rem;
-  }
-
-  @media (min-width: 768px) {
-    .how {
-      margin-top: 7rem;
-    }
-  }
-
-  h2 {
-    margin: 0;
-    text-align: center;
-    font-size: clamp(1.5rem, 1.2rem + 1.2vw, 2rem);
-    font-weight: 700;
-    letter-spacing: -0.02em;
-  }
-
-  .steps {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
-    gap: 1rem;
-    margin: 2rem 0 0;
-    padding: 0;
-    list-style: none;
-  }
-
-  .step {
-    display: flex;
-    align-items: center;
-    gap: 1rem;
-    padding: 1.25rem;
-    border: 1px solid var(--border);
-    border-radius: 16px;
-    background: var(--surface);
-  }
-
-  .step-number {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: 2.25rem;
-    height: 2.25rem;
-    border-radius: 50%;
-    background: var(--ink);
-    color: var(--on-ink);
-    font-weight: 700;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .step-text {
-    font-weight: 550;
-    line-height: 1.35;
-  }
-
-  .panels {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr));
-    gap: 1rem;
-    margin-top: 1rem;
-  }
-
-  .panel {
+  .privacy {
+    max-width: 40rem;
+    margin: 5rem auto 0;
     padding: 1.5rem;
     border: 1px solid var(--border);
     border-radius: 16px;
     background: var(--surface);
   }
 
-  h3 {
+  @media (min-width: 768px) {
+    .privacy {
+      margin-top: 7rem;
+    }
+  }
+
+  h2 {
     margin: 0;
     font-size: 1.125rem;
     font-weight: 650;
@@ -510,23 +416,6 @@
 
   .privacy p {
     margin: 0.5rem 0 0;
-    color: var(--muted);
-  }
-
-  .tools {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-    margin: 0.875rem 0 0;
-    padding: 0;
-    list-style: none;
-  }
-
-  .tools li {
-    padding: 0.3125rem 0.75rem;
-    border: 1px dashed var(--border);
-    border-radius: 999px;
-    font-size: 0.875rem;
     color: var(--muted);
   }
 

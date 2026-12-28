@@ -3,7 +3,6 @@
 
 const copy = {
   brand: 'Leaflet',
-  navHowItWorks: 'How it works',
   heroTitle: 'Edit PDFs right here. They never leave your device.',
   heroBody: 'Free, private and unlimited. No uploads, no account.',
   dropTitle: 'Drop a PDF on the page',
@@ -16,21 +15,12 @@ const copy = {
   chipLimitsBody: 'Free, no account',
   chipOfflineTitle: 'Offline',
   chipOfflineBody: 'Install it like an app',
-  howTitle: 'How it works',
-  howStep1: 'Open or drop a PDF',
-  howStep2: 'Add text right in your browser',
-  howStep3: 'Save it back to your device',
   privacyTitle: 'Your files stay with you',
   privacyBody:
     'Leaflet runs entirely in your browser. Your files are opened, edited and saved on your device and are never sent anywhere, not even to us.',
   privacyRecent: 'Recent documents are kept in this browser on this device until you remove them.',
   privacySignatures:
     'Signatures you place are remembered in this browser so you can reuse them. Remove them from the Image menu.',
-  soonTitle: 'Coming soon',
-  soonTools: [
-    'Fill forms',
-    'Edit existing text',
-  ],
   footerLicence: 'Free software under the AGPL-3.0 licence',
   footerSelfHost: 'Host your own copy',
   editorBarLabel: 'Document toolbar',

@@ -20,15 +20,13 @@ test('landing shows the hero, drop zone, chips and footer', async ({ page }) => 
   await expect(page.getByText('Free, private and unlimited. No uploads, no account.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Open PDF' })).toBeVisible();
   for (const t of ['Private', 'No limits', 'Offline']) await expect(page.getByText(t, { exact: true })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Coming soon' })).toBeAttached();
-  // Adding text is here now: the steps say so, and it isn't listed as coming.
-  await expect(page.getByText('Add text right in your browser')).toBeAttached();
-  const soon = page.locator('.soon');
-  await expect(soon.getByRole('listitem')).not.toHaveText([/Add text/]);
-  await expect(soon.getByText('Add text')).toHaveCount(0);
-  // So are Whiteout and Redact, shapes, highlighting and drawing.
-  await expect(soon.getByText(/Whiteout|Redact|Shapes|Highlight|draw/)).toHaveCount(0);
-  await expect(soon.getByRole('listitem')).toHaveText(['Fill forms', 'Edit existing text']);
+  // Every tool is built: no Coming soon list, and no How it works section or link.
+  await expect(page.getByRole('heading', { name: 'Coming soon' })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'How it works' })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'How it works' })).toHaveCount(0);
+  // What stays on this device is still said.
+  await expect(page.getByRole('heading', { level: 2, name: 'Your files stay with you' })).toBeAttached();
+  await expect(page.getByText('Recent documents are kept in this browser on this device until you remove them.')).toBeAttached();
   await expect(page.getByRole('link', { name: 'Host your own copy' })).toHaveAttribute(
     'href',
     'https://github.com/kushalpandya/Leaflet#hosting-your-own-copy',
@@ -170,15 +168,6 @@ test('the drop zone ignores clicks while a file is opening', async ({ page }) =>
   await zone.click({ force: true }); // Playwright waits for aria-disabled buttons otherwise
   await page.waitForTimeout(500);
   expect(chose).toBe(false);
-});
-
-test('How it works scrolls without touching the address', async ({ page }) => {
-  await page.goto('/');
-  const before = await page.evaluate(() => history.length);
-  await page.getByRole('link', { name: 'How it works' }).click();
-  await expect(page.getByRole('heading', { level: 2, name: 'How it works' })).toBeInViewport();
-  expect(await page.evaluate(() => location.hash)).toBe('');
-  expect(await page.evaluate(() => history.length)).toBe(before);
 });
 
 test('a picker that fails falls back to the file input', async ({ page }) => {
