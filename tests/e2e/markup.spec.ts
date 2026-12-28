@@ -389,6 +389,42 @@ test('a press on a page with no text shows the notice and marks nothing', async 
   await expect(notice).toHaveCount(0);
 });
 
+test('a page text read that fails says nothing about the page, and the next press reads it again', async ({ page }, info) => {
+  // Answers the engine's `text` requests with an error while `__failTextReads` is set.
+  await page.addInitScript(() => {
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (this: Worker, message: unknown, ...rest: unknown[]) {
+      const request = message as { op?: string; id?: number };
+      if (request?.op === 'text' && (window as unknown as { __failTextReads?: boolean }).__failTextReads) {
+        queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', { data: { id: request.id, ok: false, error: 'boom' } })));
+        return;
+      }
+      return (post as (...args: unknown[]) => void).call(this, message, ...rest);
+    } as typeof Worker.prototype.postMessage;
+  });
+  await page.reload();
+  await openDoc(page);
+  await arm(page, 'Highlight');
+  const second = page.locator('[data-page="1"]');
+  await second.scrollIntoViewIfNeeded();
+  const box = (await second.boundingBox())!;
+  const viewport = page.viewportSize()!;
+  const [x, y] = [Math.max(box.x, 0) + Math.min(box.width, viewport.width) / 2, Math.max(box.y, 160) + 120];
+  const press = async () => (isTouch(info) ? page.touchscreen.tap(x, y) : page.mouse.click(x, y));
+  const notice = page.getByText('This page has no text to mark. Try the highlighter instead.');
+
+  await page.evaluate(() => ((window as unknown as { __failTextReads?: boolean }).__failTextReads = true));
+  await press();
+  // Give the failed read time to land: it must not raise the notice.
+  await page.waitForTimeout(300);
+  await expect(notice).toHaveCount(0);
+  expect(await marks(page)).toHaveLength(0);
+
+  await page.evaluate(() => ((window as unknown as { __failTextReads?: boolean }).__failTextReads = false));
+  await press();
+  await expect(notice).toBeVisible();
+});
+
 test('with Select, a mark is selected by its quads, recoloured in one step, never moved, and deleted', async ({ page }, info) => {
   test.skip(isTouch(info), 'mouse drags');
   await openDoc(page);

@@ -22,12 +22,17 @@
   /** Bumped per attempt, so a repeated wrong password still re-announces the message. The message hides while checking. */
   let attempt = $state(0);
 
+  /** The component is going away and closes the dialog itself: that close is nobody's cancel. */
+  let leaving = false;
+
   $effect(() => {
     const d = dialog;
     if (!d) return;
+    leaving = false;
     if (!d.open) d.showModal();
     input?.focus();
     return () => {
+      leaving = true;
       if (d.open) d.close();
     };
   });
@@ -54,6 +59,12 @@
     oncancel();
   }
 
+  // Chrome's close watcher can close the dialog (Escape, a back gesture) without a `cancel` event first.
+  // A dialog that closes while it is still wanted is a cancel, the same as Escape.
+  function closed() {
+    if (!leaving) oncancel();
+  }
+
   // showModal makes the rest of the page inert; this also keeps Tab cycling inside the dialog.
   function keydown(event: KeyboardEvent) {
     if (event.key !== 'Tab' || !dialog) return;
@@ -76,6 +87,7 @@
   aria-labelledby="password-title"
   aria-describedby="password-body"
   oncancel={cancel}
+  onclose={closed}
   onkeydown={keydown}
 >
   <form onsubmit={submit}>

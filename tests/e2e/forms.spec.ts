@@ -260,6 +260,31 @@ test('keys typed in a field never act on a selected object', async ({ page }, in
   expect(await objects(page)).toEqual(before);
 });
 
+test('Escape in a field leaves it for the viewer, and its typing stays one step', async ({ page }, info) => {
+  test.skip(isTouch(info), 'needs a keyboard');
+  await openForm(page);
+  await control(page, 'name').click();
+  await control(page, 'name').pressSequentially('abc');
+  await page.keyboard.press('Escape');
+  await expect(control(page, 'name')).not.toBeFocused();
+  await expect(page.locator('[data-doc-id]').first()).toBeFocused();
+  expect((await values(page)).name).toBe('Old nameabc');
+  // Typing was sealed by the blur: one undo takes all of it back.
+  await step(page, info, 'undo');
+  await expect(control(page, 'name')).toHaveValue('Old name');
+  // Escape with focus on the viewer does nothing more.
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-doc-id]').first()).toBeFocused();
+});
+
+test('Escape with Shift in a field is left alone', async ({ page }, info) => {
+  test.skip(isTouch(info), 'needs a keyboard');
+  await openForm(page);
+  await control(page, 'name').click();
+  await page.keyboard.press('Shift+Escape');
+  await expect(control(page, 'name')).toBeFocused();
+});
+
 test('Space toggles a checkbox', async ({ page }, info) => {
   test.skip(isTouch(info), 'needs a keyboard');
   await openForm(page);

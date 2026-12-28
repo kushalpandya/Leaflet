@@ -538,6 +538,10 @@ test('an item whose image is missing shows a placeholder', async ({ page }) => {
   await expect(
     page.getByText("This document can't be saved: an image in it isn't on this device any more. Delete it and add it again."),
   ).toBeVisible();
+  // A failed save is announced at once, not politely.
+  await expect(
+    page.getByRole('alert').filter({ hasText: "This document can't be saved: an image in it isn't on this device any more." }),
+  ).toHaveCount(1);
 });
 
 /** The image bounds MuPDF finds on page 1 of `bytes`: one entry per image drawn, in points (view space). */

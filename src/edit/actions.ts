@@ -633,13 +633,14 @@ function placeMarkup(page: number, quads: Quad[], kind: MarkupKind = editor.mark
 
 /**
  * The characters of page `index` for marking (cached by the session). A page with no text shows the notice that
- * says so. Null when the document changed, or this tab may no longer edit it, while the text was being read:
- * nothing should be marked then.
+ * says so. Null when the document changed, or this tab may no longer edit it, while the text was being read
+ * (nothing should be marked then), and when the read failed (nothing is said about the page).
  */
 export async function markText(index: number): Promise<PageText | null> {
   const changed = watchDocument();
   const text = await session.pageText(index);
-  if (changed()) return null;
+  // Null: the read failed. That says nothing about the page, so no notice; the next press reads it again.
+  if (changed() || text === null) return null;
   if (text.lines.length === 0) session.noTextToMark();
   return text;
 }

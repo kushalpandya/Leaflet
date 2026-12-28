@@ -193,3 +193,19 @@ test('a picker that fails falls back to the file input', async ({ page }) => {
   await (await chooser).setFiles('tests/fixtures/out/plain.pdf');
   await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
 });
+
+test('when no picker can open the landing page says so', async ({ page }) => {
+  // The system picker fails, and the page has no user activation left for a file input.
+  await page.addInitScript(() => {
+    (window as unknown as { showOpenFilePicker: () => Promise<never> }).showOpenFilePicker = async () => {
+      throw new DOMException('Not allowed', 'SecurityError');
+    };
+    Object.defineProperty(navigator, 'userActivation', { value: { isActive: false, hasBeenActive: true } });
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Open PDF' }).click();
+  await expect(page.getByRole('alert').filter({ hasText: "The file picker couldn't open. Try again, or drag the file here." })).toBeVisible();
+  // Dropping a file still works, and clears the message.
+  await dropFixture(page, 'plain.pdf');
+  await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
+});

@@ -63,6 +63,8 @@ const copy = {
   passwordLabel: 'Password',
   passwordCancel: 'Cancel',
   errorNotPdf: "This file isn't a PDF Leaflet can open.",
+  errorFileUnreadable: "This file couldn't be read. If it's in iCloud or another cloud folder, make sure it has downloaded, then try again.",
+  errorPickerFailed: "The file picker couldn't open. Try again, or drag the file here.",
   errorEngine: "Leaflet's PDF engine stopped. Open the file again.",
   engineStalled: "The PDF engine isn't responding. You can keep waiting, or restart it.",
   engineRestart: 'Restart engine',

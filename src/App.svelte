@@ -31,8 +31,6 @@
   const viewing = $derived(current.kind === 'ready' && session.engine !== null);
   const notices = $derived(session.notices());
 
-  let fileInput = $state<HTMLInputElement | null>(null);
-
   /** The warning before a save that applies redactions is open, with how many added items the boxes cut. */
   let warning = $state<{ cut: number; flatten: boolean } | null>(null);
 
@@ -55,13 +53,25 @@
     document.querySelector<HTMLElement>('.editor-bar .save')?.focus();
   }
 
+  /** The file picker couldn't open at all (the system picker failed and so did the file input): shown on the landing page, or as a notice over a document. */
+  let pickerFailed = $state(false);
+
+  // Any file opening, however it was chosen, ends the message, and so does leaving the document it was shown over.
+  let wasReady = false;
+  $effect(() => {
+    const kind = current.kind;
+    if (kind === 'loading' || (wasReady && kind !== 'ready')) pickerFailed = false;
+    wasReady = kind === 'ready';
+  });
+
   async function open() {
+    pickerFailed = false;
     let picked;
     try {
+      // The system picker failing for a reason other than cancelling falls back to a file input inside pickFile.
       picked = await pickFile();
     } catch {
-      // The system picker failed for a reason other than cancelling (blocked, or not allowed here).
-      fileInput?.click();
+      pickerFailed = true;
       return;
     }
     if (picked) await session.openFile(picked.file, picked.handle);
@@ -72,7 +82,10 @@
     const input = event.currentTarget;
     const file = input.files?.[0];
     input.value = '';
-    if (file) void session.openFile(file);
+    if (file) {
+      pickerFailed = false;
+      void session.openFile(file);
+    }
   }
 
   // Cmd+O or Ctrl+O opens Leaflet's picker instead of the browser's own Open dialog.
@@ -95,6 +108,14 @@
     const inBox = target instanceof Element && target.closest('[data-text-editor]') !== null;
     const inField = target instanceof Element && target.closest('[data-form-field]') !== null;
     const documentKey = action === 'undo' || action === 'redo';
+    if (inField && action === 'escape' && !event.isComposing && event.keyCode !== 229 && !event.shiftKey) {
+      // Escape leaves a form field (not while Safari ends a composition: it reports isComposing false with keyCode 229): its typing is sealed by the blur, and focus goes to the viewer, where the keys scroll.
+      // (A select with its list open never delivers Escape to the page: the browser closes the list.)
+      event.preventDefault();
+      (target as HTMLElement).blur();
+      document.querySelector<HTMLElement>('[data-doc-id]')?.focus({ preventScroll: true });
+      return;
+    }
     if (inField) {
       // A form field keeps its own keys (arrows between radio buttons, Space, Delete) but gives up undo and redo to the document.
       if (!documentKey) return;
@@ -256,7 +277,7 @@
       <ToolOptions />
     {/if}
     <main class="content">
-      {#if notices.length > 0 || session.readOnly || session.engineStalled}
+      {#if notices.length > 0 || session.readOnly || session.engineStalled || pickerFailed}
         <div class="notices">
           {#if session.engineStalled}
             <!-- Not dismissable, and only offered: nothing restarts by itself, since a big file's save may just be slow. -->
@@ -275,8 +296,12 @@
               action={{ label: copy.editHereInstead, onclick: () => void session.editHere(), busy: session.takingOver }}
             />
           {/if}
+          {#if pickerFailed}
+            <Notice urgent message={copy.errorPickerFailed} ondismiss={() => (pickerFailed = false)} />
+          {/if}
           {#each notices as notice (notice)}
-            <Notice message={notice} ondismiss={() => session.dismissNotice(notice)} />
+            <!-- A failed save is announced at once: the file wasn't written. -->
+            <Notice urgent={notice === session.saveError} message={notice} ondismiss={() => session.dismissNotice(notice)} />
           {/each}
         </div>
       {/if}
@@ -305,7 +330,7 @@
   {:else}
     <!-- No document: the landing page. A file waiting for its password keeps it behind the dialog. -->
     <Landing
-      error={current.kind === 'error' ? current.message : undefined}
+      error={current.kind === 'error' ? current.message : pickerFailed ? copy.errorPickerFailed : undefined}
       {dragging}
       busy={current.kind === 'loading'}
       stalled={current.kind === 'loading' && session.engineStalled}
@@ -315,7 +340,7 @@
     />
   {/if}
   <div class={['pwa-slot', { floating: !viewing }]} bind:clientHeight={floatHeight}><PwaStatus /></div>
-  <input class="file-input" type="file" accept={PDF_ACCEPT} hidden onchange={inputChanged} bind:this={fileInput} />
+  <input class="file-input" type="file" accept={PDF_ACCEPT} hidden onchange={inputChanged} />
   {#if warning}
     <SaveWarning
       cut={warning.cut}

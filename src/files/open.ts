@@ -31,8 +31,11 @@ function openFilePicker(): OpenFilePicker | undefined {
 
 /**
  * Asks the user for a PDF. Uses the File System Access picker when the browser has one, so the
- * file can later be saved in place. Otherwise uses a temporary hidden file input. Resolves null
- * when the user cancels.
+ * file can later be saved in place. Otherwise, or when that picker fails for any reason but the
+ * user cancelling (blocked here, not allowed, the chosen file gone), uses a temporary hidden file
+ * input. Resolves null when the user cancels. Rejects when no picker could open: after a failed
+ * system picker the page may have no user activation left for the input (the system picker used it
+ * up), and the caller says so and asks for another try.
  */
 export async function pickFile(): Promise<PickedFile | null> {
   const picker = openFilePicker();
@@ -42,11 +45,22 @@ export async function pickFile(): Promise<PickedFile | null> {
       return handle ? { file: await handle.getFile(), handle } : null;
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return null;
-      throw err;
+      // Anything else: the file input is the way left.
+      if (!activationLeft()) throw err;
     }
   }
+  return pickWithInput();
+}
+
+/** False only when the browser says the page has no user activation, so a file input would silently do nothing. */
+function activationLeft(): boolean {
+  const activation = (typeof navigator === 'undefined' ? undefined : navigator)?.userActivation;
+  return activation === undefined || activation.isActive;
+}
+
+function pickWithInput(): Promise<PickedFile | null> {
   const el = Object.assign(document.createElement('input'), { type: 'file', accept: PDF_ACCEPT, hidden: true });
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const done = () => {
       el.removeEventListener('change', done);
       el.removeEventListener('cancel', done);
@@ -57,7 +71,14 @@ export async function pickFile(): Promise<PickedFile | null> {
     el.addEventListener('change', done);
     el.addEventListener('cancel', done);
     document.body.append(el);
-    el.click();
+    try {
+      el.click();
+    } catch (err) {
+      el.removeEventListener('change', done);
+      el.removeEventListener('cancel', done);
+      el.remove();
+      reject(err);
+    }
   });
 }
 

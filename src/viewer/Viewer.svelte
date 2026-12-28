@@ -25,6 +25,7 @@
   } from './layout';
   import { Lru } from './lru';
   import PageCanvas from './PageCanvas.svelte';
+  import { watchPixelRatio } from './pixelratio';
 
   type Props = {
     engine: EngineClient;
@@ -80,11 +81,14 @@
     },
     { measure: (b) => b.width * b.height * 4, max: CACHE_BYTES },
   );
+  /** The window's device pixel ratio, read again when it changes (another screen, browser zoom). */
+  let devicePixelRatio = $state(typeof window === 'undefined' ? 1 : window.devicePixelRatio);
   /** Pixel ratio and per-page pixel cap for this device (lower on iPhone and iPad). */
-  const limits = renderLimits(
-    typeof navigator !== 'undefined' && isTouchApple(),
-    typeof window === 'undefined' ? 1 : window.devicePixelRatio,
-  );
+  const limits = $derived(renderLimits(typeof navigator !== 'undefined' && isTouchApple(), devicePixelRatio));
+
+  // Pages are rendered at zoom times the ratio, so a new ratio is a new render scale: the cache keys carry
+  // it, and the page shows its older image until the new one arrives.
+  $effect(() => watchPixelRatio(window, (ratio) => (devicePixelRatio = ratio)));
   /** Requests sent to the current engine and not yet settled, including ones for an older document. */
   let inFlight = new Set<string>();
   /** Bumped when a request settles, so the render effect can send the next one. */

@@ -146,7 +146,7 @@ class Session {
   /** The notices raised by the editing tools (an unusable picture, no ink, no text to mark), shown until dismissed. */
   #raised = $state<string[]>([]);
   /** The open document's pages' text for marking, by page: promises, so two presses on one page share one read. */
-  #pageTexts = new Lru<number, Promise<PageText>>(PAGE_TEXT_CACHE);
+  #pageTexts = new Lru<number, Promise<PageText | null>>(PAGE_TEXT_CACHE);
   /** Each page's form lines: the read, and the lines once it has resolved (for `peekRules`). */
   #pageRules = new Lru<number, { promise: Promise<Rule[]>; rules: Rule[] | null }>(PAGE_TEXT_CACHE);
   /** Each page's text runs for Edit text: the read, and the runs once it has resolved (for `peekRuns`). */
@@ -320,6 +320,11 @@ class Session {
     return this.#unreadable;
   }
 
+  /** The message of the last failed save, still showing as a notice, or null. It is announced at once (`urgent`). */
+  get saveError(): string | null {
+    return this.#saveError;
+  }
+
   /**
    * True while the current engine has stopped answering (a request waiting for its stall threshold with nothing
    * coming back) and a document is loading, asking for its password or shown: the user can restart it
@@ -373,7 +378,8 @@ class Session {
     try {
       bytes = new Uint8Array(await file.arrayBuffer());
     } catch {
-      if (docId === this.#docCounter) this.#state = { kind: 'error', message: copy.errorNotPdf };
+      // The bytes can't be read (a cloud file not downloaded, a file removed meanwhile): not a statement about the PDF.
+      if (docId === this.#docCounter) this.#state = { kind: 'error', message: copy.errorFileUnreadable };
       return;
     }
     if (docId !== this.#docCounter) return;
@@ -1034,16 +1040,20 @@ class Session {
     this.#dismissed = this.#dismissed.filter((n) => n !== text);
   }
 
-  /** The characters of page `index` (0-based) and their quads, for marking text. Cached per page (a press and its moves share one read); a failed read gives no text and isn't cached. */
-  pageText(index: number): Promise<PageText> {
+  /**
+   * The characters of page `index` (0-based) and their quads, for marking text. Cached per page (a press and its
+   * moves share one read). Null when the page's text couldn't be read (the engine failed, or there is no document):
+   * that is not a page with no text, and isn't cached, so the next press asks again.
+   */
+  pageText(index: number): Promise<PageText | null> {
     const engine = this.#engine;
-    if (!engine || this.#state.kind !== 'ready') return Promise.resolve({ lines: [] });
+    if (!engine || this.#state.kind !== 'ready') return Promise.resolve(null);
     const cached = this.#pageTexts.get(index);
     if (cached) return cached;
     const cache = this.#pageTexts;
-    const read: Promise<PageText> = engine.pageText(index).catch(() => {
+    const read: Promise<PageText | null> = engine.pageText(index).catch(() => {
       if (cache.peek(index) === read) cache.delete(index);
-      return { lines: [] };
+      return null;
     });
     cache.set(index, read);
     return read;
