@@ -285,6 +285,94 @@ function redact(): PDFDocument {
   return doc;
 }
 
+/**
+ * A form: A4, two pages sharing a Helvetica resource, /AcroForm with /DA (/Helv 0 Tf 0 g) and /DR.
+ * `only` keeps just the `name` field on one page (form-hybrid.pdf adds /XFA to that). Page 1 draws `Form fixture`.
+ * Page 1 (user-space rects):
+ * - name: text [72 700 272 720], 12 pt, V (Old name), TU (Full name), required (Ff 2);
+ * - notes: multi-line text (Ff 4096) [72 600 272 680], DA size 0 (auto), blue;
+ * - fixed: read-only text (Ff 1) [300 700 500 720], V (Cannot change), an /AP /N drawing it;
+ * - zip: comb (Ff 16777216), MaxLen 5, [300 650 400 670], Courier;
+ * - agree: checkbox [72 550 86 564], V Off, AS Off, /AP /N << /Yes /Off >>;
+ * - size: radio (Ff 49152, V Off) with kids S [72 500 86 514] and L [100 500 114 514];
+ * - color: combo (Ff 131072) [72 450 200 470], Opt (Red) (Green) [(b) (Blue)];
+ * - fruit: list box [300 400 400 470], Opt (Apple) (Pear) (Plum);
+ * - shared: text field with two widget kids, [72 400 200 420] here and on page 2 at the same place;
+ * - left as the page draws them: sig (signature) [300 300 400 330], push (push button, Ff 65536) [300 250 400 280],
+ *   hidden (text, annotation F 2) [300 200 400 220], multi (multi-select list box, Ff 2097152) [420 400 520 470].
+ */
+function form(only = false): PDFDocument {
+  const doc = new PDFDocument();
+  const font = new Font('Helvetica');
+  const helv = doc.addSimpleFont(font);
+  font.destroy();
+  const resources = doc.addObject({ Font: { F1: helv } });
+  const content = 'BT /F1 24 Tf 72 780 Td (Form fixture) Tj ET';
+  doc.insertPage(-1, doc.addPage(A4, 0, resources, content));
+  if (!only) doc.insertPage(-1, doc.addPage(A4, 0, resources, textContent('Form page two')));
+  const page1 = doc.findPage(0);
+  const page2 = only ? null : doc.findPage(1);
+  const stream = (ops: string, rect: number[]) =>
+    doc.addStream(ops, { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, rect[2] - rect[0], rect[3] - rect[1]], Resources: { Font: { Helv: helv } } });
+  const widget = (extra: Record<string, unknown>) =>
+    doc.addObject({ Type: 'Annot', Subtype: 'Widget', P: page1, ...extra });
+  const da = (font: string, size: number, colour = '0 g') => `(/${font} ${size} Tf ${colour})`;
+
+  const name = widget({ FT: 'Tx', T: '(name)', TU: '(Full name)', Ff: 2, V: '(Old name)', DA: da('Helv', 12), Rect: [72, 700, 272, 720] });
+  if (only) {
+    page1.put('Annots', [name]);
+    doc.getTrailer().get('Root').put('AcroForm', { Fields: [name], DA: '(/Helv 0 Tf 0 g)', DR: { Font: { Helv: helv } } });
+    return doc;
+  }
+  const notes = widget({ FT: 'Tx', T: '(notes)', Ff: 4096, DA: da('Helv', 0, '0 0 1 rg'), Rect: [72, 600, 272, 680] });
+  const fixedRect = [300, 700, 500, 720];
+  const fixed = widget({
+    FT: 'Tx', T: '(fixed)', Ff: 1, V: '(Cannot change)', DA: da('Helv', 12), Rect: fixedRect,
+    AP: { N: stream('0 g BT /Helv 12 Tf 2 6 Td (Cannot change) Tj ET', fixedRect) },
+  });
+  const zip = widget({ FT: 'Tx', T: '(zip)', Ff: 16777216, MaxLen: 5, DA: da('Cour', 12), Rect: [300, 650, 400, 670] });
+  const box = (rect: number[]) => ({ Yes: stream('0 g 2 2 10 10 re f', rect), Off: stream('', rect) });
+  const agreeRect = [72, 550, 86, 564];
+  const agree = widget({ FT: 'Btn', T: '(agree)', V: 'Off', AS: 'Off', Rect: agreeRect, AP: { N: box(agreeRect) } });
+  const size = doc.addObject({ FT: 'Btn', T: '(size)', Ff: 49152, V: 'Off' });
+  const radio = (on: string, rect: number[]) =>
+    widget({
+      Parent: size, AS: 'Off', Rect: rect,
+      AP: { N: { [on]: stream('0 g 2 2 10 10 re f', rect), Off: stream('', rect) } },
+    });
+  const small = radio('S', [72, 500, 86, 514]);
+  const large = radio('L', [100, 500, 114, 514]);
+  size.put('Kids', [small, large]);
+  const color = widget({ FT: 'Ch', T: '(color)', Ff: 131072, Opt: ['(Red)', '(Green)', ['(b)', '(Blue)']], DA: da('Helv', 12), Rect: [72, 450, 200, 470] });
+  const fruit = widget({ FT: 'Ch', T: '(fruit)', Opt: ['(Apple)', '(Pear)', '(Plum)'], DA: da('Helv', 12), Rect: [300, 400, 400, 470] });
+  const shared = doc.addObject({ FT: 'Tx', T: '(shared)', DA: da('Helv', 12) });
+  const shared1 = widget({ Parent: shared, Rect: [72, 400, 200, 420] });
+  const shared2 = doc.addObject({ Type: 'Annot', Subtype: 'Widget', P: page2, Parent: shared, Rect: [72, 400, 200, 420] });
+  shared.put('Kids', [shared1, shared2]);
+  const sig = widget({ FT: 'Sig', T: '(sig)', Rect: [300, 300, 400, 330] });
+  const push = widget({ FT: 'Btn', T: '(push)', Ff: 65536, Rect: [300, 250, 400, 280] });
+  const hidden = widget({ FT: 'Tx', T: '(hidden)', F: 2, DA: da('Helv', 12), Rect: [300, 200, 400, 220] });
+  const multi = widget({ FT: 'Ch', T: '(multi)', Ff: 2097152, Opt: ['(One)', '(Two)'], DA: da('Helv', 12), Rect: [420, 400, 520, 470] });
+  page1.put('Annots', [name, notes, fixed, zip, agree, small, large, color, fruit, shared1, sig, push, hidden, multi]);
+  page2?.put('Annots', [shared2]);
+  const courier = new Font('Courier');
+  const cour = doc.addSimpleFont(courier);
+  courier.destroy();
+  doc.getTrailer().get('Root').put('AcroForm', {
+    Fields: [name, notes, fixed, zip, agree, size, color, fruit, shared, sig, push, hidden, multi],
+    DA: '(/Helv 0 Tf 0 g)',
+    DR: { Font: { Helv: helv, Cour: cour } },
+  });
+  return doc;
+}
+
+/** form.pdf's name field alone on one page, plus an /XFA stream: a hybrid form. */
+function formHybrid(): PDFDocument {
+  const doc = form(true);
+  doc.getTrailer().get('Root', 'AcroForm').put('XFA', '(<xdp>Old name</xdp>)');
+  return doc;
+}
+
 /** An RGB pixmap of `width` by `height` filled by `colour(x, y)`, encoded with `encode`. */
 function encodePixels(
   width: number,
@@ -463,6 +551,8 @@ export function makeFixtures(): void {
   write('user-password.pdf', save(plain(), 'encrypt=aes-256,user-password=open1,owner-password=own1'));
   write('owner-restricted.pdf', save(plain(), 'encrypt=aes-128,owner-password=own2,permissions=-3904'));
   write('signed.pdf', save(signed(), 'compress'));
+  write('form.pdf', save(form(), 'compress'));
+  write('form-hybrid.pdf', save(formHybrid(), 'compress'));
   write('xfa-dynamic.pdf', save(xfaDynamic(), 'compress'));
   write('xfa-hybrid.pdf', save(xfaHybrid(), 'compress'));
   write('revised.pdf', revised());

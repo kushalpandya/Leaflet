@@ -16,6 +16,27 @@ export type RestoredImage = { hash: string; type: 'image/jpeg' | 'image/png'; by
 export type RestoreResult = { pages: number[]; pictures: RestoredImage[] };
 /** A page Leaflet saved boxes into earlier and can take them back out of: its objects (`page` set). Its pictures are read when it is restored. */
 export type RestorablePage = { page: number; objects: PageObject[] };
+export type FieldKind = 'text' | 'checkbox' | 'radio' | 'combo' | 'list';
+/** One widget of a field: its page (0-based), its rectangle in page view space `[x0, y0, x1, y1]` (x0 < x1, y0 < y1), and for a checkbox or radio button its on-state name. */
+export type FormWidget = { page: number; rect: [number, number, number, number]; on: string | null };
+/** A fillable AcroForm field, read when the document opens (see forms.ts). */
+export type FormField = {
+  name: string;            // fully qualified (PDFWidget.getName())
+  label: string;           // getLabel(): /TU, else the name
+  kind: FieldKind;
+  value: string;           // text (CR LF and CR read as LF); checkbox/radio: state name without '/' or 'Off'; choice: /V as stored ('' for none)
+  required: boolean;
+  multiline: boolean;
+  password: boolean;
+  comb: boolean;
+  maxLen: number;          // 0: none
+  options: { value: string; label: string }[]; // choice fields: export value and display text (equal when there is no pair); [] otherwise
+  size: number;            // /DA font size; 0 is auto
+  color: string;           // /DA colour as #RRGGBB (grey, RGB or CMYK converted); '#000000' when unreadable
+  font: 'sans' | 'serif' | 'mono'; // from the /DA font name
+  align: 'left' | 'center' | 'right'; // getQuadding() 0, 1, 2
+  widgets: FormWidget[];
+};
 export type XfaKind = 'none' | 'hybrid' | 'dynamic';
 export type DocInfo = {
   pageCount: number;
@@ -26,6 +47,7 @@ export type DocInfo = {
   xfa: XfaKind;
   repaired: boolean;
   restorable: RestorablePage[]; // pages whose boxes Leaflet drew and saved earlier and can bring back; empty when none
+  fields: FormField[];     // the fillable form fields; empty when there are none
 };
 /** One rendered page: RGBA samples, row by row, `width * height * 4` bytes. `scale` is the scale actually used. */
 export type RenderedPage = { index: number; width: number; height: number; scale: number; data: Uint8ClampedArray };

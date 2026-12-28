@@ -2,6 +2,7 @@
 // Opening, unlocking, describing and saving PDFs. Pure functions over MuPDF objects, tested in Node.
 import { Document, Font, PDFDocument, PDFObject } from 'mupdf';
 import { drawObjects } from './draw';
+import { readFormWidgets } from './forms';
 import { applyRemovals } from './redact';
 import { findRestorable, pageGeometry, removeRecords, stripPages } from './record';
 import { cutIds } from './removal';
@@ -14,8 +15,11 @@ const SAVE_OPTIONS = 'garbage=compact,compress,encrypt=none';
 /** Deepest field tree Leaflet walks; guards against absurdly nested fields in damaged files. */
 const MAX_FIELD_DEPTH = 32;
 
-export function openPdf(bytes: Uint8Array): { doc: PDFDocument | null; outcome: OpenOutcome } {
-  const notPdf = { doc: null, outcome: { status: 'unsupported', reason: 'not-pdf' } } as const;
+/** What opening gives: the document, the outcome, and the object numbers of the form widgets a render hides (see `readFormWidgets`). */
+export type Opened = { doc: PDFDocument | null; outcome: OpenOutcome; hidden: Set<number> };
+
+export function openPdf(bytes: Uint8Array): Opened {
+  const notPdf = { doc: null, outcome: { status: 'unsupported', reason: 'not-pdf' }, hidden: new Set<number>() } as const;
   if (bytes.length === 0) return notPdf;
 
   let opened: Document;
@@ -31,16 +35,17 @@ export function openPdf(bytes: Uint8Array): { doc: PDFDocument | null; outcome: 
   }
   // A damaged file can open (after repair) yet still throw while reading its pages or catalog.
   try {
-    if (doc.needsPassword()) return { doc, outcome: { status: 'needs-password' } };
+    if (doc.needsPassword()) return { doc, outcome: { status: 'needs-password' }, hidden: new Set() };
     if (doc.countPages() === 0) {
       doc.destroy();
       return notPdf;
     }
     if (xfaKind(doc) === 'dynamic') {
       doc.destroy();
-      return { doc: null, outcome: { status: 'unsupported', reason: 'xfa' } };
+      return { doc: null, outcome: { status: 'unsupported', reason: 'xfa' }, hidden: new Set() };
     }
-    return { doc, outcome: { status: 'ok', info: describe(doc, false) } };
+    const { info, hidden } = describeForm(doc, false);
+    return { doc, outcome: { status: 'ok', info }, hidden };
   } catch {
     doc.destroy();
     return notPdf;
@@ -49,13 +54,24 @@ export function openPdf(bytes: Uint8Array): { doc: PDFDocument | null; outcome: 
 
 /** Tries a password. Returns null when it's wrong, so the caller can ask again. */
 export function unlock(doc: PDFDocument, password: string): DocInfo | null {
+  return unlockForm(doc, password)?.info ?? null;
+}
+
+/** `unlock`, and with the document's info the object numbers of the form widgets a render hides. */
+export function unlockForm(doc: PDFDocument, password: string): { info: DocInfo; hidden: Set<number> } | null {
   if (doc.authenticatePassword(password) === 0) return null;
-  return describe(doc, true);
+  return describeForm(doc, true);
 }
 
 export function describe(doc: PDFDocument, wasEncrypted: boolean): DocInfo {
+  return describeForm(doc, wasEncrypted).info;
+}
+
+/** `describe`, and the object numbers of the widgets its `fields` list (the ones a render hides). */
+export function describeForm(doc: PDFDocument, wasEncrypted: boolean): { info: DocInfo; hidden: Set<number> } {
   const pages = pageSizes(doc);
-  return {
+  const form = readFormWidgets(doc);
+  const info: DocInfo = {
     pageCount: pages.length,
     pages,
     wasEncrypted,
@@ -65,7 +81,9 @@ export function describe(doc: PDFDocument, wasEncrypted: boolean): DocInfo {
     xfa: xfaKind(doc),
     repaired: doc.wasRepaired(),
     restorable: findRestorable(doc),
+    fields: form.fields,
   };
+  return { info, hidden: form.widgets };
 }
 
 export function savePdf(doc: PDFDocument): Uint8Array {

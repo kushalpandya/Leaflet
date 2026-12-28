@@ -89,9 +89,14 @@ export class EngineClient {
     return this.call<DocInfo | null>({ op: 'unlock', password });
   }
 
-  /** Renders a page. `maxPixels` lowers the engine's own pixel cap for this page. */
-  render(index: number, scale: number, maxPixels?: number): Promise<RenderedPage> {
-    const call: Call = maxPixels === undefined ? { op: 'render', index, scale } : { op: 'render', index, scale, maxPixels };
+  /**
+   * Renders a page. `maxPixels` lowers the engine's own pixel cap for this page. Fillable form
+   * fields are left out of the picture (controls replace them) unless `showFields`.
+   */
+  render(index: number, scale: number, maxPixels?: number, showFields?: boolean): Promise<RenderedPage> {
+    const call: Call = { op: 'render', index, scale };
+    if (maxPixels !== undefined) call.maxPixels = maxPixels;
+    if (showFields) call.showFields = true;
     return this.call<RenderedPage>(call);
   }
 

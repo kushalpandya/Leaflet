@@ -9,7 +9,7 @@ test('openPdf opens a plain PDF', () => {
   const { outcome } = openPdf(fixture('plain.pdf'));
   expect(outcome).toEqual({ status: 'ok', info: {
     pageCount: 2, pages: [A4, A4],
-    wasEncrypted: false, restricted: false, signed: false, xfa: 'none', repaired: false, restorable: [] } });
+    wasEncrypted: false, restricted: false, signed: false, xfa: 'none', repaired: false, restorable: [], fields: [] } });
 });
 test('openPdf reports rotated page size swapped', () => {
   expect(ok(openPdf(fixture('rotated.pdf'))).pages[0]).toEqual({ width: 842, height: 595, rotate: 90, box: [0, 0, 595, 842] });

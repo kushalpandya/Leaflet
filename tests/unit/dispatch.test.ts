@@ -8,7 +8,7 @@ import { fontsFor } from '../../src/engine/objects';
 import type { Response } from '../../src/engine/protocol';
 import type { DocInfo, OpenOutcome, PageObject, PageText, RenderedPage } from '../../src/engine/types';
 import { FONT_MENU } from '../../src/text/fonts';
-import { fixture, pageText } from './helpers';
+import { fixture, hasDarkPixelIn, pageText } from './helpers';
 
 const PUBLIC = fileURLToPath(new URL('../../public/', import.meta.url));
 
@@ -147,4 +147,59 @@ test('the text op answers the page text of the open document, and fails cleanly 
   expect(handle({ id: 5, op: 'text', index: 9 }).response.ok).toBe(false);
   handle({ id: 6, op: 'close' });
   expect(handle({ id: 7, op: 'text', index: 0 }).response.ok).toBe(false);
+});
+
+test('render hides fillable widgets unless showFields is set', () => {
+  const doc = new PDFDocument(fixture('form.pdf'));
+  const page = doc.loadPage(0);
+  const widget = page.getWidgets().find((w) => w.getName() === 'name')!;
+  widget.setTextValue('Dispatch check');
+  widget.update();
+  page.destroy();
+  const buf = doc.saveToBuffer('compress');
+  const bytes = buf.asUint8Array().slice();
+  buf.destroy();
+  doc.destroy();
+
+  const handle = createDispatcher();
+  handle({ id: 1, op: 'open', bytes });
+  const name = { x: 72, y: 122, w: 200, h: 20 };
+  const without = value<RenderedPage>(handle({ id: 2, op: 'render', index: 0, scale: 1 }));
+  const withFields = value<RenderedPage>(handle({ id: 3, op: 'render', index: 0, scale: 1, showFields: true }));
+  expect(hasDarkPixelIn(without, name)).toBe(false);
+  expect(hasDarkPixelIn(withFields, name)).toBe(true);
+});
+
+/** form.pdf with `name` filled in, saved with `options`; `change` runs on the document first. */
+function filledForm(options: string, change?: (doc: PDFDocument) => void): Uint8Array {
+  const doc = new PDFDocument(fixture('form.pdf'));
+  const page = doc.loadPage(0);
+  const widget = page.getWidgets().find((w) => w.getName() === 'name')!;
+  widget.setTextValue('Dispatch check');
+  widget.update();
+  page.destroy();
+  change?.(doc);
+  const buf = doc.saveToBuffer(options);
+  const bytes = buf.asUint8Array().slice();
+  buf.destroy();
+  doc.destroy();
+  return bytes;
+}
+
+test('render hides the fields of a document that needed a password once it is unlocked', () => {
+  const handle = createDispatcher();
+  handle({ id: 1, op: 'open', bytes: filledForm('encrypt=aes-256,user-password=open1,owner-password=own1') });
+  const info = value<DocInfo | null>(handle({ id: 2, op: 'unlock', password: 'open1' }));
+  expect(info?.fields.map((f) => f.name)).toContain('name');
+  const name = { x: 72, y: 122, w: 200, h: 20 };
+  expect(hasDarkPixelIn(value<RenderedPage>(handle({ id: 3, op: 'render', index: 0, scale: 1 })), name)).toBe(false);
+});
+
+test('the widgets to hide belong to the open document: another one, or a form with no fields, hides none', () => {
+  const handle = createDispatcher();
+  const name = { x: 72, y: 122, w: 200, h: 20 };
+  handle({ id: 1, op: 'open', bytes: filledForm('compress') });
+  expect(hasDarkPixelIn(value<RenderedPage>(handle({ id: 2, op: 'render', index: 0, scale: 1 })), name)).toBe(false);
+  handle({ id: 3, op: 'open', bytes: filledForm('compress', (d) => d.getTrailer().get('Root', 'AcroForm').put('Fields', [])) });
+  expect(hasDarkPixelIn(value<RenderedPage>(handle({ id: 4, op: 'render', index: 0, scale: 1 })), name)).toBe(true);
 });

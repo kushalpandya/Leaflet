@@ -173,6 +173,17 @@ test('render sends an optional pixel limit', () => {
   expect(worker.posted[1].message).toEqual({ id: 2, op: 'render', index: 1, scale: 2 });
 });
 
+test('render sends showFields only when asked', () => {
+  const worker = new FakeWorker();
+  const client = new EngineClient(worker);
+  void client.render(0, 2, undefined, true);
+  void client.render(1, 2, 6_000_000, true);
+  void client.render(2, 2, undefined, false);
+  expect(worker.posted[0].message).toEqual({ id: 1, op: 'render', index: 0, scale: 2, showFields: true });
+  expect(worker.posted[1].message).toEqual({ id: 2, op: 'render', index: 1, scale: 2, maxPixels: 6_000_000, showFields: true });
+  expect(worker.posted[2].message).toEqual({ id: 3, op: 'render', index: 2, scale: 2 });
+});
+
 const textBox: TextObject = {
   id: 'b1', type: 'text', page: 0, x: 72, y: 72, width: null, text: 'Hi',
   style: { font: FONT_MENU[0].id, bold: false, italic: false, size: 12, align: 'left', underline: false }, color: '#000000',

@@ -29,10 +29,30 @@ export function clampScale(page: PageBox, scale: number, maxPixels = MAX_PIXELS)
   return s;
 }
 
-/** Renders a page at `scale`, reduced so it stays within `maxPixels` (itself never above MAX_PIXELS). */
-export function renderPage(doc: PDFDocument, index: number, scale: number, maxPixels = MAX_PIXELS): RenderedPage {
+/**
+ * Renders a page at `scale`, reduced so it stays within `maxPixels` (itself never above MAX_PIXELS).
+ * `hide` is the object numbers of the form widgets that have a control (`readFormWidgets`): those are
+ * left out of this render, so the page doesn't show a field's old value under the control that replaces
+ * it. With none given nothing is hidden, so any other widget stays drawn. The flag lives on the page
+ * loaded here only, so the document is never changed.
+ */
+export function renderPage(doc: PDFDocument, index: number, scale: number, maxPixels = MAX_PIXELS, hide?: ReadonlySet<number>): RenderedPage {
   const page = doc.loadPage(index);
   try {
+    if (hide && hide.size > 0) {
+      try {
+        for (const widget of page.getWidgets()) {
+          try {
+            const object = widget.getObject();
+            if (object.isIndirect() && hide.has(object.asIndirect())) widget.setHiddenForEditing(true);
+          } catch {
+            // A widget that can't be hidden stays drawn.
+          }
+        }
+      } catch {
+        // A page whose widgets can't be listed renders as it is.
+      }
+    }
     // Bounds already account for /Rotate.
     const [x0, y0, x1, y1] = page.getBounds();
     const limit = Math.min(maxPixels, MAX_PIXELS);

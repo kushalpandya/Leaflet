@@ -5,7 +5,7 @@ import type { PageObject } from './types';
 export type Request =
   | { id: number; op: 'open'; bytes: Uint8Array }
   | { id: number; op: 'unlock'; password: string }
-  | { id: number; op: 'render'; index: number; scale: number; maxPixels?: number }
+  | { id: number; op: 'render'; index: number; scale: number; maxPixels?: number; showFields?: boolean }
   | { id: number; op: 'save'; objects: PageObject[] }
   | { id: number; op: 'fonts'; files: Record<string, Uint8Array> }
   | { id: number; op: 'images'; files: Record<string, Uint8Array> }

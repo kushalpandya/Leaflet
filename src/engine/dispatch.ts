@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Turns protocol requests into calls on document.ts and render.ts. Runs inside the worker, tested in Node.
 import { Font, type PDFDocument } from 'mupdf';
-import { openPdf, savePdf, saveWithObjects, unlock } from './document';
+import { openPdf, savePdf, saveWithObjects, unlockForm } from './document';
 import { postScriptName } from './draw';
 import { pageText } from './pagetext';
 import { newPictureLedger, readPictures, stripPages } from './record';
@@ -25,6 +25,8 @@ export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDoc
   let notSavable: string | null = null;
   /** Pages stripped of Leaflet's earlier drawing in the open document; every save strips them from its copy. */
   let restored: number[] = [];
+  /** Object numbers of the form widgets that have a control on screen: renders hide them (`showFields` doesn't). */
+  let hidden = new Set<number>();
   /** The pictures already handed to the client by `restore` (each XObject is decoded once per document). */
   let delivered = newPictureLedger();
   const fonts = new Map<string, Font>();
@@ -41,6 +43,7 @@ export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDoc
     original = null;
     notSavable = null;
     restored = [];
+    hidden = new Set();
     delivered = newPictureLedger();
     // A picture's bytes belong to the document that needed them: the next one asks for its own.
     images.clear();
@@ -53,11 +56,14 @@ export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDoc
         closeDoc();
         const result = openPdf(request.bytes);
         doc = result.doc;
+        hidden = result.hidden;
         if (doc) original = request.bytes;
         return { value: result.outcome, transfer: [] };
       }
       case 'unlock': {
-        const info = unlock(current(), request.password);
+        const unlocked = unlockForm(current(), request.password);
+        const info = unlocked?.info ?? null;
+        if (unlocked) hidden = unlocked.hidden;
         // Saves can't ask for the password again, so they start from a decrypted copy, held in memory.
         // If that copy can't be written the document still opens; only saving fails.
         if (info) {
@@ -71,7 +77,7 @@ export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDoc
         return { value: info, transfer: [] };
       }
       case 'render': {
-        const page = renderPage(current(), request.index, request.scale, request.maxPixels);
+        const page = renderPage(current(), request.index, request.scale, request.maxPixels, request.showFields ? undefined : hidden);
         return { value: page, transfer: [page.data.buffer] };
       }
       case 'save': {

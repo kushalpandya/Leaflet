@@ -10,10 +10,11 @@ export const THUMBNAIL_SIZE = 160;
  * Renders the open document's first page with its longer side THUMBNAIL_SIZE pixels and encodes
  * it as WebP, or PNG where the browser can't encode WebP. The render request is sent before this
  * returns its promise, so it is for the document open right now even if another opens meanwhile.
+ * Form fields are drawn as the file draws them (`showFields`), with their original values.
  */
 export async function makeThumbnail(engine: EngineClient, firstPage: PageSize): Promise<Blob> {
   const scale = THUMBNAIL_SIZE / Math.max(firstPage.width, firstPage.height, 1);
-  const rendered = await engine.render(0, scale);
+  const rendered = await engine.render(0, scale, undefined, true);
   return encode(rendered);
 }
 
