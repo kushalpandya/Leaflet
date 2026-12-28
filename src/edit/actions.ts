@@ -20,7 +20,7 @@ import {
 } from '../engine/geometry';
 import { INK_COLOURS } from '../engine/ink';
 import { MARKUP_QUADS_MAX, selectQuads, wordQuads } from '../engine/markup';
-import { POINTS_MAX, SIZE_MAX, SIZE_MIN } from '../engine/objects';
+import { POINTS_MAX, SIZE_MAX, SIZE_MIN, editedTextObject } from '../engine/objects';
 import { canJoin, growPen, limitPoints, penGeometry, thinStroke, type ViewStroke } from '../engine/pen';
 import { BUBBLE_PAD, COMMENT_WIDTH } from '../engine/shapes';
 import {
@@ -28,6 +28,7 @@ import {
   isLine,
   isRedact,
   type CommentObject,
+  type EmbeddedFont,
   type ItemObject,
   type LineObject,
   type MarkupKind,
@@ -41,12 +42,14 @@ import {
   type ShapeObject,
   type Stroke,
   type TextObject,
+  type TextRun,
 } from '../engine/types';
 import { prepareImage, prepareSignaturePhoto, type PreparedImage } from '../images/prepare';
 import { newDocId } from '../recents/address';
 import { getImage, putImage, rememberSignature, forgetSignature, type RememberedSignature } from '../recents/store';
 import { inputText, layoutText, type TextStyle } from '../text/layout';
 import { editor, layoutFor, outerSize, typingKey, type Tool } from './editor.svelte';
+import { anchoredX, originFor, originOf, removeOnLeave, type Origin } from './edittext';
 import { newTextObject } from './model.svelte';
 import { snapDrop, snapPlacement } from './snap';
 
@@ -103,6 +106,8 @@ export function fitOnPage(obj: TextObject | CommentObject): Pick<TextObject, 'x'
 export function fitOnPage(obj: TextObject | CommentObject): Pick<TextObject, 'x' | 'y' | 'width'> {
   const page = pageSize(obj.page);
   if (!page) return { x: obj.x, y: obj.y, width: obj.width };
+  // An edited line of the page's own text never wraps and has no width: it is kept on its page by moving it.
+  if (obj.type === 'text' && obj.source) return { ...clampToPage(obj, obj.x, obj.y), width: null };
   if (obj.type === 'comment') {
     // A bubble keeps its width (a bigger size may need more: the text must fit inside the padding) and moves
     // back onto the page instead; its height follows its text and a taller bubble moves up as far as the top allows.
@@ -142,6 +147,51 @@ export function placeText(page: number, x: number, y: number, snap = true): stri
   editor.editing = placed.id;
   if (!editor.keepTool) editor.setTool('select');
   return placed.id;
+}
+
+/** The text box with `id` that is an edited line of the page's own text, or undefined. */
+function sourceLineById(id: string | null): (TextObject & { source: NonNullable<TextObject['source']> }) | undefined {
+  const obj = objectById(id);
+  return obj?.type === 'text' && obj.source ? (obj as TextObject & { source: NonNullable<TextObject['source']> }) : undefined;
+}
+
+/**
+ * Where edited line `obj` started: remembered when this tab made the edit, else read from the run it replaces if the
+ * page's runs are known (a line read back from storage), else null.
+ */
+function originOfEdit(obj: TextObject): Origin | null {
+  return originFor(obj, editor.origins, session.peekRuns(obj.page)?.runs);
+}
+
+/**
+ * Starts editing the page's own text `run` of `page` (0-based; `fonts` are that page's `PageRuns.fonts`): the line that
+ * already replaces it is selected and typed in, else a new edited line (see `editedTextObject`) is added, selected and
+ * typed in, with the typing's merge key so adding it and typing in it are one step. The tool returns to Select unless it
+ * was kept. `caretX` (points from the page's left) puts the caret at the character nearest it. Returns the line's id, or
+ * '' when the model wouldn't take it.
+ */
+export function editRun(page: number, run: TextRun, fonts: Record<string, EmbeddedFont>, caretX?: number): string {
+  endEditing();
+  const existing = session.edits.objects.find((o) => o.type === 'text' && o.page === page && o.source?.key === run.key);
+  let id: string;
+  if (existing) id = existing.id;
+  else {
+    const obj = editedTextObject(page, run, fonts);
+    // A source the model drops would leave a plain text box over the original text: never add that.
+    if (!session.edits.add(obj, typingKey(obj.id))) return '';
+    if (!sourceLineById(obj.id)) {
+      session.edits.remove(obj.id, typingKey(obj.id));
+      session.edits.seal();
+      return '';
+    }
+    id = obj.id;
+  }
+  editor.origins.set(id, originOf(run));
+  editor.caretHint = caretX === undefined ? null : { id, x: caretX };
+  editor.selected = id;
+  editor.editing = id;
+  if (!editor.keepTool) editor.setTool('select');
+  return id;
 }
 
 /**
@@ -721,8 +771,13 @@ export function endEditing(): void {
   editor.commit();
   editor.editing = null;
   const obj = textualById(id);
-  if (obj && obj.text.trim() === '') {
+  // An edited line of the page's own text is kept when empty (it deletes the original), and removed when it still says
+  // what the page did, so clicking a line and leaving it changes nothing.
+  const line = sourceLineById(id);
+  editor.caretHint = null;
+  if (obj && removeOnLeave(obj, line ? originOfEdit(line) : null)) {
     session.edits.remove(id, typingKey(id));
+    editor.origins.delete(id);
     if (editor.selected === id) editor.selected = null;
   }
   session.edits.seal();
@@ -732,6 +787,13 @@ export function endEditing(): void {
 export function setText(id: string, text: string): void {
   const obj = textualById(id);
   if (!obj) return;
+  if (obj.type === 'text' && obj.source) {
+    // One line, new lines read as spaces; its anchor edge stays where it was as the width changes.
+    const next = { ...obj, text: inputText(text).replace(/[\r\n]/g, ' ') };
+    const at = fitOnPage({ ...next, x: anchoredX(obj, next) });
+    session.edits.update(id, { text: next.text, x: at.x, y: at.y }, typingKey(id));
+    return;
+  }
   session.edits.update(id, { text, ...fitOnPage({ ...obj, text: inputText(text) }) }, typingKey(id));
 }
 
@@ -742,6 +804,15 @@ export function setText(id: string, text: string): void {
 export function setStyle(patch: Partial<TextStyle>, mergeKey?: string): void {
   const obj = textualById(editor.selected);
   if (!obj) return;
+  if (obj.type === 'text' && obj.source) {
+    // An edited line keeps the original's look: only its size changes, about the baseline and the anchor edge.
+    const size = patch.size ?? obj.style.size;
+    if (size === obj.style.size || size < SIZE_MIN || size > SIZE_MAX || !Number.isFinite(size)) return;
+    const next = { ...obj, style: { ...obj.style, size }, y: obj.y + (obj.source.ascent * obj.style.size - obj.source.ascent * size) };
+    const at = fitOnPage({ ...next, x: anchoredX(obj, next) });
+    session.edits.update(obj.id, { style: next.style, x: at.x, y: at.y }, mergeKey && `${mergeKey}:${obj.id}`);
+    return;
+  }
   const style = { ...obj.style, ...patch };
   if (style.size < SIZE_MIN || style.size > SIZE_MAX || !Number.isFinite(style.size)) return;
   session.edits.update(obj.id, { style, ...fitOnPage({ ...obj, style }) }, mergeKey && `${mergeKey}:${obj.id}`);
@@ -751,7 +822,8 @@ export function setStyle(patch: Partial<TextStyle>, mergeKey?: string): void {
 /** Underlines the selected box, or stops underlining it (Cmd+U or Ctrl+U, also while typing). */
 export function toggleUnderline(): boolean {
   const obj = textualById(editor.selected);
-  if (!obj) return false;
+  // An edited line of the page's own text keeps the original's look: the browser keeps the shortcut.
+  if (!obj || (obj.type === 'text' && obj.source)) return false;
   setStyle({ underline: !obj.style.underline });
   return true;
 }
@@ -761,6 +833,8 @@ export function setColor(color: string, mergeKey?: string): void {
   const obj = textualById(editor.selected);
   if (!obj) return;
   session.edits.update(obj.id, { color }, mergeKey && `${mergeKey}:${obj.id}`);
+  // New boxes don't take an edited line's colour: it is the page's own.
+  if (obj.type === 'text' && obj.source) return;
   editor.lastStyle = { style: { ...obj.style }, color };
 }
 
@@ -819,7 +893,7 @@ export function moveTo(id: string, x: number, y: number, mergeKey: string): void
  */
 export function snapText(id: string, mergeKey: string): void {
   const obj = objectById(id);
-  if (!obj || obj.type !== 'text') return;
+  if (!obj || obj.type !== 'text' || obj.source) return;
   const rules = session.peekRules(obj.page);
   if (!rules) return;
   const { ascent } = layoutFor(obj);
@@ -847,7 +921,7 @@ export function moveLineEnd(id: string, end: 1 | 2, x: number, y: number, shift:
 /** Sets `id`'s left edge and fixed width (both in points), kept on its page. `mergeKey` names one drag. */
 export function resize(id: string, x: number, width: number, mergeKey: string): void {
   const obj = textualById(id);
-  if (!obj) return;
+  if (!obj || (obj.type === 'text' && obj.source)) return;
   session.edits.update(id, fitOnPage({ ...obj, x, width }), mergeKey);
 }
 
@@ -857,6 +931,7 @@ export function removeSelected(): void {
   if (id === null) return;
   editor.editing = null;
   editor.selected = null;
+  editor.origins.delete(id);
   session.edits.remove(id);
   session.edits.seal();
 }

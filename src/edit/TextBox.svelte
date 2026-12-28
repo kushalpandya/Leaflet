@@ -10,6 +10,7 @@
   import { advance, drawableText, hasGlyphs, type LaidLine } from '../text/layout';
   import { moveTail, moveTo, resize, select, setText, snapText, startEditing, endEditing } from './actions';
   import { editor, layoutFor, outerSize } from './editor.svelte';
+  import { caretIndex, overlapsOthers, prefixWidth } from './edittext';
   import { inputText } from './model.svelte';
 
   type Props = {
@@ -43,6 +44,23 @@
   const pageClip = $derived(
     `inset(${-(obj.y + pad) * scale}px ${(outer.width - pad - (pageWidth - obj.x)) * scale}px ${(outer.height - pad - (pageHeight - obj.y)) * scale}px ${-(obj.x + pad) * scale}px)`,
   );
+  /** An edited line of the page's own text: one line that never wraps, drawn in the document's font where it can be, over a mask. */
+  const source = $derived(obj.type === 'text' ? obj.source : undefined);
+  /** The line is drawn in an embedded font of the document: its glyphs, from the session's outlines. */
+  const glyphs = $derived(source ? layout.embedded : undefined);
+  const outlines = $derived(glyphs ? session.glyphOutlines(glyphs.font) : null);
+  /** The sources of the page's edited lines: the text under them is masked, so it is never what a line overlaps. */
+  const editedKeys = $derived(
+    source ? new Set(session.edits.objects.flatMap((o) => (o.type === 'text' && o.page === obj.page && o.source ? [o.source.key] : []))) : null,
+  );
+  /** The line has grown into other text of the page (once the page's runs are read). */
+  const overlap = $derived(
+    source && editedKeys && obj.type === 'text' ? overlapsOthers(obj, layout, session.peekRuns(obj.page)?.runs ?? [], editedKeys) : false,
+  );
+  /** An edited line left empty still shows its outline at the original's size, so it can be found and restored. */
+  const hollow = $derived(source && obj.text.trim() === '' ? source : null);
+  const boxWidth = $derived(hollow ? hollow.box[2] - hollow.box[0] : outer.width);
+  const boxHeight = $derived(hollow ? hollow.box[3] - hollow.box[1] : outer.height);
   const selected = $derived(editor.selected === obj.id);
   /** A shape or text tool is armed: presses go to the page, so the handles take none. */
   const armed = $derived(editor.tool !== 'select');
@@ -54,6 +72,14 @@
   $effect(() => {
     void ensureFont(layout.font, obj.style).catch(() => {});
   });
+
+  // The glyphs of an edited line drawn in the document's font are loaded as the line needs them; until they are, they draw nothing.
+  $effect(() => {
+    if (glyphs) session.requestGlyphs(glyphs.font, glyphs.glyphs.map((g) => g.gid), obj.page);
+  });
+
+  /** The outline of glyph `gid` of the line's font, or '' while it is loading (or has none, as a space). */
+  const outlineOf = (gid: number): string => (gid >= 0 ? (outlines?.get(gid) ?? '') : '');
 
   type Piece = { text: string; width: number | null };
 
@@ -131,6 +157,8 @@
 
   /** Replaces `[start, end)` of the text with `insert` and puts the caret after it. */
   function replace(el: HTMLElement, start: number, end: number, insert: string): void {
+    // An edited line is one line: new lines read as spaces.
+    if (source) insert = insert.replace(/(?:\r\n|[\r\n])+/g, ' ');
     const text = shown;
     const head = inputText(text.slice(0, start) + insert);
     const next = inputText(text.slice(0, start) + insert + text.slice(end));
@@ -144,11 +172,13 @@
     const raw = domText(el);
     if (raw === shown) return;
     const caret = selectionOffsets(el)?.end ?? raw.length;
-    const next = inputText(raw);
+    // An edited line is one line: new lines read as spaces.
+    const flat = (t: string) => (source ? t.replace(/(?:\r\n|[\r\n])+/g, ' ') : t);
+    const next = inputText(flat(raw));
     setText(obj.id, next);
     if (next !== raw || el.lastChild?.nodeName !== 'BR') {
       show(el, next);
-      setCaret(el, inputText(raw.slice(0, caret)).length);
+      setCaret(el, inputText(flat(raw.slice(0, caret))).length);
     } else {
       shown = next;
     }
@@ -169,6 +199,14 @@
     }
     if (composing || e.isComposing || type === 'insertCompositionText') return;
     let insert: string;
+    if (source && (type === 'insertParagraph' || type === 'insertLineBreak')) {
+      // Enter ends typing in an edited line.
+      e.preventDefault();
+      endEditing();
+      flushSync();
+      box?.focus({ preventScroll: true });
+      return;
+    }
     if (type === 'insertParagraph' || type === 'insertLineBreak') insert = '\n';
     else if (type.startsWith('insert')) {
       const text = e.data ?? e.dataTransfer?.getData('text/plain') ?? '';
@@ -267,9 +305,11 @@
         sync(el);
       }
     });
+    const hint = editor.caretHint?.id === obj.id ? editor.caretHint : null;
+    if (hint) editor.caretHint = null;
     if (document.activeElement !== el) {
       el.focus({ preventScroll: true });
-      setCaret(el, obj.text.length);
+      setCaret(el, hint ? caretAt(hint.x - obj.x) : obj.text.length);
     }
     return () => {
       stop();
@@ -294,6 +334,11 @@
     if (document.activeElement === el) setCaret(el, text.length);
   });
 
+  /** The caret offset nearest `x` points from the start of an edited line's text. */
+  function caretAt(x: number): number {
+    return Math.min(obj.text.length, caretIndex(layout, x, (n) => prefixWidth(obj as TextObject, layout, n)));
+  }
+
   /** Starts typing, with the caret at the screen point when given. Call from a click (iOS opens the keyboard only then). */
   function editAt(x?: number, y?: number) {
     startEditing(obj.id);
@@ -303,6 +348,11 @@
     el.focus({ preventScroll: true });
     if (x === undefined || y === undefined) {
       setCaret(el, obj.text.length);
+      return;
+    }
+    if (source && box) {
+      // The glyphs are laid out by the document's own advances: the caret goes where they put it, not where the stand-in's would.
+      setCaret(el, caretAt((x - box.getBoundingClientRect().left) / scale));
       return;
     }
     const doc = document as Document & {
@@ -347,9 +397,11 @@
     if (editor.draws) return;
     // So does it with the Comment tool armed: a click there places a comment.
     if (editor.tool === 'comment') return;
+    // Edit text picks the page's own text: a box that isn't an edited line is the page's.
+    if (editor.tool === 'edittext' && !source) return;
     // The page under the box mustn't place or deselect.
     e.stopPropagation();
-    if (editor.tool === 'text') return;
+    if (editor.tool === 'text' || editor.tool === 'edittext') return;
     if (e.pointerType === 'mouse') {
       // Select now, so one press selects and drags; no text selection or focus change from the press.
       e.preventDefault();
@@ -416,13 +468,14 @@
     if (editor.draws) return;
     // With the Comment tool armed a click on a box is a click on the page (typing in this box is not).
     if (editor.tool === 'comment' && !editing) return;
+    if (editor.tool === 'edittext' && !source && !editing) return;
     e.stopPropagation();
     if (editing) return;
     if (dragged) {
       dragged = false;
       return;
     }
-    if (editor.tool === 'text') {
+    if (editor.tool === 'text' || editor.tool === 'edittext') {
       editAt(e.clientX, e.clientY);
       return;
     }
@@ -432,7 +485,7 @@
   }
 
   function ondblclick(e: MouseEvent) {
-    if (editor.draws || (editor.tool === 'comment' && !editing)) return;
+    if (editor.draws || (editor.tool === 'comment' && !editing) || (editor.tool === 'edittext' && !source && !editing)) return;
     e.stopPropagation();
     if (!editing) editAt(e.clientX, e.clientY);
   }
@@ -451,14 +504,16 @@
   class={['text-box', { selected, editing, composing, moving: selected && !editing }]}
   data-object-id={obj.id}
   data-item-type={comment ? 'comment' : undefined}
+  data-edited={source ? '' : undefined}
+  data-overlap={overlap ? '' : undefined}
   role={editing ? undefined : 'button'}
-  aria-label={comment && !editing ? copy.itemLabelComment : undefined}
+  aria-label={editing ? undefined : comment ? copy.itemLabelComment : source ? copy.editedText : undefined}
   aria-pressed={editing ? undefined : selected}
   tabindex={editing ? undefined : 0}
   style:left="{obj.x * scale}px"
   style:top="{obj.y * scale}px"
-  style:width="{outer.width * scale}px"
-  style:height="{outer.height * scale}px"
+  style:width="{boxWidth * scale}px"
+  style:height="{boxHeight * scale}px"
   style:color={obj.color}
   style:font-family="{family}, sans-serif"
   style:font-size="{obj.style.size * scale}px"
@@ -490,6 +545,16 @@
   {/if}
   <div class="content" style:clip-path={pageClip} style:inset="{pad * scale}px">
     <div class="lines" aria-hidden={editing}>
+      {#if glyphs}
+        <!-- The line in the document's own font: one path per glyph, the outlines the worker read from its font program, y flipped and scaled to the size. -->
+        <svg class="glyphs" aria-hidden="true" focusable="false" width={layout.width * scale} height={layout.lineHeight * scale} viewBox="0 0 {layout.width} {layout.lineHeight}">
+          {#each glyphs.glyphs as g, i (i)}
+            {#if outlineOf(g.gid)}
+              <path d={outlineOf(g.gid)} transform="translate({g.x} {layout.ascent}) scale({obj.style.size} {-obj.style.size})" fill="currentColor" />
+            {/if}
+          {/each}
+        </svg>
+      {:else}
       {#each layout.lines as line, i (i)}
         <span class="line" style:left="{line.x * scale}px" style:top="{i * layout.lineHeight * scale}px"
           >{#each pieces(line) as piece, j (j)}{#if piece.width === null}{piece.text}{:else}<span
@@ -508,14 +573,15 @@
           ></span>
         {/if}
       {/each}
+      {/if}
     </div>
     {#if editing}
       <div
         class={['editable', obj.width === null ? 'grow' : 'fixed']}
         role="textbox"
         tabindex="0"
-        aria-multiline="true"
-        aria-label={comment ? copy.commentBox : copy.textBox}
+        aria-multiline={source ? 'false' : 'true'}
+        aria-label={comment ? copy.commentBox : source ? copy.editedText : copy.textBox}
         data-text-editor
         spellcheck="false"
         autocapitalize="off"
@@ -535,7 +601,7 @@
     {/if}
   </div>
   {#if selected}
-    {#each SIDES as side (side)}
+    {#each source ? [] : SIDES as side (side)}
       <div
         class={['handle', side]}
         data-handle={side}
@@ -605,6 +671,23 @@
 
   .text-box.editing {
     outline-style: dashed;
+  }
+
+  /* An edited line that has grown into other text of the page: outlined whether or not it is selected. */
+  .text-box[data-overlap] {
+    outline: 1.5px dashed var(--danger);
+    outline-offset: 3px;
+  }
+
+  .text-box[data-overlap].selected:focus-visible {
+    outline-width: 2.5px;
+  }
+
+  .glyphs {
+    position: absolute;
+    left: 0;
+    top: 0;
+    overflow: visible;
   }
 
   .content {

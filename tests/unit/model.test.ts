@@ -411,3 +411,49 @@ describe('an edited line`s source', () => {
     expect(plain.objects[0]).not.toHaveProperty('source');
   });
 });
+
+describe('an edited line in the model (what editRun, typing and leaving do)', () => {
+  const source: TextSource = {
+    key: '72.00:100.00:5', text: 'Hello', box: [72, 80, 120, 105], mask: '#FFFFFF', targets: [[75, 94]], ascent: 0.9, descent: 0.2,
+    anchor: 'left', point: null, fonts: [], space: 300, tracking: 0, standIn: false,
+  };
+  const line = (): TextObject => ({
+    id: 'e1', type: 'text', page: 0, x: 72, y: 89, width: null, text: 'Hello',
+    style: { font: 'arimo', bold: false, italic: false, size: 12, align: 'left', underline: false }, color: '#000000', source,
+  });
+  const key = 'text:e1';
+
+  it('adding it and typing in it are one step to undo', () => {
+    const model = new EditModel(() => {});
+    model.add(line(), key);
+    model.update('e1', { text: 'Hello!' }, key);
+    model.update('e1', { text: 'Hello!!' }, key);
+    model.seal();
+    expect(model.objects[0].type === 'text' && model.objects[0].source?.key).toBe(source.key);
+    model.undo();
+    expect(model.objects).toHaveLength(0);
+    expect(model.canUndo).toBe(false);
+  });
+
+  it('removing an unchanged line with the typing key leaves no step', () => {
+    const model = new EditModel(() => {});
+    const start = model.revision;
+    model.add(line(), key);
+    model.remove('e1', key);
+    model.seal();
+    expect(model.objects).toHaveLength(0);
+    expect(model.canUndo).toBe(false);
+    expect(model.revision).not.toBeUndefined();
+    expect(start).toBeDefined();
+  });
+
+  it('an emptied line stays (with its source) so the save can remove the original', () => {
+    const model = new EditModel(() => {});
+    model.add(line(), key);
+    model.update('e1', { text: '' }, key);
+    model.seal();
+    expect(model.objects).toHaveLength(1);
+    const o = model.objects[0];
+    expect(o.type === 'text' && o.text === '' && o.source !== undefined).toBe(true);
+  });
+});

@@ -7,9 +7,10 @@ import { commentHeight, textLayout } from '../engine/objects';
 import { BUBBLE_FILL } from '../engine/shapes';
 import type { CommentObject, MarkupKind, PenObject, RedactKind, ShapeKind, TextObject } from '../engine/types';
 import { drawableText, type Layout, type TextStyle } from '../text/layout';
+import type { Origin } from './edittext';
 import { DEFAULT_TEXT } from './model.svelte';
 
-export type Tool = 'select' | 'text' | 'shape' | 'pen' | 'highlighter' | 'markup' | 'comment' | 'redact';
+export type Tool = 'select' | 'text' | 'edittext' | 'shape' | 'pen' | 'highlighter' | 'markup' | 'comment' | 'redact';
 
 /** What the Shapes tool draws: a box shape, or a line with or without an arrow head. */
 export type ShapeTool = ShapeKind | 'line' | 'arrow';
@@ -76,6 +77,10 @@ class Editor {
    * or undoing it ends the group. Plain, not reactive: reactive state would wrap it in a proxy.
    */
   penGroup: PenObject | null = null;
+  /** Where each edited line of the page's own text started (by object id), for noticing when typing leaves it as it was. Plain, in memory for the open document only. */
+  origins = new Map<string, Origin>();
+  /** Where the caret goes when the edited line `id` starts being typed in: `x` points from the page's left. Consumed by the box. */
+  caretHint: { id: string; x: number } | null = null;
   /** Commits text the browser holds but the model doesn't yet (an IME composition). Set by the box being edited. */
   #commit: (() => void) | null = null;
 
@@ -120,6 +125,8 @@ class Editor {
     this.redactKind = 'redact';
     this.lastRedactFill = REDACT_FILL;
     this.penGroup = null;
+    this.origins.clear();
+    this.caretHint = null;
     this.#commit = null;
   }
 

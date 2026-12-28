@@ -4,12 +4,14 @@
 // stored copy, so reload and Back/Forward bring it back.
 import copy from './copy';
 import { choosePages, samePages } from './restore';
+import { SvelteMap } from 'svelte/reactivity';
 import { editor, layoutFor, typingKey } from '../edit/editor.svelte';
+import { originFor, overlapsOthers, removeOnLeave } from '../edit/edittext';
 import { EditModel } from '../edit/model.svelte';
 import { createEngine, EngineError, type EngineClient } from '../engine/client';
 import { imagesFor } from '../engine/objects';
 import { cutIds } from '../engine/removal';
-import { isRedact, type DocInfo, type FormField, type OpenOutcome, type PageObject, type PageText, type RestoredImage, type Rule } from '../engine/types';
+import { isRedact, type DocInfo, type FormField, type OpenOutcome, type PageObject, type PageRuns, type PageText, type RestoredImage, type Rule } from '../engine/types';
 import type { PreparedImage } from '../images/prepare';
 import {
   canShareFiles,
@@ -103,6 +105,8 @@ const EDITS_THROTTLE_MS = 500;
 const UNSAVED = -1;
 /** How many pages' text (for marking) the session keeps for the open document. */
 const PAGE_TEXT_CACHE = 20;
+/** The most glyph ids asked of the worker in one request (its limit). */
+const GLYPHS_PER_REQUEST = 4096;
 /**
  * How long opening a document waits for its edit lock before showing it read-only: a tab that is
  * reloading, or just left it, may still hold the lock for a moment.
@@ -136,6 +140,18 @@ class Session {
   #pageTexts = new Lru<number, Promise<PageText>>(PAGE_TEXT_CACHE);
   /** Each page's form lines: the read, and the lines once it has resolved (for `peekRules`). */
   #pageRules = new Lru<number, { promise: Promise<Rule[]>; rules: Rule[] | null }>(PAGE_TEXT_CACHE);
+  /** Each page's text runs for Edit text: the read, and the runs once it has resolved (for `peekRuns`). */
+  #pageRuns = new Lru<number, { promise: Promise<PageRuns>; runs: PageRuns | null }>(PAGE_TEXT_CACHE);
+  /** Bumped whenever a read of runs lands, so what depends on `peekRuns` updates. */
+  #runsVersion = $state(0);
+  /** The outlines (SVG path data, em units, y up) of the glyphs edited lines are drawn from, by font id and glyph id. */
+  #glyphs = new Map<string, SvelteMap<number, string>>();
+  /** Glyph ids asked for and not answered yet, by font id. */
+  #glyphsAsked = new Map<string, Set<number>>();
+  /** Glyph ids whose request failed, as `fontId:gid`: not asked for again in this document (a font the worker can't find would fail on every keystroke). */
+  #glyphsFailed = new Set<string>();
+  /** Glyph ids waiting for the next batch, by font id (with the page of the line that wants them). */
+  #glyphsQueued = new Map<string, { gids: Set<number>; page: number }>();
   /** Pictures whose write to storage failed (a reload would lose them), until a later write of the same one succeeds. */
   #failedImages = $state.raw<ReadonlySet<string>>(new Set());
   /** The document that couldn't be stored for lack of space, or null. */
@@ -758,7 +774,10 @@ class Session {
     const target = this.#editsTarget;
     if (hiding && this.#editsTouched && target && target.docId === this.#docCounter) {
       const at = editsStamp();
-      stashEdits(target.id, this.#editsBody(), at);
+      // A stash that can't be written (localStorage full: an edited line carries its glyph maps) leaves the
+      // asynchronous write as the only copy, which an unloading page may drop, so it counts as a failed write
+      // until that write lands (which then clears it).
+      if (!stashEdits(target.id, this.#editsBody(), at)) this.#editsFailed = true;
       this.#editsPending = true;
       this.#writeEdits(at);
     } else {
@@ -820,7 +839,7 @@ class Session {
     if (info.wasEncrypted) all.push(copy.noticeUnlocked);
     if (info.xfa === 'hybrid' && info.fields.length > 0) all.push(copy.noticeXfaHybrid);
     if (this.#notRemembered === state.docId) all.push(copy.noticeNotRemembered);
-    all.push(...textNotices(this.#edits.objects));
+    all.push(...textNotices(this.#edits.objects, (page) => this.peekRuns(page)));
     if (this.#imageUnreadable) all.push(copy.errorImageUnreadable);
     if (this.#noInkFound) all.push(copy.noInkFound);
     if (this.#noTextToMark) all.push(copy.noTextToMark);
@@ -958,6 +977,109 @@ class Session {
     return this.#pageRules.peek(index)?.rules ?? null;
   }
 
+  /**
+   * The text runs of page `index` (0-based) that Edit text can pick, and the embedded fonts they can be redrawn in, read
+   * once per page and kept for the last `PAGE_TEXT_CACHE` pages of this document. Callers fire and forget; a read that
+   * fails (no engine, the worker's refusal) gives no runs and isn't kept, so the next ask tries again. When a read
+   * lands, `peekRuns` readers update.
+   */
+  pageRuns(index: number): Promise<PageRuns> {
+    const empty: PageRuns = { runs: [], fonts: {} };
+    const engine = this.#engine;
+    if (!engine || this.#state.kind !== 'ready') return Promise.resolve(empty);
+    const cached = this.#pageRuns.get(index);
+    if (cached) return cached.promise;
+    const cache = this.#pageRuns;
+    const entry: { promise: Promise<PageRuns>; runs: PageRuns | null } = { promise: Promise.resolve(empty), runs: null };
+    entry.promise = engine.pageRuns(index).then(
+      (runs) => {
+        // A read that outlived its document (the cache was cleared) is not kept.
+        if (cache.peek(index) === entry) {
+          entry.runs = runs;
+          this.#runsVersion++;
+        }
+        return runs;
+      },
+      () => {
+        if (cache.peek(index) === entry) cache.delete(index);
+        return empty;
+      },
+    );
+    cache.set(index, entry);
+    return entry.promise;
+  }
+
+  /** The runs of page `index` if they have been read, else null. Reactive: it changes when a read lands. */
+  peekRuns(index: number): PageRuns | null {
+    void this.#runsVersion;
+    return this.#pageRuns.peek(index)?.runs ?? null;
+  }
+
+  /**
+   * The glyph outlines loaded so far for embedded font `fontId` (SVG path data in em units, y up; an empty string for a
+   * glyph with no outline), by glyph id. Reactive: it grows as `requestGlyphs` answers land. Cleared with each document.
+   */
+  glyphOutlines(fontId: string): ReadonlyMap<number, string> {
+    let map = this.#glyphs.get(fontId);
+    if (!map) {
+      map = new SvelteMap();
+      this.#glyphs.set(fontId, map);
+    }
+    return map;
+  }
+
+  /**
+   * Asks the worker for the outlines of those of `gids` of font `fontId` not loaded or asked for yet. Asks made in one
+   * turn go out as one request per font. `page` (0-based) is the page of the line that needs them, so a font used only
+   * past the first 300 pages is found after a reload. A request that fails is remembered for the document and not repeated.
+   */
+  requestGlyphs(fontId: string, gids: readonly number[], page: number): void {
+    const engine = this.#engine;
+    if (!engine || this.#state.kind !== 'ready') return;
+    const have = this.glyphOutlines(fontId);
+    const asked = this.#glyphsAsked.get(fontId) ?? new Set<number>();
+    this.#glyphsAsked.set(fontId, asked);
+    const fresh = [...new Set(gids)].filter((g) => g >= 0 && !have.has(g) && !asked.has(g) && !this.#glyphsFailed.has(`${fontId}:${g}`));
+    if (fresh.length === 0) return;
+    for (const g of fresh) asked.add(g);
+    const queued = this.#glyphsQueued.get(fontId);
+    if (queued) for (const g of fresh) queued.gids.add(g);
+    else {
+      this.#glyphsQueued.set(fontId, { gids: new Set(fresh), page });
+      const docId = this.#docCounter;
+      queueMicrotask(() => this.#sendGlyphs(engine, docId, fontId));
+    }
+  }
+
+  /** Sends the glyph ids queued for `fontId` in batches the worker accepts, and stores the answers. */
+  #sendGlyphs(engine: EngineClient, docId: number, fontId: string): void {
+    const queued = this.#glyphsQueued.get(fontId);
+    if (docId !== this.#docCounter || !queued) return;
+    this.#glyphsQueued.delete(fontId);
+    const map = this.glyphOutlines(fontId) as SvelteMap<number, string>;
+    const asked = this.#glyphsAsked.get(fontId);
+    const all = [...queued.gids];
+    for (let i = 0; i < all.length; i += GLYPHS_PER_REQUEST) {
+      const gids = all.slice(i, i + GLYPHS_PER_REQUEST);
+      engine.glyphOutlines(fontId, gids, queued.page).then(
+        (outlines) => {
+          if (docId !== this.#docCounter) return;
+          for (const g of gids) {
+            map.set(g, outlines[g] ?? '');
+            asked?.delete(g);
+          }
+        },
+        () => {
+          if (docId !== this.#docCounter) return;
+          for (const g of gids) {
+            asked?.delete(g);
+            this.#glyphsFailed.add(`${fontId}:${g}`);
+          }
+        },
+      );
+    }
+  }
+
   /** Reads the pictures the shown objects name from storage (those not in memory already). */
   #loadImages(): void {
     void images.load(imagesFor([...this.#edits.objects]));
@@ -998,6 +1120,11 @@ class Session {
     this.#noTextToMark = false;
     this.#pageTexts.clear();
     this.#pageRules.clear();
+    this.#pageRuns.clear();
+    this.#glyphs.clear();
+    this.#glyphsAsked.clear();
+    this.#glyphsQueued.clear();
+    this.#glyphsFailed.clear();
     this.#failedImages = new Set();
     images.reset();
     this.#notRemembered = null;
@@ -1398,13 +1525,16 @@ class Session {
     this.#becomeReadOnly();
   }
 
-  /** Ends typing as Escape would, without leaving an empty box behind. */
+  /** Ends typing as Escape would (`removeOnLeave`: no empty box left behind, an emptied edited line kept, an unchanged one dropped). */
   #stopTyping(): void {
     editor.commit();
     const id = editor.editing;
     if (id !== null) {
       const obj = this.#edits.objects.find((o) => o.id === id);
-      if (obj && (obj.type === 'text' || obj.type === 'comment') && obj.text.trim() === '') this.#edits.remove(id, typingKey(id));
+      if (obj && (obj.type === 'text' || obj.type === 'comment')) {
+        const origin = obj.type === 'text' && obj.source ? originFor(obj, editor.origins, this.peekRuns(obj.page)?.runs) : null;
+        if (removeOnLeave(obj, origin)) this.#edits.remove(id, typingKey(id));
+      }
     }
     this.#edits.seal();
     editor.reset();
@@ -1536,17 +1666,37 @@ class Session {
 
 /**
  * Notices about the text boxes' and comments' characters: a box drawn in a fallback font names both fonts, and
- * characters no bundled font has get one notice for the whole document. Each message once.
+ * characters no bundled font has get one notice for the whole document. An edited line of the page's own text drawn in
+ * a bundled stand-in, though its original font is in the file, gets the substitute font notice (a font the file doesn't
+ * have is drawn in a stand-in by every viewer, so that is no substitution), and one that has grown into other text
+ * (`runsOf` gives the runs read for a page, if they have been) the overlap notice. Each message once.
  */
-function textNotices(objects: readonly PageObject[]): string[] {
+function textNotices(objects: readonly PageObject[], runsOf: (page: number) => PageRuns | null): string[] {
   const out = new Set<string>();
   let unsupported = false;
+  let substitute = false;
+  let overlap = false;
+  // The sources of each page's edited lines: their original text is masked, so it is never what a line overlaps.
+  const keys = new Map<number, Set<string>>();
+  for (const obj of objects) {
+    if (obj.type !== 'text' || !obj.source) continue;
+    const set = keys.get(obj.page) ?? new Set<string>();
+    set.add(obj.source.key);
+    keys.set(obj.page, set);
+  }
   for (const obj of objects) {
     if (obj.type !== 'text' && obj.type !== 'comment') continue;
     const layout = layoutFor(obj);
     if (layout.missing.length > 0) unsupported = true;
     if (layout.font !== obj.style.font) out.add(copy.noticeFallbackFont(fontInfo(obj.style.font).name, fontInfo(layout.font).name));
+    if (obj.type === 'text' && obj.source) {
+      if (!layout.embedded && !obj.source.standIn && obj.text.trim() !== '') substitute = true;
+      const runs = runsOf(obj.page);
+      if (!overlap && runs && overlapsOthers(obj, layout, runs.runs, keys.get(obj.page) ?? new Set())) overlap = true;
+    }
   }
+  if (substitute) out.add(copy.noticeSubstituteFont);
+  if (overlap) out.add(copy.noticeEditOverlap);
   return unsupported ? [...out, copy.noticeUnsupportedScript] : [...out];
 }
 

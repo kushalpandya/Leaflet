@@ -100,6 +100,7 @@ const copy = {
   undo: 'Undo',
   redo: 'Redo',
   textBox: 'Text box',
+  editedText: 'Edited text',
   formatBarLabel: 'Text format',
   propFont: 'Font',
   propFontValue: (name: string) => `Font: ${name}`,
@@ -242,6 +243,8 @@ const copy = {
   errorImageUnreadable: "That file can't be used as an image.",
   noticeFallbackFont: (font: string, fallback: string) => `Some characters aren't in ${font}, so this text uses ${fallback}.`,
   noticeUnsupportedScript: "Leaflet can't add text in this script yet.",
+  noticeSubstituteFont: "Some edited text uses a substitute font, because this PDF doesn't include every character it needs.",
+  noticeEditOverlap: 'Some edited text now overlaps other text on the page.',
 } as const;
 
 export default copy;

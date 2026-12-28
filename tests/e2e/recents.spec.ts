@@ -1413,6 +1413,26 @@ test.describe('edits', () => {
     expect(await leaveBlocked()).toBe(true);
   });
 
+  test('a stash that cannot be written leaves the edits unsafe to leave until their write lands', async ({ page }) => {
+    await openStored(page, 'plain.pdf');
+    const unsafe = () => page.evaluate(() => (window as unknown as { __leafletTest: { unsafeToLeave(): boolean } }).__leafletTest.unsafeToLeave());
+    await addText(page, { text: 'stored fine' });
+    await expect.poll(async () => (await storedEdits(page))[(await currentAddress(page))!.id]?.objects.length).toBe(1);
+    expect(await unsafe()).toBe(false);
+    // Hiding the tab with a full localStorage: read straight after the flush, before the write can land.
+    const during = await page.evaluate(() => {
+      Storage.prototype.setItem = () => {
+        throw new DOMException('full', 'QuotaExceededError');
+      };
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+      return (window as unknown as { __leafletTest: { unsafeToLeave(): boolean } }).__leafletTest.unsafeToLeave();
+    });
+    expect(during).toBe(true);
+    // The write lands, and the edits are stored: nothing is lost by leaving.
+    await expect.poll(unsafe).toBe(false);
+  });
+
   const prepareForUpdate = (page: Page) =>
     page.evaluate(() => (window as unknown as { __leafletTest: { prepareForUpdate(): Promise<boolean> } }).__leafletTest.prepareForUpdate());
 

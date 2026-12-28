@@ -3,8 +3,8 @@
 // the UI doesn't show (positions in points, whether edits are unsaved or can't be stored). Every
 // change in those tests goes through the UI. Installed only when a test sets
 // `window.__leafletTestHooks = true` before the app loads.
-import { placeInk } from '../edit/actions';
-import type { FormValue, PageObject, Rule, Stroke } from '../engine/types';
+import { editRun, placeInk } from '../edit/actions';
+import type { FormValue, PageObject, PageRuns, Rule, Stroke } from '../engine/types';
 import { prepareImage, prepareSignaturePhoto, type PreparedImage } from '../images/prepare';
 import { deleteImageIfOld, forgetSignature, getImage, listSignatures, putImage, rememberSignature, sweepOrphans } from '../recents/store';
 import { session } from './session.svelte';
@@ -19,6 +19,10 @@ export type LeafletTestHooks = {
   fields(): FormValue[];
   /** The form lines of page `index` (0-based) if they have been read, else null: what snapping uses. */
   rules(index: number): Rule[] | null;
+  /** The text runs of page `index` (0-based) if they have been read (Edit text reads them), else null. */
+  runs(index: number): PageRuns | null;
+  /** Starts editing run `runIndex` of page `page` (0-based) as a click with Edit text would, reading the page's runs first. Returns the line's id, or '' for no such run. */
+  editRun(page: number, runIndex: number, caretX?: number): Promise<string>;
   dirty(): boolean;
   unsafeToLeave(): boolean;
   storageStale(): boolean;
@@ -60,6 +64,15 @@ export function installTestHooks(): void {
     rules: (index) => {
       const rules = session.peekRules(index);
       return rules && (JSON.parse(JSON.stringify(rules)) as Rule[]);
+    },
+    runs: (index) => {
+      const runs = session.peekRuns(index);
+      return runs && (JSON.parse(JSON.stringify(runs)) as PageRuns);
+    },
+    editRun: async (page, runIndex, caretX) => {
+      const { runs, fonts } = await session.pageRuns(page);
+      const run = runs[runIndex];
+      return run ? editRun(page, run, fonts, caretX) : '';
     },
     dirty: () => session.dirty,
     unsafeToLeave: () => session.unsafeToLeave,

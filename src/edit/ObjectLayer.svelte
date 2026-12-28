@@ -9,6 +9,7 @@
   import { addStroke, deselect, drawRedaction, drawShape, markPage, markText, markupColorOf, placeComment, placeRedaction, placeShape, placeText } from './actions';
   import FieldLayer from '../forms/FieldLayer.svelte';
   import { editor } from './editor.svelte';
+  import EditMask from './EditMask.svelte';
   import FormatBar from './FormatBar.svelte';
   import ItemBox from './ItemBox.svelte';
   import LineBox from './LineBox.svelte';
@@ -200,6 +201,13 @@
     if (editor.tool === 'text') void session.pageRules(index);
   });
 
+  // Edit text reads the page's text runs: while the tool is armed (so a click finds its run), and for every page that holds
+  // an edited line (the overlap check needs the other runs, and so does the stored line's original, after a reload).
+  const hasEdits = $derived(objects.some((o) => o.type === 'text' && o.source !== undefined));
+  $effect(() => {
+    if (editor.tool === 'edittext' || hasEdits) void session.pageRuns(index);
+  });
+
   // A tool disarmed with a draw or stroke in progress (Escape) leaves no preview behind.
   $effect(() => {
     if (editor.tool !== 'shape' && editor.tool !== 'redact') draw = null;
@@ -264,6 +272,12 @@
   onpointercancel={ondrawcancel}
   onlostpointercapture={ondrawcancel}
 >
+  <!-- Under everything: where the page's own text was replaced, the paper hides the original glyphs. -->
+  {#each objects as obj (obj.id)}
+    {#if obj.type === 'text' && obj.source}
+      <EditMask source={obj.source} {scale} />
+    {/if}
+  {/each}
   <FieldLayer {index} {scale} />
   {#each objects as obj (obj.id)}
     {#if obj.type === 'text' || obj.type === 'comment'}
