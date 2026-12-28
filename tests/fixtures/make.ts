@@ -52,6 +52,13 @@ function signed(): PDFDocument {
   return doc;
 }
 
+/** A certification signature only: the catalog's /Perms /DocMDP, no /AcroForm. */
+function signedCertified(): PDFDocument {
+  const doc = plain();
+  doc.getTrailer().get('Root').put('Perms', { DocMDP: doc.addObject({ Type: 'Sig' }) });
+  return doc;
+}
+
 function xfaDynamic(): PDFDocument {
   const doc = plain();
   const root = doc.getTrailer().get('Root');
@@ -578,6 +585,7 @@ export function makeFixtures(): void {
   write('user-password.pdf', save(plain(), 'encrypt=aes-256,user-password=open1,owner-password=own1'));
   write('owner-restricted.pdf', save(plain(), 'encrypt=aes-128,owner-password=own2,permissions=-3904'));
   write('signed.pdf', save(signed(), 'compress'));
+  write('signed-certified.pdf', save(signedCertified(), 'compress'));
   write('form.pdf', save(form(), 'compress'));
   write('flat-form.pdf', save(flatForm(), 'compress'));
   write('form-hybrid.pdf', save(formHybrid(), 'compress'));

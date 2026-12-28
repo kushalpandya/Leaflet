@@ -80,7 +80,7 @@ src/engine/pen.ts               ViewStroke, thinStroke, penGeometry, viewStrokes
 src/engine/markup.ts            PEN_THICKNESSES, HIGHLIGHTER_THICKNESSES, HIGHLIGHT_COLOURS, MARKUP_QUADS_MAX, markupPolygons, blends, selectQuads, wordQuads (pure): the polygons a text mark fills, which objects blend with Multiply, and the quads a drag or a click marks from a page's text
 src/engine/pagetext.ts          pageText (worker side): a page's characters and their quads from MuPDF's structured text
 src/engine/rules.ts             pageRules (worker side): the lines of a flat form (`Rule`: drawn lines, thin rectangles, underscore runs) in view space
-src/engine/document.ts          open, unlock, describe, save, saveWithObjects (`form`: values and flatten; pure, Node-tested)
+src/engine/document.ts          open, unlock, describe (`signed`: a signature field with a value, /SigFlags, or a certification's /Perms /DocMDP), save, saveWithObjects (`form`: values and flatten; pure, Node-tested)
 src/engine/content.ts           stripReplacementText, dropUnpaintedState, contentNames (pure): marked content cleaned of replacement text, pattern colours and graphics states nothing paints with dropped, and the XObject, property, pattern and graphics state names content uses
 src/engine/removal.ts           objectBounds, overlaps, cutIds (pure; the client imports it): what a redaction or whiteout box cuts; re-exports REDACT_MIN, REDACT_FILL, WHITEOUT_FILL, REDACT_PLACED from geometry.ts (where objects.ts reads them, so the two files never import each other)
 src/engine/redact.ts            applyRemovals (MuPDF side): MuPDF's redaction on a fresh copy plus everything it leaves (annotations, fields, replacement text, structure references), then the fills

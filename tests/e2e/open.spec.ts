@@ -34,6 +34,10 @@ test('shows notices for signed and restricted PDFs', async ({ page }) => {
   await expect(
     page.getByText('This PDF is digitally signed. Saving any change will invalidate the signature.'),
   ).toBeVisible();
+  await openFixture(page, 'signed-certified.pdf');
+  await expect(
+    page.getByText('This PDF is digitally signed. Saving any change will invalidate the signature.'),
+  ).toBeVisible();
   await openFixture(page, 'owner-restricted.pdf');
   await expect(
     page.getByText("This PDF restricts editing. The copy you save won't have those restrictions."),

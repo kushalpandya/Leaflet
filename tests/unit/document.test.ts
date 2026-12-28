@@ -26,6 +26,10 @@ test('owner-restricted PDF opens and is marked restricted', () => {
   expect(ok(openPdf(fixture('owner-restricted.pdf')))).toMatchObject({ restricted: true, wasEncrypted: false });
 });
 test('signed PDF is detected', () => { expect(ok(openPdf(fixture('signed.pdf'))).signed).toBe(true); });
+test('a certified PDF (/Perms /DocMDP) counts as signed', () => {
+  expect(ok(openPdf(fixture('signed-certified.pdf'))).signed).toBe(true);
+  expect(ok(openPdf(fixture('plain.pdf'))).signed).toBe(false);
+});
 test('a cyclic field tree opens quickly and is not signed', () => {
   const start = performance.now();
   expect(ok(openPdf(fixture('cyclic-fields.pdf'))).signed).toBe(false);

@@ -183,7 +183,9 @@ function xfaKind(doc: PDFDocument): XfaKind {
   return 'hybrid';
 }
 
+/** Signed: a signature field with a value, /SigFlags saying signatures exist, or a certification signature (/Perms /DocMDP). */
 function isSigned(doc: PDFDocument): boolean {
+  if (!doc.getTrailer().get('Root', 'Perms', 'DocMDP').isNull()) return true;
   const form = acroForm(doc);
   if (form.isNull()) return false;
   const sigFlags = form.get('SigFlags');
