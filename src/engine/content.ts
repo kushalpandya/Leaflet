@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+/**
+ * A small content stream tokenizer, pure (no MuPDF, so Node and the browser both load it), for
+ * redaction's cleanup: replacement text (/ActualText, /Alt, /E) on marked content that MuPDF's
+ * redaction leaves behind, and the names of the resources content uses. Strings, hex strings,
+ * comments, nested dictionaries and inline image data are skipped, never read as operators.
+ */
+
+const isSpace = (c: number) => c === 0 || c === 9 || c === 10 || c === 12 || c === 13 || c === 32;
+const isDelimiter = (c: number) => c === 0x28 || c === 0x29 || c === 0x3c || c === 0x3e || c === 0x5b || c === 0x5d || c === 0x7b || c === 0x7d || c === 0x2f || c === 0x25;
+const isRegular = (c: number) => !isSpace(c) && !isDelimiter(c);
+const NUMBER = /^[+-]?(\d+\.?\d*|\.\d+)$/;
+const INTEGER = /^[+-]?\d+$/;
+
+/** What an operator has before it: a name, a dictionary with where it sits, or anything else. */
+type Operand =
+  | { kind: 'name'; value: string }
+  | { kind: 'dict'; start: number; end: number; replaced: boolean; mcid: string | null }
+  | { kind: 'other' };
+
+/** A container being read (`<<` or `[`). A dictionary also follows its keys and values. */
+interface Frame {
+  kind: 'dict' | 'array';
+  start: number;
+  /** A dictionary's state: the next top-level name is the value of the key before it. */
+  expectValue: boolean;
+  key: string | null;
+  replaced: boolean;
+  mcid: string | null;
+  /** After an integer MCID: 1 once it is read, 2 after one more integer (so an `R` would make it a reference). */
+  mcidTail: number;
+}
+
+const HEX_PAIR = /^[0-9a-fA-F]{2}$/;
+const UTF8 = new TextDecoder('utf-8', { ignoreBOM: true });
+
+/**
+ * `/Name` from `at` (the slash), decoded as MuPDF's `asName()` gives it: `#xx` escapes become their
+ * byte (`#00`, and a `#` without two hex digits, stay as written), and the bytes are read as UTF-8
+ * (an invalid sequence becomes U+FFFD).
+ */
+function readName(b: Uint8Array, at: number): { value: string; end: number } {
+  let i = at + 1;
+  const bytes: number[] = [];
+  while (i < b.length && isRegular(b[i])) {
+    const hex = b[i] === 0x23 && i + 2 < b.length ? String.fromCharCode(b[i + 1], b[i + 2]) : '';
+    if (HEX_PAIR.test(hex) && hex !== '00') {
+      bytes.push(parseInt(hex, 16));
+      i += 3;
+    } else {
+      bytes.push(b[i]);
+      i++;
+    }
+  }
+  return { value: UTF8.decode(new Uint8Array(bytes)), end: i };
+}
+
+const REPLACEMENT_KEYS = new Set(['ActualText', 'Alt', 'E']);
+
+/**
+ * Walks the content, calling `onOperator` for each operator with the (at most two) operands just
+ * before it. Returns false when the input ends inside a string, hex string, dictionary or array.
+ */
+function scan(b: Uint8Array, onOperator: (op: string, operands: Operand[]) => void): boolean {
+  const n = b.length;
+  const stack: Frame[] = [];
+  let operands: Operand[] = [];
+  let i = 0;
+
+  /** A finished value: an operand at the top level, else a dictionary's value (or an array's item). */
+  const value = (v: Operand, token: string | null) => {
+    const top = stack[stack.length - 1];
+    if (!top) {
+      operands.push(v);
+      if (operands.length > 2) operands.shift();
+      return;
+    }
+    if (top.kind !== 'dict') return;
+    if (top.expectValue) {
+      top.mcidTail = 0;
+      if (top.key === 'MCID' && token !== null && INTEGER.test(token)) {
+        top.mcid = token;
+        top.mcidTail = 1;
+      }
+      top.expectValue = false;
+      top.key = null;
+    } else if (top.mcidTail === 1 && token !== null && NUMBER.test(token)) {
+      top.mcidTail = 2;
+    } else if (top.mcidTail === 2 && token === 'R') {
+      // `/MCID 5 0 R` is a reference, not a number a viewer could read here
+      top.mcid = null;
+      top.mcidTail = 0;
+    } else {
+      top.mcidTail = 0;
+    }
+  };
+
+  while (i < n) {
+    const c = b[i];
+    if (isSpace(c)) {
+      i++;
+    } else if (c === 0x25) {
+      // % comment, to the end of the line
+      while (i < n && b[i] !== 10 && b[i] !== 13) i++;
+    } else if (c === 0x28) {
+      // (literal string), with nesting and backslash escapes
+      let nest = 0;
+      let closed = false;
+      for (; i < n; i++) {
+        if (b[i] === 0x5c) i++;
+        else if (b[i] === 0x28) nest++;
+        else if (b[i] === 0x29 && --nest === 0) {
+          closed = true;
+          break;
+        }
+      }
+      if (!closed) return false;
+      i++;
+      value({ kind: 'other' }, null);
+    } else if (c === 0x3c && b[i + 1] === 0x3c) {
+      stack.push({ kind: 'dict', start: i, expectValue: false, key: null, replaced: false, mcid: null, mcidTail: 0 });
+      i += 2;
+    } else if (c === 0x3e && b[i + 1] === 0x3e) {
+      const top = stack[stack.length - 1];
+      i += 2;
+      if (top && top.kind === 'dict') {
+        stack.pop();
+        value({ kind: 'dict', start: top.start, end: i, replaced: top.replaced, mcid: top.mcid }, null);
+      }
+    } else if (c === 0x3c) {
+      // <hex string>
+      while (i < n && b[i] !== 0x3e) i++;
+      if (i >= n) return false;
+      i++;
+      value({ kind: 'other' }, null);
+    } else if (c === 0x5b) {
+      stack.push({ kind: 'array', start: i, expectValue: false, key: null, replaced: false, mcid: null, mcidTail: 0 });
+      i++;
+    } else if (c === 0x5d) {
+      i++;
+      if (stack.length > 0 && stack[stack.length - 1].kind === 'array') {
+        stack.pop();
+        value({ kind: 'other' }, null);
+      }
+    } else if (c === 0x2f) {
+      const name = readName(b, i);
+      i = name.end;
+      const top = stack[stack.length - 1];
+      if (top && top.kind === 'dict' && !top.expectValue) {
+        top.key = name.value;
+        top.expectValue = true;
+        top.mcidTail = 0;
+        if (REPLACEMENT_KEYS.has(name.value)) top.replaced = true;
+      } else {
+        value({ kind: 'name', value: name.value }, null);
+      }
+    } else if (isDelimiter(c)) {
+      // ) { } on their own
+      i++;
+    } else {
+      const start = i;
+      while (i < n && isRegular(b[i])) i++;
+      // No operator or sensible number is this long; reading it as one would only risk the stack.
+      const token = i - start > 64 ? '\0' : String.fromCharCode(...b.subarray(start, i));
+      if (stack.length > 0) {
+        // inside a dictionary or array: a value (a number, true, false, null, or an R after a reference)
+        value({ kind: 'other' }, token);
+      } else if (NUMBER.test(token)) {
+        value({ kind: 'other' }, token);
+      } else {
+        onOperator(token, operands);
+        operands = [];
+        if (token === 'ID') {
+          // inline image data runs to an EI between white space (or the end)
+          i++;
+          while (i < n && !(isSpace(b[i - 1]) && b[i] === 0x45 && b[i + 1] === 0x49 && (i + 2 >= n || isSpace(b[i + 2])))) i++;
+          i += 2;
+        }
+      }
+    }
+  }
+  return stack.length === 0;
+}
+
+/**
+ * The content with every inline property dictionary of a `BDC` or `DP` that holds a top-level
+ * `/ActualText`, `/Alt` or `/E` replaced by `<</MCID n>>` (its own integer MCID) or `<<>>`. Every
+ * other byte is copied. Null when nothing changes. Throws an `unreadable-content` Error when the
+ * content ends inside a string, hex string, dictionary or array: what is left can't be told from
+ * replacement text, so the caller must fail rather than treat it as clean.
+ */
+export function stripReplacementText(content: Uint8Array): Uint8Array | null {
+  const edits: { start: number; end: number; text: Uint8Array }[] = [];
+  const ok = scan(content, (op, operands) => {
+    if (op !== 'BDC' && op !== 'DP') return;
+    const last = operands[operands.length - 1];
+    if (!last || last.kind !== 'dict' || !last.replaced) return;
+    const text = last.mcid === null ? '<<>>' : `<</MCID ${last.mcid}>>`;
+    edits.push({ start: last.start, end: last.end, text: new TextEncoder().encode(text) });
+  });
+  if (!ok) throw new Error('unreadable-content: the content ends inside a string, dictionary or array');
+  if (edits.length === 0) return null;
+  const size = edits.reduce((s, e) => s + e.text.length - (e.end - e.start), content.length);
+  const out = new Uint8Array(size);
+  let from = 0;
+  let at = 0;
+  for (const e of edits) {
+    out.set(content.subarray(from, e.start), at);
+    at += e.start - from;
+    out.set(e.text, at);
+    at += e.text.length;
+    from = e.end;
+  }
+  out.set(content.subarray(from), at);
+  return out;
+}
+
+/**
+ * The resource names content uses: `xobjects` the operand of `Do`, `properties` the name that is
+ * the second operand of `BDC` or `DP` (an inline dictionary names nothing). Names are decoded.
+ * `complete` is false when the content ends inside a string, hex string, dictionary or array: the
+ * sets then hold only what came before the cut, and must not be used to drop resources.
+ */
+export function contentNames(content: Uint8Array): { xobjects: Set<string>; properties: Set<string>; complete: boolean } {
+  const xobjects = new Set<string>();
+  const properties = new Set<string>();
+  const complete = scan(content, (op, operands) => {
+    const last = operands[operands.length - 1];
+    if (!last || last.kind !== 'name') return;
+    if (op === 'Do') xobjects.add(last.value);
+    else if (op === 'BDC' || op === 'DP') properties.add(last.value);
+  });
+  return { xobjects, properties, complete };
+}

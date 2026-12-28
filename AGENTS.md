@@ -73,6 +73,7 @@ src/engine/pen.ts               ViewStroke, thinStroke, penGeometry, viewStrokes
 src/engine/markup.ts            PEN_THICKNESSES, HIGHLIGHTER_THICKNESSES, HIGHLIGHT_COLOURS, MARKUP_QUADS_MAX, markupPolygons, blends, selectQuads, wordQuads (pure): the polygons a text mark fills, which objects blend with Multiply, and the quads a drag or a click marks from a page's text
 src/engine/pagetext.ts          pageText (worker side): a page's characters and their quads from MuPDF's structured text
 src/engine/document.ts          open, unlock, describe, save, saveWithObjects (pure, Node-tested)
+src/engine/content.ts           stripReplacementText, contentNames (pure): marked content cleaned of replacement text, and the XObject and property names content uses
 src/engine/draw.ts              drawObjects: added text, pictures, ink, shapes, lines, pens, text marks and comments into page content and its record; stackBalance, postScriptName
 src/engine/record.ts            The hidden per-page record: writeRecord, findRestorable, readPictures (decodes at restore), stripPages, removeRecords, pageGeometry
 src/engine/structure.ts         isTagged, tagPage, untagPage: Leaflet's text, pictures and ink (/P, /Figure; shapes and lines are artifacts) in a tagged PDF's reading structure
