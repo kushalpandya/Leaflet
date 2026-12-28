@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { expect, test } from 'vitest';
-import { PDFDocument, type PDFObject } from 'mupdf';
+import { deflateSync } from 'node:zlib';
+import { expect, test, vi } from 'vitest';
+import { PDFDocument, PDFObject } from 'mupdf';
 import { savePdf } from '../../src/engine/document';
 import { createDispatcher, type Dispatcher } from '../../src/engine/dispatch';
 import { fontsFor } from '../../src/engine/objects';
 import type { Response } from '../../src/engine/protocol';
-import { findRestorable, jpegSize, stripPages } from '../../src/engine/record';
+import { findRestorable, jpegSize, rawMax, RECORD_HEAD_MAX, RECORD_MAX_BYTES, RECORD_TAIL_MAX, stripPages } from '../../src/engine/record';
 import type { DocInfo, OpenOutcome, PageObject, RenderedPage, RestoredImage, RestoreResult, TextObject } from '../../src/engine/types';
 import { FONT_MENU } from '../../src/text/fonts';
 import type { TextStyle } from '../../src/text/layout';
@@ -1088,4 +1089,148 @@ test('a flattened form saved with a text box reopens with the text box restorabl
   } finally {
     doc.destroy();
   }
+});
+
+const KILOBYTE = Buffer.from(Array.from({ length: 1000 }, (_, i) => (i * 7919 + (i >> 3) * 31) % 251));
+
+// A forged stream is measured before MuPDF decodes it: a flate bomb, a filter Leaflet never writes, a stream over its cap.
+
+/**
+ * About 0.6 MB (under any raw cap) that inflate to 90 MB, over every cap: a random kilobyte
+ * repeated. A perfect zero bomb (1000 to 1) is caught by MuPDF's own ratio check once a file is
+ * reopened; this one is under that ratio, so MuPDF would decode all of it. Built when first used.
+ */
+let bomb: Uint8Array | null = null;
+const bombData = (): Uint8Array => (bomb ??= new Uint8Array(deflateSync(Buffer.concat(Array.from({ length: 90_000 }, () => KILOBYTE)), { level: 9 })));
+
+/** Reads of any stream through MuPDF's decoder, recorded by size, while `run` goes. */
+function decodedSizes<T>(run: () => T): { result: T; sizes: number[] } {
+  const original = PDFObject.prototype.readStream;
+  const sizes: number[] = [];
+  const spy = vi.spyOn(PDFObject.prototype, 'readStream').mockImplementation(function (this: PDFObject) {
+    const buf = original.call(this);
+    sizes.push(buf.getLength());
+    return buf;
+  });
+  try {
+    return { result: run(), sizes };
+  } finally {
+    spy.mockRestore();
+  }
+}
+
+/** `saved` with `change`'s stream-making replacement written out as it is (no compressing again). */
+function withStream(saved: Uint8Array, data: Uint8Array, dict: Record<string, unknown>, put: (doc: PDFDocument, stream: PDFObject) => void): Uint8Array {
+  return editedAsIs(saved, (doc) => put(doc, doc.addRawStream(data, dict)));
+}
+
+const replaceRecord = (doc: PDFDocument, stream: PDFObject) => doc.findPage(0).get('PieceInfo', 'Leaflet').put('Private', stream);
+const replaceLast = (doc: PDFDocument, stream: PDFObject) => {
+  const contents = doc.findPage(0).get('Contents');
+  contents.put(contents.length - 1, stream);
+};
+const replaceFirst = (doc: PDFDocument, stream: PDFObject) => doc.findPage(0).get('Contents').put(0, stream);
+
+test('a record, or a content stream, that is a flate bomb is not restorable and is never decoded', () => {
+  const saved = save(open(fixture('plain.pdf')).handle, [ALPHA]);
+  expect(open(saved).info.restorable).toHaveLength(1);
+  const bombs: Record<string, Uint8Array> = {
+    'a record': withStream(saved, bombData(), { Filter: 'FlateDecode' }, replaceRecord),
+    'the last content stream': withStream(saved, bombData(), { Filter: 'FlateDecode' }, replaceLast),
+    'the first content stream': withStream(saved, bombData(), { Filter: 'FlateDecode' }, replaceFirst),
+    'a one-element filter array': withStream(saved, bombData(), { Filter: ['FlateDecode'] }, replaceRecord),
+  };
+  for (const [what, bytes] of Object.entries(bombs)) {
+    const doc = new PDFDocument(bytes);
+    try {
+      const started = performance.now();
+      const { result, sizes } = decodedSizes(() => findRestorable(doc));
+      expect(result, what).toEqual([]);
+      expect(performance.now() - started, what).toBeLessThan(2000);
+      // Nothing near the bomb's 90 MB was ever handed to MuPDF's decoder.
+      expect(Math.max(0, ...sizes), what).toBeLessThan(10_000_000);
+    } finally {
+      doc.destroy();
+    }
+    const { handle, info } = open(bytes);
+    expect(info.restorable, what).toEqual([]);
+    expect(render(handle, 0).width, what).toBeGreaterThan(0);
+  }
+});
+
+/** The decoded bytes of the stream `pick` finds. */
+function bytesOf(doc: PDFDocument, pick: (doc: PDFDocument) => PDFObject): Uint8Array {
+  const buf = pick(doc).readStream();
+  try {
+    return buf.asUint8Array().slice();
+  } finally {
+    buf.destroy();
+  }
+}
+
+const recordOf = (doc: PDFDocument) => recordStream(doc, 0);
+const lastOf = (doc: PDFDocument) => contentStreams(doc, 0).at(-1)!;
+const firstOf = (doc: PDFDocument) => contentStreams(doc, 0)[0];
+
+test('a record or content stream with a filter Leaflet never writes is not restorable', () => {
+  const saved = save(open(fixture('plain.pdf')).handle, [ALPHA]);
+  const cases: [string, (doc: PDFDocument) => PDFObject, (doc: PDFDocument, s: PDFObject) => void][] = [
+    ['the record', recordOf, replaceRecord],
+    ['the last content stream', lastOf, replaceLast],
+    ['the first content stream', firstOf, replaceFirst],
+  ];
+  for (const [what, pick, put] of cases) {
+    // Control: the same bytes, deflated and swapped in, still restore.
+    const flate = editedAsIs(saved, (doc) => put(doc, doc.addRawStream(deflateSync(bytesOf(doc, pick)), { Filter: 'FlateDecode' })));
+    expect(open(flate).info.restorable, `${what} (flate)`).toHaveLength(1);
+    // The same bytes as ASCII hex decode to the same content, but are not a filter Leaflet writes.
+    const hex = editedAsIs(saved, (doc) => put(doc, doc.addRawStream(Buffer.from(Buffer.from(bytesOf(doc, pick)).toString('hex') + '>'), { Filter: 'ASCIIHexDecode' })));
+    expect(open(hex).info.restorable, `${what} (hex)`).toEqual([]);
+    // A filter chain is refused as well.
+    const chain = editedAsIs(saved, (doc) =>
+      put(doc, doc.addRawStream(Buffer.from(Buffer.from(deflateSync(bytesOf(doc, pick))).toString('hex') + '>'), { Filter: ['ASCIIHexDecode', 'FlateDecode'] })),
+    );
+    expect(open(chain).info.restorable, `${what} (chain)`).toEqual([]);
+  }
+  // Parameters on the Flate filter, and the abbreviated /F, are refused too.
+  const withParms = editedAsIs(saved, (doc) => {
+    const parms = doc.newDictionary();
+    parms.put('Predictor', doc.newInteger(1));
+    recordStream(doc, 0).put('DecodeParms', parms);
+  });
+  expect(open(withParms).info.restorable).toEqual([]);
+  const abbreviated = editedAsIs(saved, (doc) => recordStream(doc, 0).put('F', doc.newName('FlateDecode')));
+  expect(open(abbreviated).info.restorable).toEqual([]);
+});
+
+test('a stream over its cap is not restorable, raw or inflated, and is never handed to MuPDF to decode', () => {
+  expect([RECORD_MAX_BYTES, RECORD_HEAD_MAX, RECORD_TAIL_MAX]).toEqual([1_000_000, 1_000_000, 64_000_000]);
+  expect(rawMax(1_000_000)).toBe(1_000_000 + 1000 + 1024);
+  const saved = save(open(fixture('plain.pdf')).handle, [ALPHA]);
+  const looked = (bytes: Uint8Array) => {
+    const doc = new PDFDocument(bytes);
+    try {
+      return decodedSizes(() => findRestorable(doc));
+    } finally {
+      doc.destroy();
+    }
+  };
+  // 1.5 MB of noise, stored as it is (no filter): over the head cap raw.
+  const noise = new Uint8Array(1_500_000).map((_, i) => (i * 2654435761) >>> 24);
+  let seen = looked(withStream(saved, noise, {}, replaceFirst));
+  expect(seen.result).toEqual([]);
+  expect(Math.max(0, ...seen.sizes)).toBeLessThanOrEqual(1_000_000);
+  // 1.5 MB of zeros deflated is small raw but over the head cap inflated.
+  const zeros = new Uint8Array(deflateSync(Buffer.alloc(1_500_000)));
+  expect(zeros.length).toBeLessThan(rawMax(1_000_000));
+  seen = looked(withStream(saved, zeros, { Filter: 'FlateDecode' }, replaceFirst));
+  expect(seen.result).toEqual([]);
+  expect(Math.max(0, ...seen.sizes)).toBeLessThanOrEqual(1_000_000);
+  // A record just over its cap is ignored, as before, and not decoded either.
+  seen = looked(rewriteRecord(saved, 0, (json) => json + ' '.repeat(RECORD_MAX_BYTES)));
+  expect(seen.result).toEqual([]);
+  expect(Math.max(0, ...seen.sizes)).toBeLessThanOrEqual(1_000_000);
+  // Control: the page's own first stream, deflated and swapped in, still restores (the refusals above are the cap's alone).
+  const own = editedAsIs(saved, (doc) => replaceFirst(doc, doc.addRawStream(deflateSync(bytesOf(doc, firstOf)), { Filter: 'FlateDecode' })));
+  expect(looked(own).result).toHaveLength(1);
 });

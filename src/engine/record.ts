@@ -6,6 +6,7 @@
 import { ColorSpace, Image, Matrix, PDFDocument, Pixmap, Rect, type PDFObject, type PDFPage } from 'mupdf';
 import { IMAGE_MAX_SIDE } from './geometry';
 import { roundTo } from './numbers';
+import { inflatedSize } from './inflate';
 import { isRecord, parseObject } from './objects';
 import { copyOf, direct } from './pdfobj';
 import { sha256Hex } from './sha256';
@@ -15,6 +16,9 @@ import type { PageObject, PageSize, RestorablePage, RestoredImage } from './type
 export const RECORD_VERSION = 1;
 /** The longest record (decoded) that is read; a longer one is ignored. */
 export const RECORD_MAX_BYTES = 1_000_000;
+/** The longest decoded first /Contents stream (the `q`s) and last one (Leaflet's drawing) that are read; a longer one leaves the page as ordinary content. */
+export const RECORD_HEAD_MAX = 1_000_000;
+export const RECORD_TAIL_MAX = 64_000_000;
 
 /**
  * What a page's record holds. `before` and `after` are the SHA-256 (lowercase hex) of the decoded
@@ -86,8 +90,40 @@ export function writeRecord(doc: PDFDocument, page: PDFObject, record: PageRecor
   page.put('LastModified', date);
 }
 
-/** The decoded bytes of a stream, or null when it is longer than `max`. */
-function decoded(stream: PDFObject, max = Infinity): Uint8Array | null {
+/** The most raw (still filtered) bytes a stream may have for `max` decoded ones: room for stored deflate blocks. */
+export const rawMax = (max: number): number => max + Math.ceil(max / 1000) + 1024;
+
+/** True when the stream's only filter is one /FlateDecode with no parameters (MuPDF also reads /F and /DP in place of the full keys). */
+function plainFlate(stream: PDFObject): boolean {
+  if (!direct(stream.get('F')).isNull() || !direct(stream.get('DP')).isNull() || !direct(stream.get('DecodeParms')).isNull()) return false;
+  const filters = filtersOf(stream);
+  return filters !== null && filters.length === 1 && filters[0] === 'FlateDecode';
+}
+
+/**
+ * The decoded bytes of a stream, or null when they are (or might be) longer than `max`. Nothing is
+ * decoded before it is known to be small: the dictionary's /Length and the raw bytes are checked
+ * against `rawMax(max)`, the filter must be absent or one plain /FlateDecode, and a Flate stream's
+ * inflated size is counted (`inflatedSize`, which keeps no output) before MuPDF's own decode runs.
+ * Any other filter is null: Leaflet and MuPDF write Flate, so a page whose streams another
+ * application encoded differently stays ordinary content.
+ */
+function boundedDecode(stream: PDFObject, max: number): Uint8Array | null {
+  const length = direct(stream.get('Length'));
+  if (length.isNumber() && length.asNumber() > rawMax(max)) return null;
+  const hasFilter = !direct(stream.get('Filter')).isNull() || !direct(stream.get('F')).isNull();
+  if (hasFilter && !plainFlate(stream)) return null;
+  const raw = stream.readRawStream();
+  try {
+    if (raw.getLength() > rawMax(max)) return null;
+    if (!hasFilter) {
+      if (raw.getLength() > max) return null;
+    } else if (inflatedSize(raw.asUint8Array(), max) === null) {
+      return null;
+    }
+  } finally {
+    raw.destroy();
+  }
   const buf = stream.readStream();
   try {
     return buf.getLength() > max ? null : buf.asUint8Array().slice();
@@ -158,7 +194,7 @@ function readRecord(doc: PDFDocument, index: number, usable = new Map<number, nu
     // A stream is only a stream through its reference, so these are not resolved.
     const stream = page.get('PieceInfo', 'Leaflet', 'Private');
     if (!stream.isStream()) return null;
-    const json = decoded(stream, RECORD_MAX_BYTES);
+    const json = boundedDecode(stream, RECORD_MAX_BYTES);
     if (!json) return null;
     const found = checked(JSON.parse(new TextDecoder().decode(json)));
     if (!found) return null;
@@ -168,8 +204,8 @@ function readRecord(doc: PDFDocument, index: number, usable = new Map<number, nu
     const first = contents.get(0);
     const last = contents.get(contents.length - 1);
     if (!first.isStream() || !last.isStream()) return null;
-    const head = decoded(first);
-    const tail = decoded(last);
+    const head = boundedDecode(first, RECORD_HEAD_MAX);
+    const tail = boundedDecode(last, RECORD_TAIL_MAX);
     if (!head || !tail) return null;
     if (sha256Hex(head) !== found.record.before || sha256Hex(tail) !== found.record.after) return null;
 
