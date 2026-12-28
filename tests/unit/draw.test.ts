@@ -5,6 +5,7 @@ import { expect, test } from 'vitest';
 import { ColorSpace, PDFDocument, Pixmap, type PDFObject } from 'mupdf';
 import { createDispatcher, type Dispatcher } from '../../src/engine/dispatch';
 import { postScriptName, stackBalance } from '../../src/engine/draw';
+import { itemMatrix } from '../../src/engine/geometry';
 import { fontsFor } from '../../src/engine/objects';
 import { sha256Hex } from '../../src/engine/sha256';
 import type { Response } from '../../src/engine/protocol';
@@ -18,11 +19,13 @@ import {
   inkObject,
   JPEG,
   JPEG_HASH,
+  lineObject,
   pageText,
   PNG,
   PNG_HASH,
   redPage,
   sendImages,
+  shapeObject,
 } from './helpers';
 
 const PUBLIC = fileURLToPath(new URL('../../public/', import.meta.url));
@@ -825,4 +828,102 @@ test('opening another document forgets the image bytes too', () => {
   sendImages(handle);
   value(handle({ id: 93, op: 'open', bytes: fixture('plain.pdf') }));
   expect(handle({ id: 94, op: 'save', objects: [imageObject()] }).response).toMatchObject({ ok: false });
+});
+
+// ---- shapes and lines ----
+
+/** The content of the first object's marked content, from its `/Leaflet` marker to its closing `EMC`. */
+function markedContent(bytes: Uint8Array, id: string): string {
+  const text = decompressed(bytes);
+  const at = text.indexOf(`/Leaflet <</Id (${id})>> BDC`);
+  expect(at).toBeGreaterThanOrEqual(0);
+  return text.slice(at, text.indexOf('EMC', at));
+}
+
+test('a rectangle is a stroked path in its own points', () => {
+  const content = markedContent(saveWith('plain.pdf', [shapeObject({ id: 'r1' })]), 'r1');
+  expect(content).toContain('/Leaflet <</Id (r1)>> BDC');
+  // The matrix maps item points to user space: y flips on an upright page, the box starts at (50, 60).
+  expect(content).toMatch(/\nq\n1 0 0 -1 50 782 cm\n2 w\n0 j\n4 M\n0\.702 0\.149 0\.1176 RG\n/);
+  expect(content).toMatch(/RG\n0 0 m\n100 0 l\n100 50 l\n0 50 l\nh\nS\nQ\n$/);
+  expect(content).not.toContain(' rg');
+});
+
+test('a filled rectangle is stroked and filled in one operator', () => {
+  const content = markedContent(saveWith('plain.pdf', [shapeObject({ id: 'r1', fill: '#1F4E8C' })]), 'r1');
+  expect(content).toMatch(/RG\n0\.1216 0\.3059 0\.549 rg\n0 0 m\n100 0 l\n100 50 l\n0 50 l\nh\nB\nQ\n$/);
+});
+
+test('an ellipse is four curves and a triangle three points', () => {
+  const ellipse = markedContent(saveWith('plain.pdf', [shapeObject({ id: 'e', kind: 'ellipse' })]), 'e');
+  expect(ellipse).toMatch(/\n100 25 m\n(?:[\d. -]+ c\n){4}h\nS\n/);
+  const triangle = markedContent(saveWith('plain.pdf', [shapeObject({ id: 't', kind: 'triangle' })]), 't');
+  expect(triangle).toMatch(/\n50 0 m\n100 50 l\n0 50 l\nh\nS\n/);
+});
+
+test('a line is a butt capped stroke and an arrow adds a filled head', () => {
+  const line = markedContent(saveWith('plain.pdf', [lineObject({ id: 'l1' })]), 'l1');
+  expect(line).toMatch(/\nq\n1 0 0 -1 0 842 cm\n2 w\n0 J\n0\.1216 0\.3059 0\.549 RG\n40 200 m\n160 200 l\nS\nQ\n$/);
+  expect(line).not.toContain(' f\n');
+  const arrow = markedContent(saveWith('plain.pdf', [lineObject({ id: 'a1', arrow: true })]), 'a1');
+  // The shaft stops where the head starts (the head is 6 pt long), and the head is filled in the stroke colour.
+  expect(arrow).toMatch(/40 200 m\n154 200 l\nS\n/);
+  expect(arrow).toMatch(/0\.1216 0\.3059 0\.549 rg\n160 200 m\n154 197 l\n154 203 l\nh\nf\nQ\n$/);
+});
+
+/** A render of `name`'s first page at scale 4 for `objects`. */
+const rendered = (name: string, objects: PageObject[]) => render(reopened(save(opened(name), objects)), 4);
+
+/** Whether the render is dark at the view point (x, y), in points. */
+const darkAt = (r: RenderedPage, x: number, y: number) => r.data[(Math.round(y * 4) * r.width + Math.round(x * 4)) * 4] < 120;
+
+test('a rotated rectangle saves where the overlay shows it, on turned pages too', () => {
+  const rect = shapeObject({ x: 100, y: 200, width: 100, height: 50, rotation: 30, thickness: 2, stroke: '#2A1E17' });
+  const m = itemMatrix(rect);
+  const at = (u: number, v: number): [number, number] => [m[0] * u + m[2] * v + m[4], m[1] * u + m[3] * v + m[5]];
+  // The unit vectors of the item's sides in view space.
+  const ex: [number, number] = [m[0] / rect.width, m[1] / rect.width];
+  const ey: [number, number] = [m[2] / rect.height, m[3] / rect.height];
+  const edges: [[number, number], [number, number]][] = [
+    [at(0.5, 0), [-ey[0], -ey[1]]],
+    [at(1, 0.5), ex],
+    [at(0.5, 1), ey],
+    [at(0, 0.5), [-ex[0], -ex[1]]],
+  ];
+  for (const name of ['plain.pdf', 'rotated.pdf', 'offset-rotated.pdf']) {
+    const r = rendered(name, [rect]);
+    for (const [[x, y], [nx, ny]] of edges) {
+      // The line is 2 pt wide: dark on its centre, and light 1.5 pt to either side, so it is within 0.5 pt.
+      expect(darkAt(r, x, y), `${name} centre of the edge at ${x},${y}`).toBe(true);
+      expect(darkAt(r, x + nx * 1.5, y + ny * 1.5), `${name} outside ${x},${y}`).toBe(false);
+      expect(darkAt(r, x - nx * 1.5, y - ny * 1.5), `${name} inside ${x},${y}`).toBe(false);
+    }
+    // The corners too, and the empty middle.
+    for (const [u, v] of [[0, 0], [1, 0], [1, 1], [0, 1]]) expect(darkAt(r, ...at(u, v)), `${name} corner ${u},${v}`).toBe(true);
+    expect(darkAt(r, ...at(0.5, 0.5)), `${name} middle`).toBe(false);
+  }
+});
+
+test('a line and an arrow on a turned page land where placed', () => {
+  const objects = [lineObject({ id: 'l', x1: 100, y1: 300, x2: 200, y2: 300 }), lineObject({ id: 'a', arrow: true, x1: 100, y1: 400, x2: 200, y2: 400, thickness: 3 })];
+  const r = rendered('rotated.pdf', objects);
+  expect(darkAt(r, 100.5, 300) && darkAt(r, 150, 300) && darkAt(r, 199.5, 300)).toBe(true);
+  expect(darkAt(r, 150, 302.5) || darkAt(r, 150, 297.5)).toBe(false);
+  expect(darkAt(r, 80, 300) || darkAt(r, 220, 300)).toBe(false);
+  // The arrow's head is 9 pt long and 9 pt wide at its base (x = 191), ending in a point at (200, 400):
+  // 3.5 pt either side of the line at x = 193.
+  expect(darkAt(r, 199, 400)).toBe(true);
+  expect(darkAt(r, 193, 403)).toBe(true);
+  expect(darkAt(r, 193, 397)).toBe(true);
+  expect(darkAt(r, 193, 405)).toBe(false);
+  expect(darkAt(r, 193, 395)).toBe(false);
+  expect(darkAt(r, 201.5, 400)).toBe(false);
+});
+
+test('shapes and lines save with text, and the text stays text', () => {
+  const objects = [box({ id: 't', page: 0, x: 72, y: 300, text: 'Hello shapes' }), shapeObject(), lineObject({ arrow: true })];
+  const bytes = saveWith('plain.pdf', objects);
+  expect(extractText(bytes, 0)).toContain('Hello shapes');
+  const text = decompressed(bytes);
+  for (const id of ['t', 'shp1', 'ln1']) expect(text).toContain(`/Leaflet <</Id (${id})>> BDC`);
 });

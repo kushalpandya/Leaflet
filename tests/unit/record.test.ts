@@ -11,7 +11,7 @@ import { findRestorable, jpegSize, stripPages } from '../../src/engine/record';
 import type { DocInfo, OpenOutcome, PageObject, RenderedPage, RestoredImage, RestoreResult, TextObject } from '../../src/engine/types';
 import { FONT_MENU } from '../../src/text/fonts';
 import type { TextStyle } from '../../src/text/layout';
-import { decodedPixels, decompressed, fixture, imageObject, inkObject, JPEG, JPEG_HASH, pageText, PNG, PNG_HASH, rampPngFixture, sendImages } from './helpers';
+import { decodedPixels, decompressed, fixture, imageObject, inkObject, JPEG, JPEG_HASH, pageText, PNG, PNG_HASH, rampPngFixture, sendImages, lineObject, shapeObject } from './helpers';
 import { sha256Hex } from '../../src/engine/sha256';
 
 const PUBLIC = fileURLToPath(new URL('../../public/', import.meta.url));
@@ -926,5 +926,38 @@ test('once the document\'s picture budget is used up, later pages\' pictures are
     expect(checked.size).toBe(1);
   } finally {
     alone.destroy();
+  }
+});
+
+test('shapes and lines restore as saved, and stripping takes their drawing out', () => {
+  const objects: PageObject[] = [
+    shapeObject({ id: 'box', kind: 'rectangle', rotation: 30, fill: '#1F4E8C' }),
+    shapeObject({ id: 'oval', kind: 'ellipse', x: 200, y: 300, thickness: 5 }),
+    shapeObject({ id: 'tri', kind: 'triangle', x: 200, y: 400, rotation: 200.5 }),
+    lineObject({ id: 'rule' }),
+    lineObject({ id: 'arrow', arrow: true, x1: 100, y1: 500, x2: 300, y2: 450, thickness: 3.5 }),
+    ALPHA,
+  ];
+  const saved = save(open(fixture('plain.pdf')).handle, objects.map((o) => ({ ...o, page: 0 })));
+  const { handle, info } = open(saved);
+  expect(info.restorable).toEqual([{ page: 0, objects: objects.map((o) => ({ ...o, page: 0 })) }]);
+
+  const original = open(fixture('plain.pdf')).handle;
+  expect(samePixels(render(handle, 0), render(original, 0))).toBe(false);
+  restore(handle, [0]);
+  expect(samePixels(render(handle, 0), render(original, 0))).toBe(true);
+  // Saved again with the same objects, each is drawn once.
+  const again = decompressed(save(handle, info.restorable[0].objects));
+  for (const o of objects) expect(occurrences(again, `/Leaflet <</Id (${o.id})>> BDC`)).toBe(1);
+  // Only the three shapes set a mitre limit (the two lines don't), once each.
+  expect(occurrences(again, '\n4 M\n')).toBe(3);
+
+  const doc = new PDFDocument(saved);
+  try {
+    stripPages(doc, [0]);
+    expect(doc.findPage(0).get('PieceInfo').isNull()).toBe(true);
+    expect(decompressed(savePdf(doc))).not.toContain('/Leaflet <<');
+  } finally {
+    doc.destroy();
   }
 });

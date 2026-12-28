@@ -365,6 +365,8 @@ export function nudge(dx: number, dy: number): void {
     session.edits.update(obj.id, keepItemOnPage({ ...obj, x: obj.x + dx, y: obj.y + dy }), `nudge:${obj.id}`);
     return;
   }
+  // Lines have two ends, not a position: they are moved by their own code.
+  if (obj.type !== 'text') return;
   session.edits.update(obj.id, clampToPage(obj, obj.x + dx, obj.y + dy), `nudge:${obj.id}`);
 }
 
@@ -376,6 +378,7 @@ export function moveTo(id: string, x: number, y: number, mergeKey: string): void
     session.edits.update(id, keepItemOnPage({ ...obj, x, y }), mergeKey);
     return;
   }
+  if (obj.type !== 'text') return;
   session.edits.update(id, clampToPage(obj, x, y), mergeKey);
 }
 

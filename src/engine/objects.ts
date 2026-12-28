@@ -4,7 +4,8 @@
 import { FONT_MENU, fontFileUrl, fontKey } from '../text/fonts';
 import { drawableText, inputText, layoutText, type Layout } from '../text/layout';
 import { ITEM_MIN, normalizeRotation } from './geometry';
-import type { PageObject, Stroke, TextObject } from './types';
+import { LINE_MIN, THICKNESS_MAX, THICKNESS_MIN } from './shapes';
+import type { PageObject, ShapeKind, Stroke, TextObject } from './types';
 
 /** The smallest and largest text sizes, in points. */
 export const SIZE_MIN = 6;
@@ -74,7 +75,22 @@ function parseStrokes(value: unknown): Stroke[] | null {
   return strokes;
 }
 
-/** An image or ink object: finite geometry, both sides at least `ITEM_MIN`, rotation normalised. */
+const SHAPE_KINDS: readonly ShapeKind[] = ['rectangle', 'ellipse', 'triangle'];
+const isColour = (v: unknown): v is string => typeof v === 'string' && /^#[0-9A-Fa-f]{6}$/.test(v);
+const isThickness = (v: unknown): v is number => isFiniteNumber(v) && v >= THICKNESS_MIN && v <= THICKNESS_MAX;
+
+/** A line or arrow: finite ends within `ITEM_LIMIT`, at least `LINE_MIN` apart. */
+function parseLine(value: Record<string, unknown>, id: string): PageObject | null {
+  const { arrow, x1, y1, x2, y2, stroke, thickness } = value;
+  if (typeof arrow !== 'boolean') return null;
+  if (!isFiniteNumber(x1) || !isFiniteNumber(y1) || !isFiniteNumber(x2) || !isFiniteNumber(y2)) return null;
+  if ([x1, y1, x2, y2].some((n) => Math.abs(n) > ITEM_LIMIT)) return null;
+  if (Math.hypot(x2 - x1, y2 - y1) < LINE_MIN) return null;
+  if (!isColour(stroke) || !isThickness(thickness)) return null;
+  return { id, type: 'line', page: 0, arrow, x1, y1, x2, y2, stroke, thickness };
+}
+
+/** An image, ink or shape object: finite geometry, both sides at least `ITEM_MIN`, rotation normalised. */
 function parseItem(value: Record<string, unknown>, id: string, x: number, y: number): PageObject | null {
   const { width, height, rotation } = value;
   if (!isFiniteNumber(width) || !isFiniteNumber(height) || width < ITEM_MIN || height < ITEM_MIN) return null;
@@ -87,8 +103,15 @@ function parseItem(value: Record<string, unknown>, id: string, x: number, y: num
     if (typeof signature !== 'boolean') return null;
     return { ...base, type: 'image', image, signature };
   }
+  if (value.type === 'shape') {
+    const { kind, stroke, thickness, fill } = value;
+    if (!SHAPE_KINDS.includes(kind as ShapeKind)) return null;
+    if (!isColour(stroke) || !isThickness(thickness)) return null;
+    if (fill !== null && !isColour(fill)) return null;
+    return { ...base, type: 'shape', kind: kind as ShapeKind, stroke, thickness, fill };
+  }
   const { color } = value;
-  if (typeof color !== 'string' || !/^#[0-9A-Fa-f]{6}$/.test(color)) return null;
+  if (!isColour(color)) return null;
   const strokes = parseStrokes(value.strokes);
   if (!strokes) return null;
   return { ...base, type: 'ink', color, strokes };
@@ -103,8 +126,10 @@ export function parseObject(value: unknown): PageObject | null {
   if (!isRecord(value)) return null;
   const { id, x, y } = value;
   if (typeof id !== 'string' || id.length < 1 || id.length > ID_MAX) return null;
+  // A line has two ends, no x and y.
+  if (value.type === 'line') return parseLine(value, id);
   if (!isFiniteNumber(x) || !isFiniteNumber(y)) return null;
-  if (value.type === 'image' || value.type === 'ink') return parseItem(value, id, x, y);
+  if (value.type === 'image' || value.type === 'ink' || value.type === 'shape') return parseItem(value, id, x, y);
   if (value.type !== 'text') return null;
   const { width, text, color, style } = value;
   if (width !== null && !isFiniteNumber(width)) return null;

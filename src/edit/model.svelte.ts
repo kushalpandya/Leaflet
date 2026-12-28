@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The open document's edits: the objects placed on its pages, with undo and redo. Lives in the
 // main thread; the engine only sees the objects when saving.
-import { isItem, type ImageObject, type InkObject, type PageObject, type TextObject } from '../engine/types';
+import { isItem, isLine, type ImageObject, type InkObject, type LineObject, type PageObject, type ShapeObject, type TextObject } from '../engine/types';
 import { parseObject } from '../engine/objects';
 import { newDocId } from '../recents/address';
 import { FONT_MENU } from '../text/fonts';
@@ -18,7 +18,7 @@ export const DEFAULT_TEXT: Pick<TextObject, 'style' | 'color'> = {
 
 /** What an object's fields may be changed to. Its id and type never change. */
 type Fields<T> = Omit<T, 'id' | 'type' | 'width'>;
-export type ObjectPatch = Partial<Fields<TextObject> & Fields<ImageObject> & Fields<InkObject>> & { width?: number | null };
+export type ObjectPatch = Partial<Fields<TextObject> & Fields<ImageObject> & Fields<InkObject> & Fields<ShapeObject> & Fields<LineObject>> & { width?: number | null };
 
 /** An empty text box in the default style, its top-left at `x, y` (page view space) on `page` (0-based). */
 export function newTextObject(page: number, x: number, y: number): TextObject {
@@ -27,11 +27,11 @@ export function newTextObject(page: number, x: number, y: number): TextObject {
 
 /**
  * An object as the model keeps it: text through inputText, and a style with every field (stored ones
- * may predate underline). An image or ink object goes through `parseObject`'s rules (finite numbers,
+ * may predate underline). Any other object goes through `parseObject`'s rules (finite numbers,
  * sizes, rotation in [0, 360)), keeping its page; null when it breaks them.
  */
 function clean(o: PageObject): PageObject | null {
-  if (isItem(o)) {
+  if (isItem(o) || isLine(o)) {
     const parsed = parseObject(o);
     return parsed && { ...parsed, page: o.page };
   }
@@ -58,7 +58,7 @@ export class EditModel {
     this.#sync();
   }
 
-  /** False when an image or ink object breaks `parseObject`'s rules and was not added. */
+  /** False when a non-text object breaks `parseObject`'s rules and was not added. */
   add(o: PageObject, mergeKey?: string): boolean {
     const after = clean(o);
     if (!after) return false;
@@ -67,7 +67,7 @@ export class EditModel {
   }
 
   /**
-   * False when there is no object `id`, or the patched image or ink object breaks `parseObject`'s
+   * False when there is no object `id`, or the patched non-text object breaks `parseObject`'s
    * rules and nothing changed. A change that leaves the object as it was is not a step, and is true.
    */
   update(id: string, patch: ObjectPatch, mergeKey?: string): boolean {

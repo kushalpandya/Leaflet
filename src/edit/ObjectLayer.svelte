@@ -2,7 +2,7 @@
 <script lang="ts">
   import { flushSync } from 'svelte';
   import { session } from '../app/session.svelte';
-  import type { PageSize } from '../engine/types';
+  import { isItem, type PageSize } from '../engine/types';
   import { deselect, placeText } from './actions';
   import { editor } from './editor.svelte';
   import FormatBar from './FormatBar.svelte';
@@ -51,7 +51,7 @@
       {#if editor.selected === obj.id && !session.readOnly}
         <FormatBar {obj} {scale} anchor={elements[obj.id] ?? null} />
       {/if}
-    {:else}
+    {:else if isItem(obj)}
       <ItemBox {obj} {scale} pageWidth={page.width} pageHeight={page.height} bind:box={elements[obj.id]} />
       {#if editor.selected === obj.id && !session.readOnly}
         <FormatBar {obj} {scale} anchor={elements[obj.id] ?? null} />

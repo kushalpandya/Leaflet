@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Draws page objects (added text, pictures and ink) into a document's pages as ordinary page
+// Draws page objects (added text, pictures, ink, shapes and lines) into a document's pages as ordinary page
 // content. Runs in the worker on a fresh copy for every save.
 import { Image, PDFDocument, type Font, type Matrix, type PDFObject } from 'mupdf';
 import { fontKey } from '../text/fonts';
@@ -9,8 +9,9 @@ import { inkOutlines } from './ink';
 import { layoutOf } from './objects';
 import { pageGeometry, writeRecord } from './record';
 import { sha256Hex } from './sha256';
+import { arrowHeadSegments, lineSegments, MITER_LIMIT, segmentsToPdf, shapeSegments } from './shapes';
 import { isTagged, tagPage, type TagItem } from './structure';
-import type { ImageObject, InkObject, PageObject, TextObject } from './types';
+import type { ImageObject, InkObject, LineObject, PageObject, ShapeObject, TextObject } from './types';
 
 /** `one` then `two`, as MuPDF's Matrix.concat. */
 function concat(one: Matrix, two: Matrix): Matrix {
@@ -43,12 +44,17 @@ function pdfString(s: string): string {
   return `<${hex}>`;
 }
 
-/** `#RRGGBB` as an RGB fill operator; black if the colour can't be read. */
-function fill(color: string): string {
+/** `#RRGGBB` as RGB operands; black if the colour can't be read. */
+function rgb(color: string): string {
   const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(color);
   const [r, g, b] = m ? m.slice(1).map((h) => parseInt(h, 16) / 255) : [0, 0, 0];
-  return `${num(r)} ${num(g)} ${num(b)} rg`;
+  return `${num(r)} ${num(g)} ${num(b)}`;
 }
+
+/** `#RRGGBB` as an RGB fill operator. */
+const fill = (color: string): string => `${rgb(color)} rg`;
+/** `#RRGGBB` as an RGB stroke operator. */
+const stroke = (color: string): string => `${rgb(color)} RG`;
 
 /** Glyph widths (1/1000 em) the PDF reader will use, from a CID font's W array. */
 function cidWidths(font: PDFObject): (gid: number) => number {
@@ -299,7 +305,9 @@ export function postScriptName(ttf: Uint8Array): string | null {
 const ALT_IMAGE = 'Image';
 const ALT_SIGNATURE = 'Signature';
 
-function tagItemOf(obj: PageObject): TagItem {
+/** The structure element for an object, or null for shapes and lines, which carry no text and are artifacts. */
+function tagItemOf(obj: PageObject): TagItem | null {
+  if (obj.type === 'shape' || obj.type === 'line') return null;
   if (obj.type === 'text') return { id: obj.id, role: 'P' };
   return { id: obj.id, role: 'Figure', alt: obj.type === 'ink' || obj.signature ? ALT_SIGNATURE : ALT_IMAGE };
 }
@@ -354,6 +362,35 @@ function inkOps(o: InkObject, toUser: Matrix): string[] {
   return ['q', `${cm.map((n) => fixed(n, 6)).join(' ')} cm`, fill(o.color), ...paths, 'f', 'Q'];
 }
 
+/**
+ * A shape as `q <cm> <width> w 0 j 4 M <colours> <path> S|B Q`: the outline in item points (as ink),
+ * turned into user space by `cm`, which scales by 1 overall so the line weight is in points. Mitre joins
+ * with the shared mitre limit; `B` strokes and fills when the shape has a fill.
+ */
+function shapeOps(o: ShapeObject, toUser: Matrix): string[] {
+  const local: Matrix = [1 / o.width, 0, 0, 1 / o.height, 0, 0];
+  const cm = concat(concat(local, itemMatrix(o)), toUser);
+  return [
+    'q',
+    `${cm.map((n) => fixed(n, 6)).join(' ')} cm`,
+    `${num(o.thickness)} w`,
+    '0 j',
+    `${MITER_LIMIT} M`,
+    stroke(o.stroke),
+    ...(o.fill === null ? [] : [fill(o.fill)]),
+    ...segmentsToPdf(shapeSegments(o)),
+    o.fill === null ? 'S' : 'B',
+    'Q',
+  ];
+}
+
+/** A line as `q <cm> <width> w 0 J <colour> <shaft> S Q`, and for an arrow its head, a closed triangle filled in the stroke colour. The path is in view space. */
+function lineOps(o: LineObject, toUser: Matrix): string[] {
+  const ops = ['q', `${toUser.map((n) => fixed(n, 6)).join(' ')} cm`, `${num(o.thickness)} w`, '0 J', stroke(o.stroke), ...segmentsToPdf(lineSegments(o)), 'S'];
+  if (o.arrow) ops.push(fill(o.stroke), ...segmentsToPdf(arrowHeadSegments(o)), 'f');
+  return [...ops, 'Q'];
+}
+
 type Entry = { obj: PageObject; text: Planned | null };
 
 /**
@@ -362,9 +399,10 @@ type Entry = { obj: PageObject; text: Planned | null };
  * that first restores the graphics state to the page's initial state (balancing any `q` the original
  * leaves open, and with one extra `q` for every unmatched `Q`) and then draws, itself in `q ... Q`,
  * each object as `/Leaflet <</Id (id)>> BDC ... EMC` around its text (and, when underlined, its
- * underline rectangles), its picture (`q <cm> /LeafletImg<n> Do Q`) or its ink (filled outlines);
- * in a tagged PDF also inside `/P <</MCID n>> BDC ... EMC` (`/Figure` for pictures and ink), one
- * element of the reading structure per object, see structure.ts. `fonts` holds a MuPDF Font per
+ * underline rectangles), its picture (`q <cm> /LeafletImg<n> Do Q`), its ink (filled outlines), or
+ * its shape or line (stroked, and filled, vector paths); in a tagged PDF also inside
+ * `/P <</MCID n>> BDC ... EMC` (`/Figure` for pictures and ink), one element of the reading structure
+ * per object, see structure.ts, except shapes and lines, which are `/Artifact BMC ... EMC` and have none. `fonts` holds a MuPDF Font per
  * `fontKey` (see fontsFor); they are added once each, subset to the glyphs used. `images` holds the
  * encoded bytes of every picture by hash (a missing one throws `missing-image:<hash>`); each is
  * added once as an image XObject, however often it is placed. Each page also gets a record of its
@@ -434,11 +472,15 @@ function drawPage(
     const xobjects: Record<string, string> = {};
     const ops: string[] = ['q', '0 Tc 0 Tw 100 Tz 0 TL 0 Tr 0 Ts'];
     // In a tagged PDF each object is an element of the reading structure, so its marked content names the element.
-    const mcids = tagged ? tagPage(doc, doc.findPage(index), entries.map(({ obj }) => tagItemOf(obj))) : null;
+    // Shapes and lines are artifacts, not elements: the MCIDs belong to the other entries, in order.
+    const tags = entries.flatMap(({ obj }) => tagItemOf(obj) ?? []);
+    const mcids = tagged ? tagPage(doc, doc.findPage(index), tags) : null;
+    let nextTag = 0;
 
-    for (const [n, { obj, text }] of entries.entries()) {
+    for (const { obj, text } of entries) {
       ops.push(`/Leaflet <</Id ${pdfString(obj.id)}>> BDC`);
-      if (mcids) ops.push(`/${obj.type === 'text' ? 'P' : 'Figure'} <</MCID ${mcids[n]}>> BDC`);
+      const artifact = obj.type === 'shape' || obj.type === 'line';
+      if (mcids) ops.push(artifact ? '/Artifact BMC' : `/${obj.type === 'text' ? 'P' : 'Figure'} <</MCID ${mcids[nextTag++]}>> BDC`);
       if (text) {
         ops.push(...textOps(text, toUser, docFonts, pageFonts, names));
       } else if (obj.type === 'image') {
@@ -454,6 +496,10 @@ function drawPage(
         ops.push('q', `${imageMatrix(obj, toUser).map(num).join(' ')} cm`, `/${name} Do`, 'Q');
       } else if (obj.type === 'ink') {
         ops.push(...inkOps(obj, toUser));
+      } else if (obj.type === 'shape') {
+        ops.push(...shapeOps(obj, toUser));
+      } else if (obj.type === 'line') {
+        ops.push(...lineOps(obj, toUser));
       }
       ops.push('EMC');
       if (mcids) ops.push('EMC');

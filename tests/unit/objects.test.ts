@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
 import { fontsFor, parseObject } from '../../src/engine/objects';
+import { isItem, isLine } from '../../src/engine/types';
 
 const good = () => ({
   id: 'abc123',
@@ -237,8 +238,123 @@ describe('parseObject: images and ink', () => {
   });
 });
 
+const shape = () => ({
+  id: 'shp1',
+  type: 'shape',
+  page: 2,
+  kind: 'ellipse',
+  x: 10,
+  y: 20,
+  width: 96,
+  height: 64,
+  rotation: -30,
+  stroke: '#B3261E',
+  thickness: 2,
+  fill: '#1F4E8C',
+});
+const line = () => ({
+  id: 'ln1',
+  type: 'line',
+  page: 2,
+  arrow: true,
+  x1: 10,
+  y1: 20,
+  x2: 110,
+  y2: 80,
+  stroke: '#B3261E',
+  thickness: 3,
+});
+
+describe('parseObject: shapes and lines', () => {
+  const bad = (make: () => Record<string, unknown>, patch: Record<string, unknown>) => parseObject({ ...make(), ...patch });
+
+  it('accepts a shape, sets page 0 and normalises rotation', () => {
+    expect(parseObject(shape())).toEqual({ ...shape(), page: 0, rotation: 330 });
+    expect(parseObject({ ...shape(), fill: null })).toMatchObject({ fill: null });
+    for (const kind of ['rectangle', 'ellipse', 'triangle']) expect(bad(shape, { kind })).toMatchObject({ kind });
+  });
+
+  it('accepts a line and sets page 0', () => {
+    expect(parseObject(line())).toEqual({ ...line(), page: 0 });
+    expect(bad(line, { arrow: false })).toMatchObject({ arrow: false });
+  });
+
+  it('is an item for shapes, not for lines', () => {
+    expect(isItem(parseObject(shape())!)).toBe(true);
+    expect(isItem(parseObject(line())!)).toBe(false);
+    expect(isLine(parseObject(line())!)).toBe(true);
+    expect(isLine(parseObject(shape())!)).toBe(false);
+  });
+
+  it('drops unknown fields', () => {
+    expect(parseObject({ ...shape(), extra: 1 })).not.toHaveProperty('extra');
+    expect(parseObject({ ...line(), extra: 1, x: 5 })).not.toHaveProperty('extra');
+    expect(parseObject({ ...line(), x: 5 })).not.toHaveProperty('x');
+  });
+
+  it('rejects a shape with a bad kind, size, rotation, colour, fill or thickness', () => {
+    expect(bad(shape, { kind: 'star' })).toBeNull();
+    expect(bad(shape, { kind: undefined })).toBeNull();
+    expect(bad(shape, { width: 11.9 })).toBeNull();
+    expect(bad(shape, { height: 11.9 })).toBeNull();
+    expect(bad(shape, { rotation: NaN })).toBeNull();
+    expect(bad(shape, { stroke: 'red' })).toBeNull();
+    expect(bad(shape, { stroke: '#12345' })).toBeNull();
+    expect(bad(shape, { stroke: undefined })).toBeNull();
+    expect(bad(shape, { fill: 'red' })).toBeNull();
+    expect(bad(shape, { fill: undefined })).toBeNull();
+    expect(bad(shape, { fill: '#12345' })).toBeNull();
+    expect(bad(shape, { thickness: undefined })).toBeNull();
+  });
+
+  it('accepts the shape minimum', () => {
+    expect(bad(shape, { width: 12, height: 12 })).not.toBeNull();
+  });
+
+  it('rejects a line that is too short, or has a bad flag, colour or end', () => {
+    expect(bad(line, { x2: 12, y2: 20 })).toBeNull();
+    expect(bad(line, { x2: 16, y2: 20 })).not.toBeNull();
+    expect(bad(line, { x1: 0, y1: 0, x2: 5.9, y2: 0 })).toBeNull();
+    expect(bad(line, { x1: 0, y1: 0, x2: 6, y2: 0 })).not.toBeNull();
+    expect(bad(line, { x1: 0, y1: 0, x2: 4, y2: 4 })).toBeNull();
+    expect(bad(line, { arrow: 'yes' })).toBeNull();
+    expect(bad(line, { arrow: undefined })).toBeNull();
+    expect(bad(line, { stroke: 'red' })).toBeNull();
+    for (const k of ['x1', 'y1', 'x2', 'y2']) {
+      expect(bad(line, { [k]: NaN })).toBeNull();
+      expect(bad(line, { [k]: undefined })).toBeNull();
+    }
+  });
+
+  it('limits thickness to 0.25 through 72 points', () => {
+    for (const make of [shape, line]) {
+      expect(bad(make, { thickness: 0.25 })).not.toBeNull();
+      expect(bad(make, { thickness: 72 })).not.toBeNull();
+      expect(bad(make, { thickness: 4.5 })).not.toBeNull();
+      expect(bad(make, { thickness: 0.24 })).toBeNull();
+      expect(bad(make, { thickness: 72.01 })).toBeNull();
+      expect(bad(make, { thickness: 0 })).toBeNull();
+      expect(bad(make, { thickness: -1 })).toBeNull();
+      expect(bad(make, { thickness: NaN })).toBeNull();
+      expect(bad(make, { thickness: Infinity })).toBeNull();
+      expect(bad(make, { thickness: '2' })).toBeNull();
+    }
+  });
+
+  it('caps every coordinate at 100,000 points', () => {
+    expect(bad(shape, { x: 100_001 })).toBeNull();
+    expect(bad(shape, { height: 100_001 })).toBeNull();
+    expect(bad(line, { x1: -100_000, y1: 100_000, x2: 100_000, y2: -100_000 })).not.toBeNull();
+    for (const k of ['x1', 'y1', 'x2', 'y2']) {
+      expect(bad(line, { [k]: 100_001 })).toBeNull();
+      expect(bad(line, { [k]: -100_001 })).toBeNull();
+      expect(bad(line, { [k]: 1e300 })).toBeNull();
+    }
+  });
+});
+
 describe('fontsFor', () => {
-  it('ignores images and ink', () => {
-    expect(fontsFor([parseObject(image())!, parseObject(ink())!])).toEqual([]);
+  it('ignores images, ink, shapes and lines', () => {
+    expect(fontsFor([parseObject(image())!, parseObject(ink())!, parseObject(shape())!, parseObject(line())!])).toEqual([]);
   });
 });

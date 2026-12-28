@@ -11,7 +11,7 @@ import { isTagged } from '../../src/engine/structure';
 import type { DocInfo, OpenOutcome, PageObject, RestoreResult, TextObject } from '../../src/engine/types';
 import { FONT_MENU } from '../../src/text/fonts';
 import type { TextStyle } from '../../src/text/layout';
-import { fixture, imageObject, inkObject, pageText, sendImages } from './helpers';
+import { fixture, imageObject, inkObject, lineObject, pageText, sendImages, shapeObject } from './helpers';
 
 const PUBLIC = fileURLToPath(new URL('../../public/', import.meta.url));
 const STYLE: TextStyle = { font: FONT_MENU[0].id, bold: false, italic: false, size: 12, align: 'left', underline: false };
@@ -438,5 +438,30 @@ test('restoring a tagged page takes its figures out', () => {
   const again = save(handle, info.restorable.flatMap((r) => r.objects));
   withDoc(again, (doc) => {
     expect(leafletElements(doc).map((f) => f.id)).toEqual(['alpha', 'pic', 'sig', 'pen']);
+  });
+});
+
+test('shapes and lines are artifacts, and add no structure elements', () => {
+  const omega = box({ id: 'omega', page: 0, x: 72, y: 300, text: 'Omega box' });
+  const bytes = save(open(fixture('tagged.pdf')).handle, [ALPHA, shapeObject(), lineObject({ arrow: true }), omega]);
+  withDoc(bytes, (doc) => {
+    const content = contentOf(doc, 0);
+    for (const id of ['shp1', 'ln1']) {
+      const at = content.indexOf(`/Leaflet <</Id (${id})>> BDC\n/Artifact BMC\nq\n`);
+      expect(at, id).toBeGreaterThan(0);
+      const end = content.indexOf('Q\nEMC\nEMC', at);
+      expect(end, id).toBeGreaterThan(at);
+      expect(content.slice(at, end)).not.toContain('/MCID');
+    }
+    // Only the text boxes joined the structure, and the MCIDs run on with no gap for the shapes between them.
+    const elems = paragraphs(doc);
+    expect(elems.map((p) => [p.id, p.page, p.mcid])).toEqual([
+      [null, 0, 0],
+      ['alpha', 0, 1],
+      ['omega', 0, 2],
+      [null, 1, 0],
+    ]);
+    expect(leafletElements(doc).map((f) => f.id)).toEqual(['alpha', 'omega']);
+    expect(content).toMatch(/\/Leaflet <<\/Id \(omega\)>> BDC\n\/P <<\/MCID 2>> BDC\nBT/);
   });
 });

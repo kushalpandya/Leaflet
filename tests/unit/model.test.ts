@@ -2,6 +2,7 @@
 import { expect, test } from 'vitest';
 import { EditModel, inputText, newTextObject } from '../../src/edit/model.svelte';
 import type { InkObject } from '../../src/engine/types';
+import { lineObject, shapeObject } from './helpers';
 
 test('a new text box has the default style', () => {
   const box = newTextObject(2, 30, 40);
@@ -155,4 +156,35 @@ test('an item that is not finite is not taken in', () => {
   expect(model.update('nope', { width: 60 })).toBe(false);
   expect(model.add({ id: 'img2', type: 'image', page: 0, x: 0, y: 0, width: 5, height: 50, rotation: 0, image: 'b'.repeat(64), signature: false })).toBe(false);
   expect(model.objects).toHaveLength(1);
+});
+
+test('a shape and a line go through parseObject', () => {
+  const model = new EditModel();
+  expect(model.add(shapeObject({ id: 's1', rotation: 450 }))).toBe(true);
+  expect(model.objects[0]).toMatchObject({ type: 'shape', rotation: 90, page: 0 });
+  expect(model.add(shapeObject({ id: 's2', width: 5 }))).toBe(false);
+  expect(model.add(shapeObject({ id: 's3', thickness: 100 }))).toBe(false);
+  expect(model.update('s1', { width: 5 })).toBe(false);
+  expect(model.objects[0]).toMatchObject({ width: 100 });
+  expect(model.update('s1', { fill: '#1F4E8C', thickness: 5 })).toBe(true);
+  expect(model.objects[0]).toMatchObject({ fill: '#1F4E8C', thickness: 5 });
+  model.undo();
+  expect(model.objects[0]).toMatchObject({ fill: null, thickness: 2 });
+
+  expect(model.add(lineObject({ id: 'l1', page: 2 }))).toBe(true);
+  expect(model.objects[1]).toMatchObject({ type: 'line', page: 2, x1: 40 });
+  expect(model.add(lineObject({ id: 'l2', x2: 42 }))).toBe(false);
+  // Shortening a line below 6 pt is refused and changes nothing.
+  expect(model.update('l1', { x2: 43 })).toBe(false);
+  expect(model.objects[1]).toMatchObject({ x2: 160 });
+  expect(model.update('l1', { x2: 50, arrow: true })).toBe(true);
+  expect(model.objects[1]).toMatchObject({ x2: 50, arrow: true });
+  expect(model.update('l1', { y1: Number.NaN })).toBe(false);
+  expect(model.objects).toHaveLength(2);
+});
+
+test('load drops shapes and lines that break the rules', () => {
+  const model = new EditModel();
+  model.load([shapeObject(), shapeObject({ id: 'bad', height: 1 }), lineObject(), lineObject({ id: 'short', x2: 41 })]);
+  expect(model.objects.map((o) => o.id)).toEqual(['shp1', 'ln1']);
 });

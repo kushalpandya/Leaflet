@@ -82,11 +82,52 @@ export type InkObject = {
   color: string;
   strokes: Stroke[];
 };
+/** The closed shapes: rectangle, ellipse (a circle when square) and isosceles triangle (apex at the top centre). */
+export type ShapeKind = 'rectangle' | 'ellipse' | 'triangle';
+/**
+ * A rectangle, ellipse or triangle, drawn as an outline of `thickness` points in `stroke` (`#RRGGBB`)
+ * and, when `fill` is set (`#RRGGBB`), filled. Its box (`x, y, width, height`, rotation) is the
+ * outline's centreline, placed like a picture's; resizing never changes `thickness`.
+ */
+export type ShapeObject = {
+  id: string;
+  type: 'shape';
+  page: number;
+  kind: ShapeKind;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotation: number;
+  stroke: string;
+  thickness: number;
+  fill: string | null;
+};
 /** Objects placed like a picture: moved, resized and rotated as a whole. */
-export type ItemObject = ImageObject | InkObject;
+export type ItemObject = ImageObject | InkObject | ShapeObject;
+/**
+ * A line, or an arrow with its head at `x2, y2`, from `x1, y1` to `x2, y2` in page view space. Not an
+ * item: it has no box, its two ends are what moves.
+ */
+export type LineObject = {
+  id: string;
+  type: 'line';
+  page: number;
+  arrow: boolean;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  stroke: string;
+  thickness: number;
+};
 /** Anything Leaflet draws into a page on save. */
-export type PageObject = TextObject | ItemObject;
+export type PageObject = TextObject | ItemObject | LineObject;
 
 export function isItem(o: PageObject): o is ItemObject {
-  return o.type === 'image' || o.type === 'ink';
+  return o.type === 'image' || o.type === 'ink' || o.type === 'shape';
+}
+
+export function isLine(o: PageObject): o is LineObject {
+  return o.type === 'line';
 }

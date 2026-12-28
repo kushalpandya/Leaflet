@@ -6,7 +6,7 @@ import { ColorSpace, Image, PDFDocument, Pixmap } from 'mupdf';
 import type { Dispatcher } from '../../src/engine/dispatch';
 import { openPdf } from '../../src/engine/document';
 import { sha256Hex } from '../../src/engine/sha256';
-import type { DocInfo, ImageObject, InkObject, OpenOutcome, RenderedPage } from '../../src/engine/types';
+import type { DocInfo, ImageObject, InkObject, LineObject, OpenOutcome, RenderedPage, ShapeObject } from '../../src/engine/types';
 
 const OUT = fileURLToPath(new URL('../fixtures/out/', import.meta.url));
 
@@ -144,6 +144,28 @@ export function inkObject(o: Partial<InkObject> = {}): InkObject {
     strokes: [{ points: [[0.1, 0.5, 0.5], [0.5, 0.5, 0.5], [0.9, 0.5, 0.5]] }],
     ...o,
   };
+}
+
+export function shapeObject(o: Partial<ShapeObject> = {}): ShapeObject {
+  return {
+    id: 'shp1',
+    type: 'shape',
+    page: 0,
+    kind: 'rectangle',
+    x: 50,
+    y: 60,
+    width: 100,
+    height: 50,
+    rotation: 0,
+    stroke: '#B3261E',
+    thickness: 2,
+    fill: null,
+    ...o,
+  };
+}
+
+export function lineObject(o: Partial<LineObject> = {}): LineObject {
+  return { id: 'ln1', type: 'line', page: 0, arrow: false, x1: 40, y1: 200, x2: 160, y2: 200, stroke: '#1F4E8C', thickness: 2, ...o };
 }
 
 /** Hands the dispatcher image bytes by hash, as the client would. */

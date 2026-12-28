@@ -9,7 +9,7 @@
   import { editor } from './editor.svelte';
 
   type Props = {
-    /** An image, a signature photo or drawn ink: placed, moved, resized and rotated as a whole. */
+    /** An image, a signature photo, drawn ink or a shape: placed, moved, resized and rotated as a whole. */
     obj: ItemObject;
     /** CSS pixels per point. */
     scale: number;
@@ -23,7 +23,7 @@
   let { obj, scale, pageWidth, pageHeight, box = $bindable() }: Props = $props();
 
   const selected = $derived(editor.selected === obj.id);
-  const signature = $derived(obj.type === 'ink' || obj.signature);
+  const signature = $derived(obj.type === 'ink' || (obj.type === 'image' && obj.signature));
   const label = $derived(signature ? copy.itemLabelSignature : copy.itemLabelImage);
   const url = $derived(obj.type === 'image' ? images.url(obj.image) : undefined);
   const missing = $derived(obj.type === 'image' && !url && images.missing(obj.image));
