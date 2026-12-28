@@ -41,7 +41,9 @@ const toolbarName = (page: Page, name: string) => page.getByRole('toolbar', { na
  * The stored entries, read straight from IndexedDB. Only call once the app has opened the database:
  * opening it first from here would create it without its stores.
  */
-async function storedRecents(page: Page): Promise<{ id: string; name: string; locked: boolean; pageCount: number | null; page: number }[]> {
+async function storedRecents(
+  page: Page,
+): Promise<{ id: string; name: string; locked: boolean; pageCount: number | null; page: number; zoom: number | null; hasThumbnail: boolean }[]> {
   return page.evaluate(
     () =>
       new Promise((resolve, reject) => {
@@ -53,7 +55,17 @@ async function storedRecents(page: Page): Promise<{ id: string; name: string; lo
           all.onerror = () => reject(all.error);
           all.onsuccess = () => {
             db.close();
-            resolve(all.result.map(({ id, name, locked, pageCount, page }) => ({ id, name, locked, pageCount, page })));
+            resolve(
+              all.result.map(({ id, name, locked, pageCount, page, zoom, hasThumbnail }) => ({
+                id,
+                name,
+                locked,
+                pageCount,
+                page,
+                zoom,
+                hasThumbnail,
+              })),
+            );
           };
         };
       }),
@@ -536,7 +548,8 @@ test('reload refits the width unless the zoom was changed', async ({ page }, tes
   await openFixture(page, 'plain.pdf');
   await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
   const wide = await percent.textContent();
-  await page.waitForTimeout(600);
+  // Stored before the reload, so the reload finds it.
+  await expect.poll(async () => (await storedRecents(page)).length).toBe(1);
   await page.setViewportSize({ width: 420, height: 800 });
   await page.reload();
   await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
@@ -544,7 +557,7 @@ test('reload refits the width unless the zoom was changed', async ({ page }, tes
   // A zoom the user chose is kept.
   await page.getByRole('button', { name: 'Zoom in' }).click();
   const chosen = await percent.textContent();
-  await page.waitForTimeout(600);
+  await expect.poll(async () => (await storedRecents(page))[0]?.zoom).toEqual(expect.any(Number));
   await page.reload();
   await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
   await expect(percent).toHaveText(chosen!);
@@ -683,8 +696,7 @@ test.describe('recent documents on the landing page', () => {
     await scrollToPage(page, 4);
     await expect(page).toHaveURL(/&page=4$/);
     // The thumbnail is written after the document is ready; wait for it so the list shows it.
-    await expect.poll(async () => (await storedRecents(page)).length).toBe(1);
-    await page.waitForTimeout(600);
+    await expect.poll(async () => (await storedRecents(page))[0]?.hasThumbnail).toBe(true);
     await page.getByRole('button', { name: 'Back to start' }).click();
     const list = recentList(page);
     await expect(list.getByText('large.pdf')).toBeVisible();
@@ -713,7 +725,8 @@ test.describe('recent documents on the landing page', () => {
     await openFixture(page, 'user-password.pdf');
     await unlock(page);
     await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
-    await page.waitForTimeout(300);
+    // Stored before leaving, so the list's first read already finds it.
+    await expect.poll(async () => (await storedRecents(page)).map((r) => r.name)).toEqual(['user-password.pdf']);
     await page.getByRole('button', { name: 'Back to start' }).click();
     const list = recentList(page);
     await expect(list.getByText('user-password.pdf')).toBeVisible();
@@ -884,7 +897,7 @@ test.describe('edits', () => {
     expect(await dirty(page)).toBe(false);
     await addText(page, { text: 'Hello box' });
     expect(await dirty(page)).toBe(true);
-    await page.waitForTimeout(700);
+    await expect.poll(() => storedTexts(page)).toEqual(['Hello box']);
     await page.reload();
     await expect(toolbarName(page, 'plain.pdf')).toBeVisible();
     await expect.poll(() => objects(page)).toEqual([expect.objectContaining({ text: 'Hello box', page: 0 })]);
@@ -917,6 +930,9 @@ test.describe('edits', () => {
   test('removing a document with unsaved edits asks first', async ({ page }) => {
     await openStored(page, 'plain.pdf');
     await addText(page, { text: 'unsaved' });
+    // The unsaved row is stored before leaving, so the list never reads the entry as saved.
+    const { id } = (await currentAddress(page))!;
+    await expect.poll(async () => (await storedEdits(page))[id]?.dirty).toBe(true);
     await page.getByRole('button', { name: 'Back to start' }).click();
     const list = page.getByRole('region', { name: 'Continue where you left off' });
     const entry = list.getByRole('listitem').filter({ hasText: 'plain.pdf' });
@@ -941,6 +957,9 @@ test.describe('edits', () => {
   test('clearing documents with unsaved edits asks first', async ({ page }) => {
     await openStored(page, 'plain.pdf');
     await addText(page, { text: 'unsaved' });
+    // The unsaved row is stored before leaving, so the list never reads the entry as saved.
+    const { id } = (await currentAddress(page))!;
+    await expect.poll(async () => (await storedEdits(page))[id]?.dirty).toBe(true);
     await page.getByRole('button', { name: 'Back to start' }).click();
     const list = page.getByRole('region', { name: 'Continue where you left off' });
     await expect(list.getByRole('listitem')).toHaveCount(1);
@@ -1011,6 +1030,28 @@ test.describe('edits', () => {
       await expect(textTool(page)).not.toHaveAttribute('aria-disabled', 'true');
     });
 
+    test('every editing button is disabled in a read-only tab, and pressing one does nothing', async ({ page, context }) => {
+      await openStored(page, 'plain.pdf');
+      const b = await secondTab(context, page.url());
+      await expect(readOnlyNotice(b)).toBeVisible();
+      const tool = (p: Page, name: string) => p.getByRole('toolbar', { name: 'Document toolbar' }).getByRole('button', { name, exact: true });
+      const names = ['Text', 'Edit text', 'Image', 'Shapes', 'Pen', 'Highlighter', 'Markup', 'Comment', 'Redact', 'Undo', 'Redo'];
+      for (const name of names) await expect(tool(b, name), name).toHaveAttribute('aria-disabled', 'true');
+      // Playwright waits for an aria-disabled button to be enabled: press each anyway. Nothing arms, no menu opens.
+      for (const name of ['Image', 'Shapes', 'Markup', 'Redact', 'Pen', 'Highlighter', 'Comment']) {
+        await tool(b, name).click({ force: true });
+        await expect(b.getByRole('menu'), name).toHaveCount(0);
+      }
+      for (const name of ['Shapes', 'Pen', 'Highlighter', 'Markup', 'Comment', 'Redact']) {
+        await expect(tool(b, name), name).toHaveAttribute('aria-pressed', 'false');
+      }
+      await expect(b.getByRole('toolbar', { name: /options$/ })).toHaveCount(0);
+      // The tab that holds the document still edits.
+      for (const name of names.filter((n) => n !== 'Undo' && n !== 'Redo')) {
+        await expect(tool(page, name), name).not.toHaveAttribute('aria-disabled', 'true');
+      }
+    });
+
     test('an emptied edited line, still being typed in, survives the other tab taking over', async ({ page, context }) => {
       await openStored(page, 'edit.pdf');
       await editTextTool(page).click();
@@ -1056,7 +1097,7 @@ test.describe('edits', () => {
       // Below the first tab's two boxes.
       placed.set(b, 2);
       await addText(b, { text: 'third' });
-      await page.waitForTimeout(700);
+      await expect.poll(() => storedTexts(page)).toEqual(['first', 'second', 'third']);
       await b.close();
       await editHere(page).click();
       await expect.poll(async () => (await objects(page)).map((o) => o.text)).toEqual(['first', 'second', 'third']);
@@ -1075,7 +1116,7 @@ test.describe('edits', () => {
       await page.goto('/');
       await openStored(page, 'plain.pdf');
       await addText(page, { text: 'kept' });
-      await page.waitForTimeout(700);
+      await expect.poll(() => storedTexts(page)).toEqual(['kept']);
       const b = await secondTab(context, page.url());
       await expect(readOnlyNotice(b)).toBeVisible();
       await editHere(b).click();
@@ -1160,7 +1201,7 @@ test.describe('edits', () => {
       await expect.poll(async () => Object.values(await storedEdits(page)).map((e) => e.objects.map((o) => o.text))).toEqual([['boxed']]);
       // Edits from now on are stored too.
       await addText(page, { text: 'after' });
-      await page.waitForTimeout(700);
+      await expect.poll(() => storedTexts(page)).toEqual(['boxed', 'after']);
       await page.reload();
       await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
       await expect(page.getByRole('dialog')).toHaveCount(0);
@@ -1230,7 +1271,7 @@ test.describe('edits', () => {
     await expect.poll(() => storedRow(page)).toMatchObject({ v: 2, id: 'seedentry2', savedSha256: null });
     // And it takes edits like any other.
     await addText(page, { text: 'on an old entry' });
-    await page.waitForTimeout(700);
+    await expect.poll(() => storedTexts(page)).toEqual(['on an old entry']);
     await page.reload();
     await expect.poll(async () => (await objects(page)).map((o) => o.text)).toEqual(['on an old entry']);
   });
@@ -1368,7 +1409,8 @@ test.describe('edits', () => {
     test('leaving while a save finishes still shows each box once', async ({ page }) => {
       await openStored(page, 'plain.pdf');
       await addText(page, { text: 'Once only' });
-      await page.waitForTimeout(600);
+      // Stored before Save is pressed, so the save knows its edits are kept.
+      await expect.poll(() => storedTexts(page)).toEqual(['Once only']);
       // Hashing the saved file takes a moment, so leaving lands between writing the file and storing it.
       await page.evaluate(() => {
         const digest = crypto.subtle.digest.bind(crypto.subtle);
@@ -1380,7 +1422,11 @@ test.describe('edits', () => {
       await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save' }).click()]);
       await page.getByRole('button', { name: 'Back to start' }).click();
       await expect(landingHeading(page)).toBeVisible();
-      await page.waitForTimeout(1500);
+      // The save finishes either with the original kept and the saved file's hash noted, or, having
+      // been left meanwhile, with the saved file stored and the edits removed.
+      await expect
+        .poll(async () => (await storedRow(page)).savedSha256 !== null || (await storedTexts(page)).length === 0)
+        .toBe(true);
       await page.goForward();
       await expect(toolbarName(page, 'plain.pdf')).toBeVisible();
       await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
@@ -1415,6 +1461,10 @@ test.describe('edits', () => {
         }),
     );
 
+  /** The texts of every stored box, for waiting until an edit has been written before a reload or a second tab. */
+  const storedTexts = async (page: Page) =>
+    Object.values(await storedEdits(page)).flatMap((e) => e.objects.map((o) => o.text));
+
   /** From now on every write to the `edits` store fails, as when the disk is full. */
   const breakEditsStore = (page: Page) =>
     page.evaluate(() => {
@@ -1435,10 +1485,11 @@ test.describe('edits', () => {
         return event.defaultPrevented;
       });
     await addText(page, { text: 'stored fine' });
-    await page.waitForTimeout(100);
+    await expect.poll(() => storedTexts(page)).toEqual(['stored fine']);
     expect(await unsafe()).toBe(false);
     expect(await leaveBlocked()).toBe(false);
     await breakEditsStore(page);
+    // Past the 500 ms throttle window, so the next box is written at once (and fails).
     await page.waitForTimeout(600);
     await addText(page, { text: 'not stored' });
     await expect.poll(unsafe).toBe(true);
@@ -1610,10 +1661,13 @@ test.describe('edits', () => {
         }),
     );
     await openFixture(page, 'plain.pdf');
-    await expect(toolbarName(page, 'plain.pdf')).toBeVisible({ timeout: 10_000 });
+    // The first open waits out the 3 s the blocked upgrade is given, and then the recents lock.
+    await expect(toolbarName(page, 'plain.pdf')).toBeVisible({ timeout: 15_000 });
     await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
-    // Once that tab lets go, storing works again.
+    // Once that tab lets go, storing works again: but only when the browser has finished the upgrade
+    // the waiting connection was for, which is when the app stops reporting storage as busy.
     await holder.evaluate(() => (window as unknown as { held: IDBDatabase }).held.close());
+    await expect.poll(() => page.evaluate(() => window.__leafletTest!.storageBusy())).toBe(false);
     await openFixture(page, 'rotated.pdf');
     await expect(toolbarName(page, 'rotated.pdf')).toBeVisible();
     await expect.poll(async () => (await storedRecents(page)).map((r) => r.name)).toContain('rotated.pdf');
@@ -1705,10 +1759,12 @@ test.describe('edits', () => {
     // Opening files keeps working, unstored, without waiting again.
     for (const name of ['rotated.pdf', 'signed.pdf']) {
       await openFixture(page, name);
-      await expect(toolbarName(page, name)).toBeVisible({ timeout: 2000 });
+      // Well under the 3 s the first open waited: no second wait.
+      await expect(toolbarName(page, name)).toBeVisible({ timeout: 4000 });
     }
     // Once that tab lets go, the waiting connection is used and storing works again.
     await holder.evaluate(() => (window as unknown as { held: IDBDatabase }).held.close());
+    await expect.poll(() => page.evaluate(() => window.__leafletTest!.storageBusy())).toBe(false);
     await openFixture(page, 'revised.pdf');
     await expect(toolbarName(page, 'revised.pdf')).toBeVisible();
     await expect.poll(async () => (await storedRecents(page)).map((r) => r.name).sort()).toEqual(['old.pdf', 'revised.pdf']);

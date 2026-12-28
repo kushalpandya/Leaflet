@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure geometry for shapes and lines: the path of each as segments, written as an SVG path for
 // the overlay and as PDF operators for a save, so the two draw the same outline.
+import { fixed } from './numbers';
 import type { LineObject, ShapeKind } from './types';
 
 /** The line weights the editor offers, in points. Stored files may carry any weight from `THICKNESS_MIN` to `THICKNESS_MAX`. */
@@ -141,13 +142,7 @@ export function bubbleSegments(box: { x: number; y: number; width: number; heigh
   ];
 }
 
-/** `n` to 2 decimals, never negative zero. */
-function n2(n: number): string {
-  const r = Math.round(n * 100) / 100;
-  return r === 0 ? '0' : String(r);
-}
-
-const coords = (s: Segment): string => s.slice(1).map((v) => n2(v as number)).join(' ');
+const coords = (s: Segment): string => s.slice(1).map((v) => fixed(v as number, 2)).join(' ');
 
 /** An SVG path's `d`. */
 export function segmentsToSvg(segments: Segment[]): string {

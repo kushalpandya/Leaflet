@@ -16,15 +16,18 @@ type Hooks = {
   prepareSignaturePhoto(file: Blob): Promise<Prepared | null>;
 };
 
-// "Ready to work offline" (after the first precache) and the install hint (iOS Safari) come and go above the
-// pages, which would move what the placement tests measure.
-test.use({ serviceWorkers: 'block' });
-
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('leaflet.installHintDismissed', 'true'));
   await captureSaves(page);
   await page.goto('/');
 });
+
+/**
+ * Image preparation is decoding, canvas and encoding work that differs by engine, not by device: it runs on
+ * Chromium, Firefox and WebKit, and not again on the iPhone and iPad profiles, which are the same WebKit.
+ */
+const onEnginesOnly = (info: TestInfo) =>
+  test.skip(info.project.name === 'mobile-safari' || info.project.name === 'ipad', 'same engine as webkit');
 
 /** Runs the app's `prepare` (or `prepareSignaturePhoto`) on a fixture file; rejects with the error's message. */
 async function run(page: Page, hook: keyof Hooks, name: string, type: string): Promise<Prepared | null> {
@@ -69,7 +72,8 @@ const contains = (bytes: number[], needle: number[]): boolean => {
   return false;
 };
 
-test('an EXIF-rotated JPEG is upright and stripped', async ({ page }) => {
+test('an EXIF-rotated JPEG is upright and stripped', async ({ page }, info) => {
+  onEnginesOnly(info);
   // The fixture really carries the metadata the output must not.
   const source = [...readFileSync(OUT + 'photo-exif6.jpg')];
   expect(contains(source, [0x45, 0x78, 0x69, 0x66])).toBe(true);
@@ -88,7 +92,8 @@ test('an EXIF-rotated JPEG is upright and stripped', async ({ page }) => {
   expect(contains(out.bytes, [0xff, 0xe1])).toBe(false);
 });
 
-test('big images are scaled to 2400 px', async ({ page }) => {
+test('big images are scaled to 2400 px', async ({ page }, info) => {
+  onEnginesOnly(info);
   const out = await prepare(page, 'big.png', 'image/png');
   expect(out.width).toBe(2400);
   expect(out.height).toBe(1200);
@@ -96,30 +101,8 @@ test('big images are scaled to 2400 px', async ({ page }) => {
   expect(out.bytes.slice(0, 2)).toEqual([0xff, 0xd8]);
 });
 
-test('a 24 MP photo is decoded down to 2400 px', async ({ page }) => {
-  const out = await prepare(page, 'photo-6000.jpg', 'image/jpeg');
-  expect(out.width).toBe(2400);
-  expect(out.height).toBe(1600);
-  const [left, right] = await pixelAt(page, out, [[600, 800], [1800, 800]]);
-  expect(left[0]).toBeGreaterThan(200);
-  expect(left[2]).toBeLessThan(60);
-  expect(right[2]).toBeGreaterThan(200);
-  expect(right[0]).toBeLessThan(60);
-});
-
-test('a large sideways photo comes out upright at 2400 px', async ({ page }) => {
-  // Stored 6000 by 4000 with Orientation 6: shown 4000 by 6000, red on top.
-  const out = await prepare(page, 'photo-6000-exif6.jpg', 'image/jpeg');
-  expect(out.width).toBe(1600);
-  expect(out.height).toBe(2400);
-  const [top, bottom] = await pixelAt(page, out, [[800, 600], [800, 1800]]);
-  expect(top[0]).toBeGreaterThan(200);
-  expect(top[2]).toBeLessThan(60);
-  expect(bottom[2]).toBeGreaterThan(200);
-  expect(bottom[0]).toBeLessThan(60);
-});
-
-test('a 24 MP photo is never decoded at full size', async ({ page }) => {
+test('a large sideways photo comes out upright at 2400 px, and is never decoded at full size', async ({ page }, info) => {
+  onEnginesOnly(info);
   // Records the size of every bitmap the browser hands back while the photo is prepared.
   await page.evaluate(() => {
     const sizes: number[][] = [];
@@ -131,13 +114,23 @@ test('a 24 MP photo is never decoded at full size', async ({ page }) => {
       return bitmap;
     }) as typeof window.createImageBitmap;
   });
-  await prepare(page, 'photo-6000-exif6.jpg', 'image/jpeg');
+  // Stored 6000 by 4000 with Orientation 6: shown 4000 by 6000, red on top.
+  const out = await prepare(page, 'photo-6000-exif6.jpg', 'image/jpeg');
+  // The bitmaps the browser handed back while it was prepared: none at full size.
   const sizes = await page.evaluate(() => (window as unknown as { __bitmaps: number[][] }).__bitmaps);
   expect(sizes.length).toBeGreaterThan(0);
   for (const [w, h] of sizes) expect(Math.max(w, h)).toBeLessThanOrEqual(2400);
+  expect(out.width).toBe(1600);
+  expect(out.height).toBe(2400);
+  const [top, bottom] = await pixelAt(page, out, [[800, 600], [800, 1800]]);
+  expect(top[0]).toBeGreaterThan(200);
+  expect(top[2]).toBeLessThan(60);
+  expect(bottom[2]).toBeGreaterThan(200);
+  expect(bottom[0]).toBeLessThan(60);
 });
 
-test('a failed encode or read is an unreadable image', async ({ page }) => {
+test('a failed encode or read is an unreadable image', async ({ page }, info) => {
+  onEnginesOnly(info);
   // A canvas that can't be read back or encoded must still read as one error for the UI.
   const message = await page.evaluate(async () => {
     const hooks = (window as unknown as { __leafletTest: Hooks }).__leafletTest;
@@ -160,7 +153,8 @@ test('a failed encode or read is an unreadable image', async ({ page }) => {
   expect(message).toBe('unreadable-image');
 });
 
-test('transparency keeps PNG', async ({ page }) => {
+test('transparency keeps PNG', async ({ page }, info) => {
+  onEnginesOnly(info);
   const out = await prepare(page, 'alpha.png', 'image/png');
   expect(out.type).toBe('image/png');
   expect(out.width).toBe(40);
@@ -179,14 +173,16 @@ test('transparency keeps PNG', async ({ page }) => {
   expect(chunkTypes.at(-1)).toBe('IEND');
 });
 
-test('hash is of the output bytes', async ({ page }) => {
+test('hash is of the output bytes', async ({ page }, info) => {
+  onEnginesOnly(info);
   for (const [name, type] of [['photo-exif6.jpg', 'image/jpeg'], ['alpha.png', 'image/png']]) {
     const out = await prepare(page, name, type);
     expect(out.hash).toBe(createHash('sha256').update(Uint8Array.from(out.bytes)).digest('hex'));
   }
 });
 
-test('unreadable files are refused', async ({ page }) => {
+test('unreadable files are refused', async ({ page }, info) => {
+  onEnginesOnly(info);
   const bytes = [...Buffer.from('this is not an image')];
   const message = await page.evaluate(async (bytes) => {
     const file = new File([new Uint8Array(bytes)], 'note.txt', { type: 'text/plain' });
@@ -200,7 +196,8 @@ test('unreadable files are refused', async ({ page }) => {
   expect(message).toBe('unreadable-image');
 });
 
-test('a signature photo loses its paper and is cropped', async ({ page }) => {
+test('a signature photo loses its paper and is cropped', async ({ page }, info) => {
+  onEnginesOnly(info);
   const out = (await run(page, 'prepareSignaturePhoto', 'signature-photo.jpg', 'image/jpeg'))!;
   expect(out.type).toBe('image/png');
   // The scribble is 200 wide and about 72 tall; with 24 px margins each side.

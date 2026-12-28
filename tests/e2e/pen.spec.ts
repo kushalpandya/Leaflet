@@ -7,9 +7,6 @@ import { captureSaves, openBytes, openFixture, savedBytes } from './helpers';
 // points); every change goes through the UI. markup.pdf's page 1 has three lines of text at the top
 // (view y 110 to 170) and a black square at view x 300..400, y 442..542.
 
-// "Ready to work offline" and the install hint come and go above the pages, which would move what is measured.
-test.use({ serviceWorkers: 'block' });
-
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('leaflet.installHintDismissed', 'true'));
   await captureSaves(page);
@@ -119,41 +116,6 @@ test('the tools row holds Pen then Highlighter after Shapes', async ({ page }) =
   await penButton(page).click();
   await expect(penButton(page)).toHaveAttribute('aria-pressed', 'false');
   await expect(selectButton(page)).toHaveAttribute('aria-pressed', 'true');
-});
-
-test('Pen and Highlighter are disabled while another tab edits the document', async ({ page, context }) => {
-  await openDoc(page);
-  // The document must be stored before a second tab can open its address.
-  const stored = () =>
-    page.evaluate(
-      () =>
-        new Promise<number>((resolve, reject) => {
-          const request = indexedDB.open('leaflet');
-          request.onerror = () => reject(request.error);
-          request.onsuccess = () => {
-            const db = request.result;
-            const all = db.transaction('recents').objectStore('recents').getAll();
-            all.onerror = () => reject(all.error);
-            all.onsuccess = () => {
-              db.close();
-              resolve(all.result.length);
-            };
-          };
-        }),
-    );
-  await expect.poll(stored).toBe(1);
-  const other = await context.newPage();
-  await other.goto(page.url());
-  await expect(other.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
-  await expect(other.getByText('This document is open for editing in another tab.')).toBeVisible();
-  for (const name of ['Pen', 'Highlighter']) {
-    const b = topBar(other).getByRole('button', { name, exact: true });
-    await expect(b).toHaveAttribute('aria-disabled', 'true');
-    // Playwright waits for an aria-disabled button to be enabled: press it anyway.
-    await b.click({ force: true });
-    await expect(b).toHaveAttribute('aria-pressed', 'false');
-  }
-  await expect(other.getByRole('toolbar', { name: /options$/ })).toHaveCount(0);
 });
 
 test('P arms the Pen and H the Highlighter; the keys toggle and Escape returns to Select', async ({ page }, info) => {
@@ -689,6 +651,7 @@ test('a highlighter drawing\'s element blends with Multiply; a pen drawing\'s do
 });
 
 test('a saved file with a pen drawing and a highlighter drawing reopens with both live', async ({ page, browser }, info) => {
+  test.skip(info.project.name !== 'chromium', 'engine-independent; the unit tests and record.spec.ts cover it in every browser');
   test.skip(isTouch(info), 'mouse drags');
   await openDoc(page);
   await penButton(page).click();

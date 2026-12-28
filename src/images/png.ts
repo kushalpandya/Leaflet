@@ -1,20 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // PNG housekeeping for pictures that go into a PDF. Pure.
 
-/** Ancillary chunks that carry a colour profile or personal data (and, for the colour ones, make a PDF reader treat the picture differently from the canvas that drew it). */
+/** Ancillary chunks that hold a colour profile or personal data. */
 const METADATA = new Set(['iCCP', 'sRGB', 'gAMA', 'cHRM', 'eXIf', 'tEXt', 'zTXt', 'iTXt', 'tIME']);
 
 const SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
-/**
- * `png` without its metadata chunks: the colour profile and colour hints (iCCP, sRGB, gAMA, cHRM,
- * which a canvas is not tagged with by every browser: Chrome and Safari add some), Exif, text and
- * the modification time. A canvas is sRGB and an untagged picture is read as sRGB, as drawn; and
- * a saved file's pictures are only read back live (restore) when their colour space is a plain
- * device one, which a foreign profile would not be. Every other chunk is copied as it is, so
- * checksums stay valid and the picture's data is untouched. Bytes that aren't laid out as a PNG
- * (a bad signature, a chunk running past the end) are returned unchanged.
- */
+/** `png` without its colour and personal chunks (see METADATA); a profile would stop restore reading the picture back, and every other chunk is copied untouched. Bytes that are not a PNG come back unchanged. */
 export function stripPngMetadata(png: Uint8Array): Uint8Array {
   if (png.length < SIGNATURE.length || SIGNATURE.some((b, i) => png[i] !== b)) return png;
   const parts: Uint8Array[] = [png.subarray(0, SIGNATURE.length)];

@@ -11,18 +11,28 @@ let queue: Promise<void> = Promise.resolve();
 
 scope.addEventListener('message', (event: MessageEvent<Request>) => {
   const request = event.data;
-  queue = queue.then(async () => {
-    let handle: Dispatcher;
-    try {
-      handle = await ready;
-    } catch (err) {
-      // The engine failed to load, so it never will: tell the client to give up on this worker.
-      const response: Response = { id: request.id, ok: false, error: errorMessage(err), fatal: true };
-      scope.postMessage(response);
-      return;
-    }
-    // The dispatcher never throws; failures come back as ordinary error responses.
-    const { response, transfer } = handle(request);
-    scope.postMessage(response, transfer);
-  });
+  queue = queue
+    .then(async () => {
+      let handle: Dispatcher;
+      try {
+        handle = await ready;
+      } catch (err) {
+        // The engine failed to load, so it never will: tell the client to give up on this worker.
+        const response: Response = { id: request.id, ok: false, error: errorMessage(err), fatal: true };
+        scope.postMessage(response);
+        return;
+      }
+      // The dispatcher never throws; failures come back as ordinary error responses.
+      const { response, transfer } = handle(request);
+      scope.postMessage(response, transfer);
+    })
+    .catch((err) => {
+      // postMessage can throw (a value that can't be cloned, a bad transfer list). Fail this request only: a
+      // rejected queue would skip every later request and leave the app loading for ever.
+      try {
+        scope.postMessage({ id: request.id, ok: false, error: errorMessage(err) } satisfies Response);
+      } catch {
+        // Nothing more can be said for this request; later ones still run.
+      }
+    });
 });

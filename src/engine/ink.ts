@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Ink outlines: one pure function turns an ink object's strokes into filled polygons, so the
 // screen (an SVG path) and the saved PDF (path operators) draw the same shape.
+import { fixed } from './numbers';
 import type { InkObject, PenObject, Stroke } from './types';
 
 /** The pen colours: roast (default), black and blue. */
@@ -156,9 +157,8 @@ export function penOutlines(o: Pick<PenObject, 'strokes' | 'width' | 'height' | 
 
 /** The polygons as an SVG path (`M`, `L`, `Z`), coordinates to two decimals. */
 export function outlinePath(polys: Pt[][]): string {
-  const n = (v: number) => String(Math.round(v * 100) / 100);
   return polys
     .filter((poly) => poly.length > 0)
-    .map((poly) => poly.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${n(x)} ${n(y)}`).join(' ') + ' Z')
+    .map((poly) => poly.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${fixed(x, 2)} ${fixed(y, 2)}`).join(' ') + ' Z')
     .join(' ');
 }

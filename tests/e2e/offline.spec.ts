@@ -2,6 +2,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { openFixture } from './helpers';
 
+test.use({ serviceWorkers: 'allow' });
 test.skip(({ browserName }) => browserName !== 'chromium', "Playwright's service worker support is Chromium-only");
 
 /**

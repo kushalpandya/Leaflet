@@ -53,23 +53,24 @@ class Editor {
    * picture or signature lands. Kept up to date by the viewer (so not part of `reset`); null with no page on screen.
    */
   viewCentre: { page: number; x: number; y: number } | null = null;
-  /** Set whenever a box's style or colour changes, used for new boxes; kept in memory for the open document only. */
+  // The last* fields are what the next new object gets. Memory only, reset with each document.
+  /** Set whenever a box's style or colour changes. */
   lastStyle = $state<BoxStyle>(defaultStyle());
-  /** Set whenever a shape's style changes, used for new shapes; kept in memory for the open document only. */
+  /** Set whenever a shape's style changes. */
   lastShapeStyle = $state<ShapeStyle>(defaultShapeStyle());
-  /** Set whenever a pen drawing's style changes (or the Pen's options do), used for new strokes; kept in memory for the open document only. */
+  /** Set when a pen drawing's style, or the Pen's options, change. */
   lastPenStyle = $state<PenStyle>(defaultPenStyle());
   /** The same for the Highlighter. */
   lastHighlighterStyle = $state<PenStyle>(defaultHighlighterStyle());
   /** What the Markup tool marks while it is armed. */
   markupKind = $state<MarkupKind>('highlight');
-  /** The colour of the next highlight: set by recolouring a highlight or by the options bar; kept in memory for the open document only. */
+  /** The colour of the next highlight (recolouring one, or the options bar). */
   lastHighlightColor = $state('#FFE45C');
-  /** The colour of the next underline or strike-out, kept the same way. */
+  /** The colour of the next underline or strike-out. */
   lastLineMarkColor = $state('#B3261E');
-  /** The fill of the next comment's bubble: set by recolouring a bubble; kept in memory for the open document only. */
+  /** The fill of the next comment's bubble. */
   lastBubbleFill = $state(BUBBLE_FILL);
-  /** The fill of the next Redact: set by recolouring a Redact; kept in memory for the open document only. A Whiteout is always white. */
+  /** The fill of the next Redact (a Whiteout is always white). */
   lastRedactFill = $state(REDACT_FILL);
   /**
    * The pen or highlighter object the next stroke may join: the one the last stroke made or grew. It

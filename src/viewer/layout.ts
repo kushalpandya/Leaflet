@@ -30,12 +30,8 @@ export function layoutPages(pages: Size[], zoom: number, containerWidth: number,
   return boxes;
 }
 
-/** Indexes of pages overlapping the viewport, plus `overscan` pages either side. */
-export function visiblePages(boxes: PageBox[], scrollTop: number, viewportHeight: number, overscan = 1): number[] {
-  const bottom = scrollTop + viewportHeight;
-  let first = -1;
-  let last = -1;
-  // Boxes are sorted by top, so binary search for the first page whose bottom is below scrollTop.
+/** The index of the first page whose bottom is below `scrollTop` (`boxes.length` when none). Boxes are sorted by top, so this is a binary search. */
+function firstEndingBelow(boxes: PageBox[], scrollTop: number): number {
   let lo = 0;
   let hi = boxes.length;
   while (lo < hi) {
@@ -43,7 +39,15 @@ export function visiblePages(boxes: PageBox[], scrollTop: number, viewportHeight
     if (boxes[mid].top + boxes[mid].height > scrollTop) hi = mid;
     else lo = mid + 1;
   }
-  for (let i = lo; i < boxes.length && boxes[i].top < bottom; i++) {
+  return lo;
+}
+
+/** Indexes of pages overlapping the viewport, plus `overscan` pages either side. */
+export function visiblePages(boxes: PageBox[], scrollTop: number, viewportHeight: number, overscan = 1): number[] {
+  const bottom = scrollTop + viewportHeight;
+  let first = -1;
+  let last = -1;
+  for (let i = firstEndingBelow(boxes, scrollTop); i < boxes.length && boxes[i].top < bottom; i++) {
     if (first < 0) first = i;
     last = i;
   }
@@ -55,14 +59,7 @@ export function visiblePages(boxes: PageBox[], scrollTop: number, viewportHeight
 
 /** The first page still showing at `scrollTop`: the page someone is reading. 0 when there are none. */
 export function topPage(boxes: PageBox[], scrollTop: number): number {
-  let lo = 0;
-  let hi = boxes.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (boxes[mid].top + boxes[mid].height > scrollTop) hi = mid;
-    else lo = mid + 1;
-  }
-  return Math.min(lo, Math.max(0, boxes.length - 1));
+  return Math.min(firstEndingBelow(boxes, scrollTop), Math.max(0, boxes.length - 1));
 }
 
 /** The scroll position that puts page `index` at the top, with half a gap above it (0 for the first page). */

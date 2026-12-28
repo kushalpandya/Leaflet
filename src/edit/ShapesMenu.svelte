@@ -3,7 +3,7 @@
   import { tick } from 'svelte';
   import copy from '../app/copy';
   import type { ShapeTool } from './editor.svelte';
-  import { anchorPopup } from './typing';
+  import { anchorPopup, menuNavigate, toBody } from './typing';
 
   type Props = {
     /** Another tab edits the document: the button is aria-disabled and opens nothing. */
@@ -73,45 +73,19 @@
     void show(true);
   }
 
-  function move(to: number) {
-    const items = menuItems();
-    items[(to + items.length) % items.length]?.focus();
-  }
-
   function menuKey(e: KeyboardEvent) {
     // Nothing typed in the menu reaches the shortcuts (Delete, R, T and the rest act on the page).
     e.stopPropagation();
     // Some browsers take Backspace on a button for Back, which would leave the document.
     if (e.key === 'Backspace') e.preventDefault();
-    const at = menuItems().indexOf(document.activeElement as HTMLElement);
-    const keys: Record<string, () => void> = {
-      ArrowDown: () => move(at + 1),
-      ArrowUp: () => move(at - 1),
-      Home: () => move(0),
-      End: () => move(menuItems().length - 1),
-    };
-    const run = keys[e.key];
-    if (run) {
-      e.preventDefault();
-      run();
-    } else if (e.key === 'Tab') {
-      hide(false);
-    }
+    const items = menuItems();
+    if (!menuNavigate(e, items, items.indexOf(document.activeElement as HTMLElement)) && e.key === 'Tab') hide(false);
   }
 
   function choose(kind: ShapeTool) {
     const keep = keepNext;
     hide(true);
     onpick(kind, keep);
-  }
-
-  /**
-   * Moves the menu to the page's body while it is open: the tool bar is its own stacking context, which on
-   * phones sits under the format bar docked just above it, where the menu opens.
-   */
-  function toBody(el: HTMLElement) {
-    document.body.append(el);
-    return () => el.remove();
   }
 
   // While open: Escape closes (wherever focus is), and so does a press outside, scrolling or resizing.

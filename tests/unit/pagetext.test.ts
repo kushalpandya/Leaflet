@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { Font, PDFDocument } from 'mupdf';
 import { describe, expect, it } from 'vitest';
 import { pageText } from '../../src/engine/pagetext';
+import { PAGE_GLYPHS_MAX } from '../../src/engine/types';
 import { docOf } from './helpers';
 
 describe('pageText', () => {
@@ -44,6 +46,23 @@ describe('pageText', () => {
         expect(line.quads[i + 1]).toBeGreaterThanOrEqual(y0 - 1);
         expect(line.quads[i + 1]).toBeLessThanOrEqual(y1 + 1);
       }
+    }
+  });
+
+  it('keeps at most PAGE_GLYPHS_MAX characters of a page', () => {
+    const doc = new PDFDocument();
+    const font = new Font('Helvetica');
+    const resources = doc.addObject({ Font: { F1: doc.addSimpleFont(font) } });
+    font.destroy();
+    // 210 lines of 1,000 characters at 1 pt each
+    const row = 'a'.repeat(1000);
+    const content = Array.from({ length: 210 }, (_, i) => `BT /F1 1 Tf 0 ${i * 2} Td (${row}) Tj ET`).join('\n');
+    doc.insertPage(-1, doc.addPage([0, 0, 2000, 500], 0, resources, content));
+    try {
+      const total = pageText(doc, 0).lines.reduce((n, l) => n + l.chars.length, 0);
+      expect(total).toBe(PAGE_GLYPHS_MAX);
+    } finally {
+      doc.destroy();
     }
   });
 });

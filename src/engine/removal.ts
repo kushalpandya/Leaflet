@@ -2,7 +2,7 @@
 // What a redaction or whiteout cuts, without MuPDF: the UI thread uses this for the warning before a
 // save, and the save uses it to decide which added items are drawn into the page before the removal.
 import { layoutText } from '../text/layout';
-import { rotatedBounds } from './geometry';
+import { rotatedBounds, type Bounds } from './geometry';
 import { commentHeight, layoutOf } from './objects';
 import { arrowHead } from './shapes';
 import type { PageObject } from './types';
@@ -10,8 +10,7 @@ import type { PageObject } from './types';
 // The constants live in geometry.ts, which objects.ts imports too, so the two files don't import each other.
 export { REDACT_FILL, REDACT_MIN, REDACT_PLACED, WHITEOUT_FILL } from './geometry';
 
-/** A rectangle in page view space: `x0, y0` the top-left, `x1, y1` the bottom-right. */
-export type Bounds = { x0: number; y0: number; x1: number; y1: number };
+export type { Bounds };
 
 const around = (xs: number[], ys: number[], pad = 0): Bounds => ({
   x0: Math.min(...xs) - pad,

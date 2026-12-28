@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Turns protocol requests into calls on document.ts and render.ts. Runs inside the worker, tested in Node.
+// Turns protocol requests into calls on the engine modules. Runs inside the worker, tested in Node.
 import { Font, type PDFDocument } from 'mupdf';
 import { openPdf, savePdf, saveWithObjects, unlockForm } from './document';
 import { postScriptName } from './draw';
@@ -40,6 +40,14 @@ export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDoc
   function current(): PDFDocument {
     if (!doc) throw new Error('No document is open');
     return doc;
+  }
+
+  /** The original bytes every save starts from; throws when there is no document or unlocking couldn't write them. */
+  function savableOriginal(): Uint8Array {
+    current();
+    if (notSavable !== null) throw new Error(`This document can't be saved: ${notSavable}`);
+    if (!original) throw new Error('No document is open');
+    return original;
   }
 
   function textFontsOf(): TextFonts {
@@ -111,10 +119,7 @@ export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDoc
         return { value: page, transfer: [page.data.buffer] };
       }
       case 'save': {
-        current();
-        if (notSavable !== null) throw new Error(`This document can't be saved: ${notSavable}`);
-        if (!original) throw new Error('No document is open');
-        const bytes = saveWithObjects(original, request.objects, fonts, restored, images, { fields: request.fields, flatten: request.flatten }, embeddedFor(request.objects));
+        const bytes = saveWithObjects(savableOriginal(), request.objects, fonts, restored, images, { fields: request.fields, flatten: request.flatten }, embeddedFor(request.objects));
         return { value: bytes, transfer: [bytes.buffer] };
       }
       case 'restore': {
@@ -144,10 +149,7 @@ export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDoc
       }
       case 'original': {
         // A copy: saves keep starting from the dispatcher's own.
-        current();
-        if (notSavable !== null) throw new Error(`This document can't be saved: ${notSavable}`);
-        if (!original) throw new Error('No document is open');
-        const bytes = original.slice();
+        const bytes = savableOriginal().slice();
         return { value: bytes, transfer: [bytes.buffer] };
       }
       case 'text':

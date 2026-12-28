@@ -5,7 +5,9 @@
 // of /Contents (checked by fingerprint) and the page's rotation and box are as they were.
 import { ColorSpace, Image, Matrix, PDFDocument, Pixmap, Rect, type PDFObject, type PDFPage } from 'mupdf';
 import { IMAGE_MAX_SIDE } from './geometry';
-import { parseObject } from './objects';
+import { roundTo } from './numbers';
+import { isRecord, parseObject } from './objects';
+import { copyOf, direct } from './pdfobj';
 import { sha256Hex } from './sha256';
 import { TaggingError, untagPage } from './structure';
 import type { PageObject, PageSize, RestorablePage, RestoredImage } from './types';
@@ -35,10 +37,6 @@ export type PageRecord = {
   struct: boolean;
 };
 
-function round2(n: number): number {
-  return Math.round(n * 100) / 100;
-}
-
 /** The page's rotation from its transform: where user space x points once shown (y down). */
 function rotationOf([a, b]: Matrix): PageSize['rotate'] {
   if (a > 0.5) return 0;
@@ -56,10 +54,10 @@ export function pageGeometry(page: PDFPage): PageSize {
   const ctm = page.getTransform();
   const [ux0, uy0, ux1, uy1] = Rect.transform(bounds, Matrix.invert(ctm));
   return {
-    width: round2(x1 - x0),
-    height: round2(y1 - y0),
+    width: roundTo(x1 - x0, 2),
+    height: roundTo(y1 - y0, 2),
     rotate: rotationOf(ctm),
-    box: [round2(ux0), round2(uy0), round2(ux1), round2(uy1)],
+    box: [roundTo(ux0, 2), roundTo(uy0, 2), roundTo(ux1, 2), roundTo(uy1, 2)],
   };
 }
 
@@ -68,21 +66,9 @@ function pdfDate(): string {
   return `D:${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '')}Z`;
 }
 
-/** The object itself when `obj` is a reference to it (a missing entry stays null, which can't be resolved). */
-function direct(obj: PDFObject): PDFObject {
-  return obj.isNull() ? obj : obj.resolve();
-}
-
 /** The page's /PieceInfo as a dictionary of its own (so a dictionary shared with another page is never changed), without Leaflet's entry. */
 function ownPieceInfo(doc: PDFDocument, page: PDFObject): PDFObject {
-  const info = doc.newDictionary();
-  const old = direct(page.get('PieceInfo'));
-  if (old.isDictionary()) {
-    old.forEach((v, k) => {
-      if (k !== 'Leaflet') info.put(k, v);
-    });
-  }
-  return info;
+  return copyOf(doc, page.get('PieceInfo'), (k) => k !== 'Leaflet');
 }
 
 /** Writes `record` as the page's /PieceInfo /Leaflet (keeping other applications' entries) and stamps /LastModified. */
@@ -109,8 +95,6 @@ function decoded(stream: PDFObject, max = Infinity): Uint8Array | null {
     buf.destroy();
   }
 }
-
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /** The record's fields once checked, or null when anything is missing or of the wrong kind. The objects are parsed (page 0). */
 function checked(value: unknown): { record: PageRecord; objects: PageObject[] } | null {
@@ -642,11 +626,10 @@ export function findRestorable(doc: PDFDocument, usable = new Map<number, number
 }
 
 /**
- * Takes Leaflet's drawing back out of each of `pages` that is restorable (others are skipped): the
- * first and last /Contents streams go, the record's fonts leave the page's /Font dictionary, its
- * pictures' names the /XObject dictionary, its graphics states' the /ExtGState dictionary, and the record is removed; when the record says it tagged them, so do the page's structure elements (best effort: a failure there leaves them).
- * Dictionaries and arrays are replaced with copies, never changed in place, since
- * a page another app duplicated shares them with its twin.
+ * Takes Leaflet's drawing back out of each restorable page of `pages` (others are skipped): the first and last
+ * /Contents streams, the record's fonts, pictures and graphics states, and the record itself; its structure elements
+ * too when the record says it tagged them (best effort). Dictionaries and arrays are replaced with copies, since an
+ * app that duplicated the page shares them with its twin.
  */
 export function stripPages(doc: PDFDocument, pages: number[]): void {
   for (const index of new Set(pages)) {
@@ -669,16 +652,8 @@ export function stripPages(doc: PDFDocument, pages: number[]): void {
 
     const inherited = direct(page.getInheritable('Resources'));
     if (inherited.isDictionary()) {
-      const resources = doc.newDictionary();
-      inherited.forEach((v, k) => resources.put(k, v));
-      const fonts = doc.newDictionary();
-      const was = direct(inherited.get('Font'));
-      if (was.isDictionary()) {
-        was.forEach((v, k) => {
-          if (!found.record.fonts.includes(String(k))) fonts.put(k, v);
-        });
-      }
-      resources.put('Font', fonts);
+      const resources = copyOf(doc, inherited);
+      resources.put('Font', copyOf(doc, inherited.get('Font'), (k) => !found.record.fonts.includes(k)));
       const names = Object.values(found.record.xobjects);
       const drawn = direct(inherited.get('XObject'));
       if (names.length > 0 && drawn.isDictionary()) {

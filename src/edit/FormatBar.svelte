@@ -65,7 +65,7 @@
   const redact = $derived(obj.type === 'redact' ? obj : null);
   /** Text boxes and marks have no handles past their box, so the bar sits close; pictures, shapes and drawings keep clear of theirs. */
   const bare = $derived(!!style || !!mark);
-  /** The control the roving tab stop starts on: the font menu for text, the line colour for a shape or line, the colour for a drawing or a mark, the fill for a Redact (Delete for a Whiteout), Rotate left for the rest. */
+  /** The control the roving tab stop starts on. */
   const first = $derived(
     edited ? 'smaller' : style ? 'font' : shape ? 'stroke' : pen || mark ? 'colour' : redact ? (redact.kind === 'redact' ? 'fill' : 'delete') : 'rotate-left',
   );

@@ -4,7 +4,7 @@ import type { EngineClient } from '../engine/client';
 import type { PageSize, RenderedPage } from '../engine/types';
 
 /** The thumbnail's longer side, in pixels. */
-export const THUMBNAIL_SIZE = 160;
+const THUMBNAIL_SIZE = 160;
 
 /**
  * Renders the open document's first page with its longer side THUMBNAIL_SIZE pixels and encodes

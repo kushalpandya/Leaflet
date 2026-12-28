@@ -35,7 +35,7 @@
 
   const steps = [copy.howStep1, copy.howStep2, copy.howStep3];
 
-  // Scrolls to How it works without setting the address fragment, which later stages use for documents.
+  // Scrolls to How it works without touching the address fragment, which names the open document.
   function showHow(event: MouseEvent) {
     event.preventDefault();
     const smooth = !matchMedia('(prefers-reduced-motion: reduce)').matches;

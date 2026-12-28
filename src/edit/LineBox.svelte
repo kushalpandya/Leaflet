@@ -1,10 +1,16 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<script lang="ts" module>
+  /** Gesture serials, unique for the tab: drag merge keys must never repeat across mounts. */
+  let serial = 0;
+</script>
+
 <script lang="ts">
   import copy from '../app/copy';
   import { arrowHeadSegments, lineSegments, segmentsToSvg } from '../engine/shapes';
   import type { LineObject } from '../engine/types';
   import { moveLineEnd, moveTo, select } from './actions';
   import { editor } from './editor.svelte';
+  import { DRAG_SLOP, activateKey } from './gesture';
   import { focusOnRemoval } from './removal';
 
   type Props = {
@@ -80,11 +86,8 @@
     y: number;
   };
   let drag: Drag | null = null;
-  let serial = 0;
   /** A drag just ended on this line: the click that follows isn't a tap. */
   let dragged = false;
-  /** Pointer travel before a press counts as a drag, in CSS pixels. */
-  const DRAG_SLOP = 4;
 
   function begin(e: PointerEvent, mode: Drag['mode']) {
     drag = {
@@ -168,10 +171,7 @@
   // Enter or Space on the focused line selects it (focusing already did): nothing more happens, and
   // Space doesn't scroll the page.
   function onkeydown(e: KeyboardEvent) {
-    if (e.target === box && (e.key === 'Enter' || e.key === ' ')) {
-      e.preventDefault();
-      select(obj.id);
-    }
+    activateKey(e, box, () => select(obj.id));
   }
 
   // When the line goes away with focus on it (Delete), focus goes to the viewer, never to another object.

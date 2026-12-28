@@ -63,14 +63,14 @@ function withDoc<T>(bytes: Uint8Array, fn: (doc: PDFDocument) => T): T {
 }
 
 /** The page rendered at scale 1: RGB samples row by row. */
-function render(bytes: Uint8Array, index: number): { width: number; height: number; at: (x: number, y: number) => number[] } {
+function render(bytes: Uint8Array, index: number): { width: number; height: number; samples: Uint8Array; at: (x: number, y: number) => number[] } {
   return withDoc(bytes, (doc) => {
     const page = doc.loadPage(index);
     const pixmap = page.toPixmap([1, 0, 0, 1, 0, 0], ColorSpace.DeviceRGB, false);
     try {
       const samples = pixmap.getPixels().slice();
       const width = pixmap.getWidth();
-      return { width, height: pixmap.getHeight(), at: (x, y) => Array.from(samples.subarray((y * width + x) * 3, (y * width + x) * 3 + 3)) };
+      return { width, height: pixmap.getHeight(), samples: new Uint8Array(samples.buffer), at: (x, y) => Array.from(samples.subarray((y * width + x) * 3, (y * width + x) * 3 + 3)) };
     } finally {
       pixmap.destroy();
       page.destroy();
@@ -185,15 +185,13 @@ describe('edited text on edit.pdf', () => {
     expect(rule[2] - rule[0]).toBeGreaterThan(60);
     for (const c of after.at(435, 170)) expect(Math.abs(c - 0xd8)).toBeLessThanOrEqual(2);
     // Everything outside the edited line's rows renders pixel for pixel as it did.
-    let same = true;
+    let same = before.width === after.width && before.height === after.height;
     for (let y = 0; y < before.height && same; y++) {
       if (y >= 146 && y <= 164) continue;
-      for (let x = 0; x < before.width; x++) {
-        if (before.at(x, y).some((c, i) => c !== after.at(x, y)[i])) {
-          same = false;
-          break;
-        }
-      }
+      const row = before.width * 3;
+      const a = before.samples.subarray(y * row, (y + 1) * row);
+      const b = after.samples.subarray(y * row, (y + 1) * row);
+      if (Buffer.compare(a, b) !== 0) same = false;
     }
     expect(same).toBe(true);
     const text = textOf(bytes);
@@ -447,9 +445,6 @@ describe('a font used only past page 300', () => {
     const fresh = createDispatcher();
     expect(fresh({ id: 1, op: 'open', bytes }).response.ok).toBe(true);
     const gid = obj.source!.fonts[0].glyphs['H'][0];
-    const lost = fresh({ id: 2, op: 'glyphs', font: id, gids: [gid] }).response;
-    expect(lost.ok).toBe(false);
-    expect(lost.ok ? '' : lost.error).toContain(`missing-font:${id}`);
     const found = fresh({ id: 3, op: 'glyphs', font: id, gids: [gid], page: 303 }).response;
     if (!found.ok) throw new Error(found.error);
     expect((found.value as { outlines: Record<number, string> }).outlines[gid]).toMatch(/^M/);
@@ -458,6 +453,19 @@ describe('a font used only past page 300', () => {
     expect(textOf(saved.value as Uint8Array, 303)).toContain('Hell');
     expect(textOf(saved.value as Uint8Array, 303)).not.toContain('Hello');
     fresh({ id: 5, op: 'close' });
+
+    // Without the page, the last-resort index of every later page still finds it (once, on this rare miss).
+    const lastResort = createDispatcher();
+    expect(lastResort({ id: 1, op: 'open', bytes }).response.ok).toBe(true);
+    const viaIndex = lastResort({ id: 2, op: 'glyphs', font: id, gids: [gid] }).response;
+    if (!viaIndex.ok) throw new Error(viaIndex.error);
+    expect((viaIndex.value as { outlines: Record<number, string> }).outlines[gid]).toMatch(/^M/);
+    // An id no page offers is missing, however far the lookup goes.
+    const unknown = '0'.repeat(32);
+    const lost = lastResort({ id: 3, op: 'glyphs', font: unknown, gids: [gid] }).response;
+    expect(lost.ok).toBe(false);
+    expect(lost.ok ? '' : lost.error).toContain(`missing-font:${unknown}`);
+    lastResort({ id: 4, op: 'close' });
   });
 });
 

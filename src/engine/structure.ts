@@ -4,9 +4,10 @@
 // placed after the page's own content in the structure tree, and the object's marked content
 // carries the element's MCID. Saving a restored page takes its elements out again.
 import type { PDFDocument, PDFObject } from 'mupdf';
+import { arrayOf, contentStreams, direct, items, kidsOf } from './pdfobj';
 
 /** The deepest structure or parent tree level walked. */
-const MAX_DEPTH = 32;
+const STRUCT_DEPTH = 32;
 
 /** An error from adding Leaflet's text to (or taking it out of) the structure tree, so a save can carry on without tagging. */
 export class TaggingError extends Error {
@@ -14,11 +15,6 @@ export class TaggingError extends Error {
     super(`Tagging failed: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
     this.name = 'TaggingError';
   }
-}
-
-/** The object itself when `obj` is a reference to it (a missing entry stays null, which can't be resolved). */
-function direct(obj: PDFObject): PDFObject {
-  return obj.isNull() ? obj : obj.resolve();
 }
 
 /** True when both are references to the same object. */
@@ -34,20 +30,6 @@ function rootRef(doc: PDFDocument): PDFObject {
 /** True when the document is tagged: its catalog has a /StructTreeRoot. */
 export function isTagged(doc: PDFDocument): boolean {
   return direct(rootRef(doc)).isDictionary();
-}
-
-/** The entries of an array as they are stored (references stay references). */
-function items(array: PDFObject): PDFObject[] {
-  const out: PDFObject[] = [];
-  for (let i = 0; i < array.length; i++) out.push(array.get(i));
-  return out;
-}
-
-/** The kids of a structure element, as stored: an array's entries, a single kid, or none. */
-function kidsOf(holder: PDFObject): PDFObject[] {
-  const k = holder.get('K');
-  const d = direct(k);
-  return d.isArray() ? items(d) : d.isNull() ? [] : [k];
 }
 
 type Pair = { key: number; value: PDFObject };
@@ -75,13 +57,13 @@ function putPairs(doc: PDFDocument, leaf: PDFObject, pairs: Pair[]): void {
 
 /**
  * The leaves of the parent tree (nodes with /Nums), each as the path of nodes from the root to the
- * leaf. Nodes are walked once each, to a depth of 32, so a tree that loops back on itself ends.
+ * leaf. Nodes are walked once each, to `STRUCT_DEPTH`, so a tree that loops back on itself ends.
  */
 function leavesOf(tree: PDFObject): PDFObject[][] {
   const out: PDFObject[][] = [];
   const visited = new Set<number>();
   const walk = (ref: PDFObject, path: PDFObject[], depth: number) => {
-    if (depth > MAX_DEPTH) return;
+    if (depth > STRUCT_DEPTH) return;
     if (ref.isIndirect()) {
       const n = ref.asIndirect();
       if (visited.has(n)) return;
@@ -126,10 +108,8 @@ function leafFor(paths: PDFObject[][], key: number): PDFObject[] {
 
 /** The highest MCID the page's own content uses, or -1. A content stream that can't be read counts as none. */
 function highestMcid(page: PDFObject): number {
-  const contents = direct(page.get('Contents'));
-  const streams = contents.isArray() ? items(contents) : contents.isNull() ? [] : [page.get('Contents')];
   let highest = -1;
-  for (const stream of streams) {
+  for (const stream of contentStreams(page)) {
     try {
       if (!stream.isStream()) continue;
       const buf = stream.readStream();
@@ -171,9 +151,7 @@ function slotFor(root: PDFObject, ref: PDFObject, last: PDFObject | null): Slot 
 function insertKids(doc: PDFDocument, holder: PDFObject, after: PDFObject | null, kids: PDFObject[]): void {
   const old = kidsOf(holder);
   const at = after ? old.findIndex((k) => same(k, after)) + 1 : old.length;
-  const array = doc.newArray();
-  for (const k of [...old.slice(0, at), ...kids, ...old.slice(at)]) array.push(k);
-  holder.put('K', array);
+  holder.put('K', arrayOf(doc, [...old.slice(0, at), ...kids, ...old.slice(at)]));
 }
 
 /** What to tag: a text box is a `P`, a picture or signature a `Figure` with `alt` as its alternate text. */
@@ -301,7 +279,7 @@ function removeElements(doc: PDFDocument, page: PDFObject): void {
     return element.isDictionary() && !element.get('LeafletId').isNull() && same(element.get('Pg'), page);
   };
   const walk = (holder: PDFObject, depth: number) => {
-    if (depth > MAX_DEPTH) return;
+    if (depth > STRUCT_DEPTH) return;
     const kids = kidsOf(holder);
     const keep = kids.filter((kid) => {
       if (!mine(kid)) return true;
@@ -310,11 +288,7 @@ function removeElements(doc: PDFDocument, page: PDFObject): void {
     });
     if (keep.length !== kids.length) {
       if (keep.length === 0 && !direct(holder.get('K')).isArray()) holder.delete('K');
-      else {
-        const array = doc.newArray();
-        for (const k of keep) array.push(k);
-        holder.put('K', array);
-      }
+      else holder.put('K', arrayOf(doc, keep));
     }
     for (const kid of keep) {
       if (!kid.isIndirect() || visited.has(kid.asIndirect())) continue;
@@ -339,9 +313,7 @@ function removeElements(doc: PDFDocument, page: PDFObject): void {
       changed = true;
       const cleared = all.map((e) => (e.isIndirect() && removed.has(e.asIndirect()) ? doc.newNull() : e));
       while (cleared.length > 0 && cleared[cleared.length - 1].isNull()) cleared.pop();
-      const array = doc.newArray();
-      for (const e of cleared) array.push(e);
-      return { key, value: array };
+      return { key, value: arrayOf(doc, cleared) };
     });
     if (changed) putPairs(doc, leaf, pairs);
   }

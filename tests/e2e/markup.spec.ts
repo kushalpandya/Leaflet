@@ -12,9 +12,6 @@ import { captureSaves, openBytes, openFixture, savedBytes } from './helpers';
 // 162) and a black square at view x 300..400, y 442..542; page 2 has no text. The characters' own
 // quads come from MuPDF, read here in Node, so the expectations don't depend on the app's code path.
 
-// "Ready to work offline" and the install hint come and go above the pages, which would move what is measured.
-test.use({ serviceWorkers: 'block' });
-
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('leaflet.installHintDismissed', 'true'));
   await captureSaves(page);
@@ -129,41 +126,6 @@ test('the Markup menu lists Highlight, Underline and Strike out, and a pick arms
   await page.keyboard.press('Escape');
   // Pressing the button again opens the menu, which Escape closes without disarming the tool.
   await expect(markupButton(page)).toHaveAttribute('aria-pressed', 'true');
-});
-
-test('Markup is disabled while another tab edits the document', async ({ page, context }) => {
-  await openDoc(page);
-  // The document must be stored before a second tab can open its address.
-  await expect
-    .poll(() =>
-      page.evaluate(
-        () =>
-          new Promise<number>((resolve, reject) => {
-            const request = indexedDB.open('leaflet');
-            request.onerror = () => reject(request.error);
-            request.onsuccess = () => {
-              const db = request.result;
-              const all = db.transaction('recents').objectStore('recents').getAll();
-              all.onerror = () => reject(all.error);
-              all.onsuccess = () => {
-                db.close();
-                resolve(all.result.length);
-              };
-            };
-          }),
-      ),
-    )
-    .toBe(1);
-  const other = await context.newPage();
-  await other.goto(page.url());
-  await expect(other.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
-  await expect(other.getByText('This document is open for editing in another tab.')).toBeVisible();
-  await expect(button(other, 'Markup')).toHaveAttribute('aria-disabled', 'true');
-  // Playwright waits for an aria-disabled button to be enabled: press it anyway.
-  await button(other, 'Markup').click({ force: true });
-  await expect(other.getByRole('menu')).toHaveCount(0);
-  await expect(button(other, 'Markup')).toHaveAttribute('aria-pressed', 'false');
-  await expect(other.getByRole('toolbar', { name: /options$/ })).toHaveCount(0);
 });
 
 test('a mouse drag from quick to lazy highlights two lines; the tool stays armed, and a click marks a word', async ({ page }, info) => {
@@ -476,6 +438,7 @@ test('a mark is reached by Tab and selected by focus', async ({ page }, info) =>
 });
 
 test('a saved file with a highlight and a strike-out shows both live in a fresh browser', async ({ page, browser }, info) => {
+  test.skip(info.project.name !== 'chromium', 'engine-independent; the unit tests and record.spec.ts cover it in every browser');
   test.skip(isTouch(info), 'mouse drags');
   await openDoc(page);
   await arm(page, 'Highlight');

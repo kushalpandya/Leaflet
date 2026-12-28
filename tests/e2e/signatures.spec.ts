@@ -8,9 +8,6 @@ import { captureSaves, openFixture } from './helpers';
 
 const OUT = fileURLToPath(new URL('../fixtures/out/', import.meta.url));
 
-// "Ready to work offline" and the install hint would move the pages the placement tests measure.
-test.use({ serviceWorkers: 'block' });
-
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('leaflet.installHintDismissed', 'true'));
   await captureSaves(page);
@@ -616,8 +613,6 @@ test('thumbnails read for an earlier list of signatures are released, not leaked
   await expect(page.getByRole('menuitem', { name: 'Signature 2' })).toBeVisible();
   await page.getByRole('button', { name: 'Forget signature 1' }).click();
   await expect(page.getByRole('menuitem', { name: /^Signature \d$/ })).toHaveCount(1);
-  // Both lists' reads have finished by now.
-  await page.waitForTimeout(2000);
   await expect.poll(() => page.evaluate(() => (window as unknown as { __live: Set<string> }).__live.size)).toBe(1);
   await page.keyboard.press('Escape');
   await expect(page.getByRole('menu')).toHaveCount(0);

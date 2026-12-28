@@ -46,12 +46,15 @@ function cleanSource(source: unknown): TextObject['source'] | null {
  * A text box's `source` goes through `parseSource`: a box whose source breaks its rules is not taken in at all (null).
  * Left as a plain box it would sit over the original, and a save would draw the new words over the old ones, which
  * stay visible and extractable. A box with no `source` (or `source: undefined`) is an ordinary text box.
+ * Total and closed: anything that is not a known type (a newer version's, a damaged entry, a non-object) is null.
  */
 function clean(o: PageObject): PageObject | null {
+  if (typeof o !== 'object' || o === null) return null;
   if (isItem(o) || isLine(o) || isMarkup(o) || isComment(o) || isRedact(o)) {
     const parsed = parseObject(o);
     return parsed && { ...parsed, page: o.page };
   }
+  if (o.type !== 'text' || typeof o.style !== 'object' || o.style === null || typeof o.text !== 'string') return null;
   const { source: _source, ...rest } = o;
   let source: TextObject['source'];
   if ('source' in o && o.source !== undefined) {
@@ -67,6 +70,12 @@ function same(a: PageObject, b: PageObject): boolean {
   if (a.type === 'text' && b.type === 'text' && a.source !== undefined && a.source === b.source) {
     const { source: _a, ...rest } = a;
     const { source: _b, ...other } = b;
+    return JSON.stringify(rest) === JSON.stringify(other);
+  }
+  // Likewise an ink or drawing's points (up to 20,000): `update` keeps the very same array when a drag leaves them as they were.
+  if ((a.type === 'ink' || a.type === 'pen') && a.type === b.type && a.strokes === b.strokes) {
+    const { strokes: _a, ...rest } = a;
+    const { strokes: _b, ...other } = b as typeof a;
     return JSON.stringify(rest) === JSON.stringify(other);
   }
   return JSON.stringify(a) === JSON.stringify(b);
@@ -168,7 +177,13 @@ export class EditModel {
 
   /** Replaces the objects and field values with stored ones, with no history. */
   load(objects: PageObject[], fields: FormValue[] = []): void {
-    this.objects = objects.flatMap((o) => clean(o) ?? []);
+    this.objects = objects.flatMap((o) => {
+      try {
+        return clean(o) ?? [];
+      } catch {
+        return [];
+      }
+    });
     this.fields = fields.flatMap((f) => parseFormValue(f) ?? []);
     this.#history.clear();
     this.#sync();

@@ -18,7 +18,7 @@ import {
 export { sha256 };
 export type { RememberedSignature };
 
-/** One remembered document, as version 1 (plan 1c) stored it. `page` is the 1-based page last read. */
+/** One remembered document as version 1 stored it. `page` is the 1-based page last read. */
 export type RecentMetaV1 = {
   v: 1;
   id: string;
@@ -35,7 +35,7 @@ export type RecentMetaV1 = {
 };
 
 /**
- * Version 2 (stage 2a): a document saved with edits keeps its original bytes (the edits are stored
+ * Version 2: a document saved with edits keeps its original bytes (the edits are stored
  * beside it, see StoredEdits), and remembers the last saved file's hash and size, so opening either
  * file from disk finds the entry. Both null when the stored bytes are what was last saved.
  */
@@ -65,14 +65,40 @@ export type StoredEdits = {
   restored?: number[];
   /** The values typed into the document's form fields. Absent: none (older versions never wrote it). */
   fields?: FormValue[];
+  /**
+   * The lowest edits level (EDITS_LEVEL) that can edit these without losing anything. Absent: 1. This version never
+   * writes it; a newer one that stores something this version would drop on write does.
+   */
+  needs?: number;
 };
+
+/** The edits level this version reads and writes in full. */
+export const EDITS_LEVEL = 1;
+/** Every key of StoredEdits any version of this code has written, and `needs`. */
+const EDITS_KEYS = new Set(['v', 'objects', 'dirty', 'at', 'restored', 'fields', 'needs']);
+/** Every object type this version reads and writes in full. */
+const KNOWN_TYPES = new Set(['text', 'image', 'ink', 'shape', 'line', 'pen', 'markup', 'comment', 'redact']);
+
+/**
+ * True when `edits` were written by a newer Leaflet with something this version would drop on write: a
+ * higher `needs`, a top-level key or an object type it doesn't know. Such edits are shown read-only and
+ * never written over. A version that stores something an older one would change on write without being
+ * caught by these checks (a new field on an existing type, or a changed meaning) writes `needs` and raises
+ * EDITS_LEVEL. Never remove a check.
+ */
+export function fromNewer(edits: StoredEdits): boolean {
+  if (typeof edits.needs === 'number' && edits.needs > EDITS_LEVEL) return true;
+  if (edits.needs !== undefined && typeof edits.needs !== 'number') return true;
+  if (Object.keys(edits).some((key) => !EDITS_KEYS.has(key))) return true;
+  return edits.objects.some((o) => typeof o !== 'object' || o === null || !KNOWN_TYPES.has((o as { type?: unknown }).type as string));
+}
 
 /** What a write of edits carries, besides the write order stamp. */
 export type EditsBody = { objects: PageObject[]; dirty: boolean; restored: number[]; fields: FormValue[] };
 
-/** An entry of any version as the current version. Older rows are upgraded when they are next written. */
-export function toCurrent(meta: RecentMeta): RecentMetaV2 {
-  if (meta.v === 2) return meta;
+/** An entry of any version as the current version. Only a version 1 row is upgraded (when it is next written); a newer one is left as it is. */
+function toCurrent(meta: RecentMeta): RecentMetaV2 {
+  if (meta.v !== 1) return meta as RecentMetaV2;
   return { ...meta, v: 2, savedSha256: null, savedSize: null };
 }
 
@@ -274,6 +300,22 @@ async function transact<T>(
   });
 }
 
+/** The `at` time of a stored value, or null when it has none. */
+const timeOf = (value: { at?: unknown } | undefined): number | null => (typeof value?.at === 'number' ? value.at : null);
+
+/** Calls `visit` with every key and value of `store`, in one read transaction. */
+function eachRow(store: string, visit: (key: IDBValidKey, value: unknown) => void): Promise<void> {
+  return transact(store, 'readonly', (tx) => {
+    const cursor = tx.objectStore(store).openCursor();
+    cursor.onsuccess = () => {
+      const at = cursor.result;
+      if (!at) return;
+      visit(at.key, at.value);
+      at.continue();
+    };
+  });
+}
+
 function withoutHandle(row: Row): RecentMetaV2 {
   const { handle: _, ...meta } = row;
   return toCurrent(meta);
@@ -378,7 +420,7 @@ type AnyStoredBytes = StoredBytes | Blob | ArrayBuffer;
 
 function unwrapBytes(stored: AnyStoredBytes): { at: number | null; data: Blob | ArrayBuffer } {
   if (stored instanceof Blob || stored instanceof ArrayBuffer) return { at: null, data: stored };
-  return { at: typeof stored.at === 'number' ? stored.at : null, data: stored.data };
+  return { at: timeOf(stored), data: stored.data };
 }
 
 async function readBytes(id: string): Promise<Uint8Array | null> {
@@ -410,15 +452,9 @@ async function removeFile(id: string): Promise<void> {
 async function unsavedFlags(): Promise<Map<string, boolean>> {
   const latest = new Map<string, { dirty: boolean; at: number }>();
   try {
-    await transact(EDITS, 'readonly', (tx) => {
-      const cursor = tx.objectStore(EDITS).openCursor();
-      cursor.onsuccess = () => {
-        const at = cursor.result;
-        if (!at) return;
-        const edits = asEdits(at.value);
-        if (edits) latest.set(String(at.key), { dirty: edits.dirty, at: edits.at });
-        at.continue();
-      };
+    await eachRow(EDITS, (key, value) => {
+      const edits = asEdits(value);
+      if (edits) latest.set(String(key), { dirty: edits.dirty, at: edits.at });
     });
   } catch {
     // Only the stashes are known.
@@ -477,8 +513,9 @@ export async function getEdits(id: string): Promise<StoredEdits | null> {
   // Later writes must order after anything already written (another tab's clock may run ahead).
   lastStamp = Math.max(lastStamp, stored?.at ?? 0, stash?.at ?? 0);
   if (stash && (!stored || stash.at > stored.at)) {
-    // Moved into IndexedDB; putEdits removes the stash only once that has landed.
-    void putEdits(id, { objects: stash.objects, dirty: stash.dirty, restored: stash.restored ?? [], fields: stash.fields ?? [] }, stash.at);
+    // Moved into IndexedDB as it is (its `v`, `needs` and any key this version doesn't know are kept, so a
+    // newer version's edits aren't cut down just by opening); the stash goes only once that has landed.
+    void storeEdits(id, stash);
     return stash;
   }
   return stored;
@@ -492,30 +529,38 @@ export function editsStamp(): number {
 }
 
 /**
- * Stores a document's edits, replacing any stored before unless those are newer (by `at`): read and
- * write in one transaction, so a late write (from a tab frozen in the background, say) never
- * replaces newer edits; it is dropped and counts as stored. Once it lands, a stash at least as old is
- * removed. Edits written for a document that is removed meanwhile are swept away on a later start.
- * False when the browser refused.
+ * Stores a document's edits unless the stored ones are newer (by `at`): read and write share one
+ * transaction, so a late write from a frozen tab is dropped and counts as stored. Removes a stash at
+ * least as old once it lands. False when the browser refused, and when the stored edits are from a newer
+ * Leaflet (`fromNewer`): they are never written over.
  */
 export async function putEdits(id: string, body: EditsBody, at = editsStamp()): Promise<boolean> {
+  return storeEdits(id, { v: 2, ...body, at });
+}
+
+/**
+ * Writes a whole row of edits (the one `putEdits` builds, or a stash moved over as it is). A stored row
+ * from a newer Leaflet is only replaced by another such row, so this version never cuts one down.
+ */
+async function storeEdits(id: string, row: StoredEdits): Promise<boolean> {
+  let refused = false;
   try {
-    const stored: StoredEdits = { v: 2, ...body, at };
     await transact(EDITS, 'readwrite', (tx) => {
       const store = tx.objectStore(EDITS);
       const existing = store.get(id);
       existing.onsuccess = () => {
-        const row: unknown = existing.result;
-        const newer = asEdits(row);
-        if (!(newer && newer.at > at)) store.put(stored, id);
+        const stored = asEdits(existing.result);
+        if (stored && fromNewer(stored) && !fromNewer(row)) refused = true;
+        else if (!(stored && stored.at > row.at)) store.put(row, id);
         tx.commit?.();
       };
     });
   } catch {
     return false;
   }
+  if (refused) return false;
   const stash = readStash(id);
-  if (stash && stash.at <= at) removeStash(id);
+  if (stash && stash.at <= row.at) removeStash(id);
   return true;
 }
 
@@ -956,51 +1001,42 @@ async function sweepOrphansNow(): Promise<void> {
   }
 }
 
-/** Hashes every stored edits row, stash and remembered signature refers to. Throws when storage can't be read. */
-async function imagesReferenced(): Promise<Set<string>> {
+/**
+ * Hashes every stored edits row, stash and remembered signature refers to. Null when any edits are from a
+ * newer Leaflet (`fromNewer`): what a type this version doesn't know refers to can't be told. Throws when
+ * storage can't be read.
+ */
+async function imagesReferenced(): Promise<Set<string> | null> {
   const objects: PageObject[][] = [];
-  await transact(EDITS, 'readonly', (tx) => {
-    const cursor = tx.objectStore(EDITS).openCursor();
-    cursor.onsuccess = () => {
-      const at = cursor.result;
-      if (!at) return;
-      const edits = asEdits(at.value);
-      if (edits) objects.push(edits.objects);
-      at.continue();
-    };
-  });
-  for (const id of stashedIds()) {
-    const stash = readStash(id);
-    if (stash) objects.push(stash.objects);
-  }
+  let opaque = false;
+  const take = (edits: StoredEdits | null) => {
+    if (!edits) return;
+    if (fromNewer(edits)) opaque = true;
+    objects.push(edits.objects);
+  };
+  await eachRow(EDITS, (_key, value) => take(asEdits(value)));
+  for (const id of stashedIds()) take(readStash(id));
+  if (opaque) return null;
   const signatures = await transact<RememberedSignature[]>(SIGNATURES, 'readonly', (tx) => tx.objectStore(SIGNATURES).getAll());
   return imagesInUse(objects, signatures);
 }
 
 /**
- * Deletes stored pictures that no stored edits (any document's, or a stash), and no remembered
- * signature, refer to, and that are old enough (SWEEP_GRACE_MS) for another tab not to be about to
- * add an object that does. Placing a picture refreshes its `at` (putImage), so a picture placed
- * again is protected by the grace period; what is referenced is still read again just before
- * deleting, for edits another tab wrote meanwhile. When storage can't be read the sweep does
- * nothing: deleting a picture a document needs is the one mistake it must not make.
+ * Deletes stored pictures that no stored edits, stash or remembered signature refers to and that are
+ * older than the grace period. The references are read again just before deleting (another tab may have
+ * written edits). Does nothing when storage can't be read, or when any edits are from a newer Leaflet:
+ * deleting a picture a document needs is the one mistake it must not make.
  */
 async function sweepImages(now: number): Promise<void> {
   try {
     const rows: { hash: string; at: number | null }[] = [];
-    await transact(IMAGES, 'readonly', (tx) => {
-      const cursor = tx.objectStore(IMAGES).openCursor();
-      cursor.onsuccess = () => {
-        const at = cursor.result;
-        if (!at) return;
-        const value = at.value as StoredImage | undefined;
-        rows.push({ hash: String(at.key), at: typeof value?.at === 'number' ? value.at : null });
-        at.continue();
-      };
-    });
-    const candidates = imagesToSweep(rows, await imagesReferenced(), now);
+    await eachRow(IMAGES, (key, value) => rows.push({ hash: String(key), at: timeOf(value as StoredImage | undefined) }));
+    const first = await imagesReferenced();
+    if (!first) return;
+    const candidates = imagesToSweep(rows, first, now);
     if (candidates.length === 0) return;
     const referenced = await imagesReferenced();
+    if (!referenced) return;
     for (const hash of candidates.filter((hash) => !referenced.has(hash))) await deleteImageIfOld(hash);
   } catch {
     // Best effort.
@@ -1020,7 +1056,7 @@ export async function deleteImageIfOld(hash: string): Promise<boolean> {
       const get = store.get(hash);
       get.onsuccess = () => {
         const value = get.result as StoredImage | undefined;
-        if (value === undefined || !oldEnoughToSweep(typeof value.at === 'number' ? value.at : null, Date.now())) return;
+        if (value === undefined || !oldEnoughToSweep(timeOf(value), Date.now())) return;
         deleted = true;
         store.delete(hash);
       };

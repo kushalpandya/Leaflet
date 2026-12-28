@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Form fields (AcroForm), read on the worker side: which fields a user can fill, and how they look.
+// Form fields (AcroForm), worker side: reading the fillable fields, writing their values on save, and flattening.
 import { PDFWidget, type PDFDocument, type PDFObject } from 'mupdf';
 import { parseFormValue } from './objects';
-import { arrayOf, direct, items, terminalField } from './pdfobj';
+import { arrayOf, direct, items, numberOf, terminalField } from './pdfobj';
 import type { FieldKind, FormField, FormValue, FormWidget } from './types';
 
 /** Annotation flag bits (PDF 32000, table 165): Hidden and NoView. */
@@ -210,7 +210,7 @@ export function readFormWidgets(doc: PDFDocument): FormWidgets {
           const entry = widgetOf(index, widget);
           const field = existing ?? fieldOf(widget, kind);
           const object = widget.getObject();
-          const number = object.isIndirect() ? object.asIndirect() : null;
+          const number = numberOf(object);
           const ticked = !existing && (kind === 'checkbox' || kind === 'radio') && widget.getValue() === '';
           const shown = unsettled.has(name) || ticked ? shownState(widget, entry.on) : null;
           field.widgets.push(entry);

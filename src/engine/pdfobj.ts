@@ -1,11 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Small helpers over MuPDF's PDF objects, shared by the redaction (redact.ts) and the resource pruning (prune.ts).
+// Small helpers over MuPDF's PDF objects, shared by the engine's MuPDF-side files.
 import type { PDFDocument, PDFObject } from 'mupdf';
 
 /** Deepest chain of /Parent links or /Kids walked from one node, a guard against loops in damaged files. */
 export const MAX_DEPTH = 64;
 /** Keys that hold replacement text for marked content and structure elements. */
 export const REPLACEMENT_KEYS = ['ActualText', 'Alt', 'E'];
+
+/** Destroys every object, even when one of the destroys throws (the first error is rethrown). */
+export function release(...objects: { destroy(): void }[]): void {
+  let failed: unknown = null;
+  for (const o of objects) {
+    try {
+      o.destroy();
+    } catch (e) {
+      failed ??= e;
+    }
+  }
+  if (failed !== null) throw failed;
+}
 
 /** The object itself when `obj` is a reference to it (a missing entry stays null, which can't be resolved). */
 export const direct = (obj: PDFObject): PDFObject => (obj.isNull() ? obj : obj.resolve());

@@ -2,6 +2,9 @@
 import { test, expect, type Page } from '@playwright/test';
 import { dropFixture, leaveDrag, openFixture } from './helpers';
 
+// The floating PWA messages (offline ready, install hint) are part of what this checks.
+test.use({ serviceWorkers: 'allow' });
+
 /** Chromium has showOpenFilePicker, which Playwright can't see; use the file input path instead. */
 async function forceInputPicker(page: Page) {
   await page.addInitScript(() => {
@@ -29,6 +32,10 @@ test('landing shows the hero, drop zone, chips and footer', async ({ page }) => 
   await expect(page.getByRole('link', { name: 'Host your own copy' })).toHaveAttribute(
     'href',
     'https://github.com/kushalpandya/Leaflet#hosting-your-own-copy',
+  );
+  await expect(page.getByRole('banner').getByRole('link', { name: 'Source code' })).toHaveAttribute(
+    'href',
+    'https://github.com/kushalpandya/Leaflet',
   );
 });
 

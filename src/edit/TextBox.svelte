@@ -1,4 +1,9 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<script lang="ts" module>
+  /** Gesture serials, unique for the tab: drag merge keys must never repeat across mounts. */
+  let serial = 0;
+</script>
+
 <script lang="ts">
   import { flushSync, untrack } from 'svelte';
   import copy from '../app/copy';
@@ -8,9 +13,10 @@
   import { fontKey } from '../text/fonts';
   import { ensureFont } from '../text/fontface';
   import { advance, drawableText, hasGlyphs, type LaidLine } from '../text/layout';
-  import { moveTail, moveTo, resize, select, setText, snapText, startEditing, endEditing } from './actions';
+  import { endEditing, moveTail, moveTo, resize, select, setText, snapText, startEditing } from './actions';
   import { editor, layoutFor, outerSize } from './editor.svelte';
   import { caretIndex, overlapsOthers, prefixWidth } from './edittext';
+  import { DRAG_SLOP } from './gesture';
   import { inputText } from './model.svelte';
 
   type Props = {
@@ -280,7 +286,7 @@
     // Switching windows or tabs keeps the box open for typing on return.
     if (!document.hasFocus()) return;
     const to = e.relatedTarget as Element | null;
-    // The properties panel styles the box being typed in.
+    // The format bar (data-keeps-editing) styles the box being typed in.
     if (to?.closest('[data-keeps-editing]')) return;
     if (editor.editing === obj.id) endEditing();
   }
@@ -317,7 +323,7 @@
     };
   }
 
-  // A newly selected box stays in view (on phones the properties sheet takes room from the pages).
+  // A newly selected box stays in view (on phones the format bar takes room from the pages).
   $effect(() => {
     if (!selected || !box) return;
     const el = box;
@@ -369,22 +375,19 @@
   // Selecting, dragging and resizing.
   type Drag = { pointer: number; startX: number; startY: number; x: number; y: number; width: number; tailX: number; tailY: number; moved: boolean; dyPx: number; key: string; mode: 'move' | 'left' | 'right' | 'tail' };
   let drag: Drag | null = null;
-  let dragSerial = 0;
   /** A drag just ended on this box: the click that follows isn't a tap. */
   let dragged = false;
   /** How the last press started, and whether the box was already selected then. */
   let pressType = 'mouse';
   let wasSelected = false;
   const SIDES = ['left', 'right'] as const;
-  /** Pointer travel before a press counts as a drag, in CSS pixels. */
-  const DRAG_SLOP = 4;
 
   function beginDrag(e: PointerEvent, mode: Drag['mode']) {
     const width = obj.width ?? layout.width;
     const tail = obj.type === 'comment' ? { x: obj.tailX, y: obj.tailY } : { x: 0, y: 0 };
     // Reading the page's form lines now means a drop that ends a drag can snap to them.
     if (mode === 'move' && obj.type === 'text') void session.pageRules(obj.page);
-    drag = { pointer: e.pointerId, startX: e.clientX, startY: e.clientY, x: obj.x, y: obj.y, width, tailX: tail.x, tailY: tail.y, moved: false, dyPx: 0, key: `${mode}:${obj.id}:${++dragSerial}`, mode };
+    drag = { pointer: e.pointerId, startX: e.clientX, startY: e.clientY, x: obj.x, y: obj.y, width, tailX: tail.x, tailY: tail.y, moved: false, dyPx: 0, key: `${mode}:${obj.id}:${++serial}`, mode };
     (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
   }
 
@@ -414,6 +417,8 @@
     beginDrag(e, 'move');
   }
 
+  // Moves, releases and cancels of a handle's gesture bubble up to the box's own handlers (the handle
+  // is captured, so they still arrive at it); only the press is handled here, to start the right one.
   function onhandledown(e: PointerEvent, mode: 'left' | 'right' | 'tail') {
     if (e.button !== 0) return;
     e.stopPropagation();
@@ -608,9 +613,6 @@
         style:pointer-events={armed ? 'none' : undefined}
         aria-hidden="true"
         onpointerdown={(e) => onhandledown(e, side)}
-        {onpointermove}
-        {onpointerup}
-        onpointercancel={onpointerup}
       ></div>
     {/each}
     {#if comment}
@@ -624,9 +626,6 @@
         style:pointer-events={armed ? 'none' : undefined}
         aria-hidden="true"
         onpointerdown={(e) => onhandledown(e, 'tail')}
-        {onpointermove}
-        {onpointerup}
-        onpointercancel={onpointerup}
       ></div>
     {/if}
   {/if}

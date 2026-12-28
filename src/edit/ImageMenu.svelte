@@ -15,7 +15,7 @@
     prepareSignatureFile,
     watchDocument,
   } from './actions';
-  import { anchorPopup } from './typing';
+  import { anchorPopup, menuNavigate, toBody } from './typing';
 
   type Props = {
     /** Another tab edits the document: the button is aria-disabled and opens nothing. */
@@ -141,11 +141,6 @@
     void show(true);
   }
 
-  function move(to: number) {
-    const items = menuItems();
-    items[(to + items.length) % items.length]?.focus();
-  }
-
   function menuKey(e: KeyboardEvent) {
     // Nothing typed in the menu reaches the shortcuts (Delete, R, T and the rest act on the page).
     e.stopPropagation();
@@ -155,17 +150,7 @@
     const here = document.activeElement as HTMLElement | null;
     const row = here?.closest('.row');
     const at = menuItems().indexOf((row?.querySelector<HTMLElement>('[role="menuitem"]') ?? here) as HTMLElement);
-    const keys: Record<string, () => void> = {
-      ArrowDown: () => move(at + 1),
-      ArrowUp: () => move(at - 1),
-      Home: () => move(0),
-      End: () => move(menuItems().length - 1),
-    };
-    const run = keys[e.key];
-    if (run) {
-      e.preventDefault();
-      run();
-    } else if (e.key === 'Tab') {
+    if (!menuNavigate(e, menuItems(), at) && e.key === 'Tab') {
       // A signature and its remove button are one stop apart (the button isn't an item for the arrows);
       // Tab anywhere else leaves the menu.
       const from = e.target as HTMLElement;
@@ -243,15 +228,6 @@
     generation++;
     revoke(signatures);
   });
-
-  /**
-   * Moves the menu to the page's body while it is open: the tool bar is its own stacking context, which on
-   * phones sits under the format bar docked just above it, where the menu opens.
-   */
-  function toBody(el: HTMLElement) {
-    document.body.append(el);
-    return () => el.remove();
-  }
 
   // While open: Escape closes (wherever focus is), and so does a press outside, scrolling or resizing.
   $effect(() => {

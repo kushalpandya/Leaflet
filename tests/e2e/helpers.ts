@@ -111,3 +111,51 @@ export async function scrollToPage(page: Page, n: number): Promise<void> {
     viewer.scrollTop = (el as HTMLElement).offsetTop - 4;
   });
 }
+
+/** A row of Leaflet's `edits` store: what a document's unsaved boxes and form values are stored as. */
+export type StoredEdits = {
+  objects: { id: string; text?: string }[];
+  fields?: { name: string; value: string }[];
+  dirty: boolean;
+  at: number;
+};
+
+/**
+ * What is stored in one IndexedDB store of Leaflet's database, read from the page: the keys for
+ * `recents`, key to row for `edits` (the `recents` rows hold file handles, which can't be returned).
+ * Gives nothing while the app hasn't made the database or the store yet, and never creates either, so
+ * it is safe to poll from the first moment.
+ */
+async function readStore(page: Page, store: 'recents' | 'edits'): Promise<Record<string, unknown>> {
+  return page.evaluate(async (store) => {
+    if (!(await indexedDB.databases()).some((d) => d.name === 'leaflet')) return {};
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('leaflet');
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => resolve(request.result);
+    });
+    try {
+      if (!db.objectStoreNames.contains(store)) return {};
+      return await new Promise<Record<string, unknown>>((resolve, reject) => {
+        const objectStore = db.transaction(store).objectStore(store);
+        const keys = objectStore.getAllKeys();
+        const values = objectStore.getAll();
+        values.onerror = () => reject(values.error);
+        values.onsuccess = () =>
+          resolve(Object.fromEntries(keys.result.map((key, i) => [String(key), store === 'edits' ? values.result[i] : true])));
+      });
+    } finally {
+      db.close();
+    }
+  }, store);
+}
+
+/** The ids of the stored recent documents: for waiting until the open document's entry is stored. */
+export async function storedRecentIds(page: Page): Promise<string[]> {
+  return Object.keys(await readStore(page, 'recents'));
+}
+
+/** The stored edits by document id: for waiting until an edit is written before a reload or a second tab. */
+export async function storedEdits(page: Page): Promise<Record<string, StoredEdits>> {
+  return (await readStore(page, 'edits')) as Record<string, StoredEdits>;
+}

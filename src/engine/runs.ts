@@ -7,10 +7,10 @@
 // text (boxes and colours). The grouping, spacing, alignment and colour rules are pure functions over plain data.
 import { Buffer, ColorSpace, Device, DocumentWriter, Font, Matrix, Text, type PDFDocument, type PDFObject } from 'mupdf';
 import { fontInfo, type FontFamilyId } from '../text/fonts';
-import { direct, numberOf, subtypeOf } from './pdfobj';
+import { direct, numberOf, release, subtypeOf } from './pdfobj';
 import { renderPage } from './render';
 import { sha256Hex } from './sha256';
-import type { EmbeddedFont, PageRuns, TextAnchor, TextRun } from './types';
+import { PAGE_GLYPHS_MAX, type EmbeddedFont, type PageRuns, type TextAnchor, type TextRun } from './types';
 
 /** Runs at most this wide between one glyph's advance end and the next origin (em), ... */
 export const RUN_GAP_EM = 1;
@@ -30,8 +30,6 @@ export const FONT_DEPTH = 8;
 export const CANDIDATES_MAX = 8;
 /** At most this many characters in one font's map. */
 export const MAP_GLYPHS_MAX = 4096;
-/** The most glyphs read from one page (a hostile page stays cheap). */
-export const PAGE_GLYPHS_MAX = 200_000;
 /** The most glyph ids one outline request may name. */
 export const OUTLINES_MAX = 4096;
 /** A target sits this far above the baseline (em). */
@@ -51,19 +49,6 @@ export const PROGRAM_MAX = 16 * 1024 * 1024;
 export const FONTS_MAX = 64;
 /** Float noise allowed in comparisons. */
 const EPS = 1e-9;
-
-/** Destroys every object, even when one of the destroys throws. */
-function release(...objects: { destroy(): void }[]): void {
-  let failed: unknown = null;
-  for (const o of objects) {
-    try {
-      o.destroy();
-    } catch (e) {
-      failed ??= e;
-    }
-  }
-  if (failed !== null) throw failed;
-}
 
 // ---------------------------------------------------------------------------------------------------------------
 // Pure helpers
@@ -454,6 +439,8 @@ export class TextFonts {
   readonly mapped = new Set<number>();
   othersMapped = false;
   indexed = false;
+  /** Every page past the first 300 has had its fonts made known (the last resort of `fontFor`). */
+  fullyIndexed = false;
 
   constructor(readonly doc: PDFDocument) {}
 
@@ -577,7 +564,8 @@ function indexAll(fonts: TextFonts): void {
 /**
  * The `Font` for a program id, made once from its bytes in this document; null when the id isn't in it. A fresh session
  * (an id from stored edits) knows the programs of the first 300 pages; with `page` (0-based, the edited line's own page)
- * a miss also makes that page's reusable programs known, so a font used only past page 300 is found too.
+ * a miss also makes that page's reusable programs known, so a font used only past page 300 is found too; a last miss
+ * makes every later page's known (once), for a program another page past 300 offered.
  */
 export function fontFor(fonts: TextFonts, id: string, page?: number): Font | null {
   const made = fonts.loaded.get(id);
@@ -592,6 +580,19 @@ export function fontFor(fonts: TextFonts, id: string, page?: number): Font | nul
       for (const entry of pageFontEntries(fonts, page)) programOf(fonts, entry);
     } catch {
       // A page that can't be read has no fonts here.
+    }
+    program = fonts.programs.get(id);
+  }
+  if (!program && !fonts.fullyIndexed) {
+    // The id may name a program an earlier session found on a page of its own past the 300th (a name two subsets
+    // share is offered across pages): walk the remaining pages' font dictionaries, once, on this rare miss.
+    fonts.fullyIndexed = true;
+    for (let i = SCAN_PAGES, n = fonts.doc.countPages(); i < n; i++) {
+      try {
+        for (const entry of pageFontEntries(fonts, i)) programOf(fonts, entry);
+      } catch {
+        // A page that can't be read has no fonts here.
+      }
     }
     program = fonts.programs.get(id);
   }

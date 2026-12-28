@@ -3,14 +3,11 @@ import { test, expect, type BrowserContext, type Page, type TestInfo } from '@pl
 import { PDFDocument } from 'mupdf';
 import { readForm } from '../../src/engine/forms';
 import type { FormValue } from '../../src/engine/types';
-import { captureSaves, openBytes, openFixture, savedBytes, scrollToPage } from './helpers';
+import { captureSaves, openBytes, openFixture, savedBytes, scrollToPage, storedEdits } from './helpers';
 
 // Filling a form on the page. form.pdf (A4, see the comment above `form()` in tests/fixtures/make.ts) has
 // name, notes, zip, agree, size (S and L), color, fruit and shared on page 1, and fields left as drawn:
 // fixed, sig, push, hidden, multi. Values are read through the test hook; every change goes through the UI.
-
-// "Ready to work offline" and the install hint come and go above the pages, which would move what is measured.
-test.use({ serviceWorkers: 'block' });
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('leaflet.installHintDismissed', 'true'));
@@ -56,6 +53,10 @@ async function fillEverything(page: Page): Promise<void> {
   await control(page, 'color').selectOption({ label: 'Blue' });
   await control(page, 'fruit').selectOption({ label: 'Pear' });
 }
+
+/** The form values stored with the open document's edits, by field name: what a reload or a second tab reads. */
+const storedValues = async (page: Page) =>
+  Object.fromEntries(Object.values(await storedEdits(page)).flatMap((e) => e.fields ?? []).map((f) => [f.name, f.value]));
 
 const FILLED = {
   name: 'Ada Lovelace',
@@ -289,7 +290,7 @@ test('radio buttons are named by their state, and a list can be cleared', async 
 test('values survive a reload', async ({ page }) => {
   await openForm(page);
   await fillEverything(page);
-  await page.waitForTimeout(700);
+  await expect.poll(() => storedValues(page)).toEqual(FILLED);
   await page.reload();
   await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
   await expect.poll(() => values(page)).toEqual(FILLED);
@@ -532,7 +533,7 @@ test.describe('two tabs', () => {
   test('a second tab shows the values with inert controls', async ({ page, context }) => {
     await openForm(page);
     await control(page, 'name').fill('Typed in the first tab');
-    await page.waitForTimeout(700);
+    await expect.poll(async () => (await storedValues(page)).name).toBe('Typed in the first tab');
     const other = await secondTab(context, page.url());
     await expect(other.getByText('This document is open for editing in another tab.')).toBeVisible();
     await expect(other.locator('.layer').first()).toHaveAttribute('inert');

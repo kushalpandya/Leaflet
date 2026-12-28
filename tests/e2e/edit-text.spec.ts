@@ -10,8 +10,6 @@ import { captureSaves, openFixture, savedBytes } from './helpers';
 // embedded fonts that hold only the characters the page draws. The model and the runs are read through the test hooks
 // (positions in points); every change goes through the UI. The saved file is read in Node.
 
-test.use({ serviceWorkers: 'block' });
-
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('leaflet.installHintDismissed', 'true'));
   await captureSaves(page);

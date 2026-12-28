@@ -1,10 +1,16 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<script lang="ts" module>
+  /** Gesture serials, unique for the tab: drag merge keys (and the resize start cache kept under them) must never repeat across mounts. */
+  let serial = 0;
+</script>
+
 <script lang="ts">
   import copy from '../app/copy';
   import type { Corner } from '../engine/geometry';
   import type { RedactObject } from '../engine/types';
-  import { moveTo, resizeRedaction, select } from './actions';
+  import { endGesture, moveTo, resizeRedaction, select } from './actions';
   import { editor } from './editor.svelte';
+  import { CORNERS, DRAG_SLOP, activateKey } from './gesture';
   import { redactLook } from './redactLook';
   import { focusOnRemoval } from './removal';
 
@@ -36,12 +42,8 @@
   // Selecting, dragging and resizing: one gesture, one merge key, one step to undo.
   type Drag = { pointer: number; startX: number; startY: number; moved: boolean; key: string; mode: 'move' | Corner; x: number; y: number };
   let drag: Drag | null = null;
-  let serial = 0;
   /** A drag just ended on this box: the click that follows isn't a tap. */
   let dragged = false;
-  /** Pointer travel before a press counts as a drag, in CSS pixels. */
-  const DRAG_SLOP = 4;
-  const CORNERS: Corner[] = ['nw', 'ne', 'sw', 'se'];
 
   function begin(e: PointerEvent, mode: Drag['mode']) {
     drag = {
@@ -105,6 +107,7 @@
     const d = drag;
     if (!d || e.pointerId !== d.pointer) return;
     drag = null;
+    endGesture();
     editor.dragging = false;
     dragged = d.moved;
   }
@@ -121,10 +124,7 @@
 
   // Enter or Space on the focused box selects it (focusing already did): nothing more happens, and Space doesn't scroll the page.
   function onkeydown(e: KeyboardEvent) {
-    if (e.target === box && (e.key === 'Enter' || e.key === ' ')) {
-      e.preventDefault();
-      select(obj.id);
-    }
+    activateKey(e, box, () => select(obj.id));
   }
 
   // When the box goes away with focus on it (Delete), focus goes to the viewer, never to another object.

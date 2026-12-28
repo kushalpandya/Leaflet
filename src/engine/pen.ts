@@ -4,6 +4,7 @@
 // can join them.
 import { ITEM_MIN } from './geometry';
 import { penRadius } from './ink';
+import { roundTo } from './numbers';
 import type { PenObject } from './types';
 
 /** One stroke in page view space: `[x, y, pressure]` points. */
@@ -44,11 +45,6 @@ export function limitPoints(points: ViewStroke, max: number): ViewStroke {
   return out;
 }
 
-const round = (n: number, places: number) => {
-  const f = 10 ** places;
-  return Math.round(n * f) / f;
-};
-
 /** The box around bounds padded by `pad`: each side at least `ITEM_MIN`, the bounds centred in it. */
 function boxOf(minX: number, minY: number, maxX: number, maxY: number, pad: number) {
   const width = Math.max(ITEM_MIN, maxX - minX + 2 * pad);
@@ -85,7 +81,7 @@ export function penGeometry(
     width,
     height,
     strokes: strokes.map((stroke) => ({
-      points: stroke.map(([px, py, p]) => [round((px - x) / width, 4), round((py - y) / height, 4), round(p, 2)] as [number, number, number]),
+      points: stroke.map(([px, py, p]) => [roundTo((px - x) / width, 4), roundTo((py - y) / height, 4), roundTo(p, 2)] as [number, number, number]),
     })),
   };
 }
@@ -132,7 +128,7 @@ export function growPen(
     return penGeometry([...viewStrokes(o), stroke], style);
   }
   const { x, y, width, height } = o;
-  const added = { points: stroke.map(([px, py, p]) => [round((px - x) / width, 4), round((py - y) / height, 4), round(p, 2)] as [number, number, number]) };
+  const added = { points: stroke.map(([px, py, p]) => [roundTo((px - x) / width, 4), roundTo((py - y) / height, 4), roundTo(p, 2)] as [number, number, number]) };
   return { x, y, width, height, strokes: [...o.strokes, added] };
 }
 

@@ -3,7 +3,7 @@ import { test, expect, type Page, type TestInfo } from '@playwright/test';
 import { PDFDocument } from 'mupdf';
 import type { TextObject } from '../../src/engine/types';
 import { layoutText } from '../../src/text/layout';
-import { captureSaves, openBytes, openFixture, savedBytes, scrollToPage } from './helpers';
+import { captureSaves, openBytes, openFixture, savedBytes, scrollToPage, storedRecentIds } from './helpers';
 
 test.beforeEach(async ({ page }) => {
   await captureSaves(page);
@@ -117,6 +117,7 @@ test('a saved file reopens with live boxes in a fresh browser', async ({ page, b
 });
 
 test('a rotated page restores where it was', async ({ page, browser }, info) => {
+  test.skip(info.project.name !== 'chromium', 'engine-independent; record.test.ts and the all-browser reopen test above cover it');
   await savedFileReopens(page, browser, info, 'rotated.pdf');
 });
 
@@ -135,8 +136,7 @@ test('stored unsaved edits win over the record', async ({ page, browser }, info)
     await rendered(other);
     await expect(boxes(other)).toHaveCount(2);
     // Stored first, so the reload finds the document.
-    await expect.poll(() => other.evaluate(async () => (await indexedDB.databases()).length)).toBeGreaterThan(0);
-    await other.waitForTimeout(500);
+    await expect.poll(async () => (await storedRecentIds(other)).length).toBe(1);
     await boxes(other).filter({ hasText: 'Fresh two' }).focus();
     await other.keyboard.press('Delete');
     await expect(boxes(other)).toHaveCount(1);
@@ -235,6 +235,7 @@ test('boxes on two pages with fixed widths and fallback fonts reopen alike', asy
 });
 
 test('boxes on a page whose box does not start at the origin reopen alike', async ({ page, browser }, info) => {
+  test.skip(info.project.name !== 'chromium', 'engine-independent; record.test.ts and the all-browser reopen test above cover it');
   await geometryReopens(page, browser, info, 'offset.pdf', [0], { wrap: { x: 20, y: 40 }, greek: { x: 20, y: 160 } });
 });
 

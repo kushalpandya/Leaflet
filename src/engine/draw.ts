@@ -7,7 +7,9 @@ import { advance, drawableText, hasGlyphs, type Layout } from '../text/layout';
 import { itemMatrix } from './geometry';
 import { inkOutlines, penOutlines } from './ink';
 import { blends, markupPolygons } from './markup';
+import { fixed } from './numbers';
 import { commentHeight, layoutOf, textOrigin } from './objects';
+import { contentStreams, copyOf, readAll } from './pdfobj';
 import { pageGeometry, writeRecord } from './record';
 import { sha256Hex } from './sha256';
 import { arrowHeadSegments, bubbleSegments, BUBBLE_LINE, lineSegments, MITER_LIMIT, segmentsToPdf, shapeSegments } from './shapes';
@@ -31,11 +33,14 @@ export function invert([a, b, c, d, e, f]: Matrix): Matrix {
   return [ia, ib, ic, id, -e * ia - f * ic, -e * ib - f * id];
 }
 
-/** A number for a content stream: at most 4 decimals, no exponent, no negative zero. */
-export function num(n: number): string {
-  const r = Math.round(n * 10_000) / 10_000;
-  return r === 0 ? '0' : String(r);
-}
+/** A number for a content stream: at most 4 decimals, no exponent. */
+export const num = (n: number): string => fixed(n, 4);
+
+/** `cm` with the matrix's numbers to 6 decimals. */
+const cmOp = (m: Matrix): string => `${m.map((n) => fixed(n, 6)).join(' ')} cm`;
+
+/** The matrix of an object drawn in its own points: scaled by 1 overall, placed on the page as the item is, then to user space. */
+const sizedMatrix = (o: Parameters<typeof itemMatrix>[0], toUser: Matrix): Matrix => concat(concat([1 / o.width, 0, 0, 1 / o.height, 0, 0], itemMatrix(o)), toUser);
 
 /** A PDF string: literal when it is printable ASCII, else UTF-16BE hex with a byte order mark. */
 function pdfString(s: string): string {
@@ -230,21 +235,14 @@ function embedOwn(doc: PDFDocument, used: Map<string, { font: Font; glyphs: Embe
 /** The page's own resources dictionary: a shallow copy of the inherited one, so adding to it never changes resources shared with (or inherited by) other pages. */
 export function ownResources(doc: PDFDocument, page: PDFObject): PDFObject {
   // A page with no resources anywhere (a damaged file) gets an empty dictionary.
-  const entry = page.getInheritable('Resources');
-  const inherited = entry.isNull() ? entry : entry.resolve();
-  const resources = doc.newDictionary();
-  if (inherited.isDictionary()) inherited.forEach((v, k) => resources.put(k, v));
+  const resources = copyOf(doc, page.getInheritable('Resources'));
   page.put('Resources', resources);
   return resources;
 }
 
 /** `resources`' own copy of its sub-dictionary `key` (/Font or /XObject), for the same reason. */
 function ownDictionary(doc: PDFDocument, resources: PDFObject, key: string): PDFObject {
-  const dict = doc.newDictionary();
-  const entry = resources.get(key);
-  // A missing entry is null, which can't be resolved.
-  const old = entry.isNull() ? entry : entry.resolve();
-  if (old.isDictionary()) old.forEach((v, k) => dict.put(k, v));
+  const dict = copyOf(doc, resources.get(key));
   resources.put(key, dict);
   return dict;
 }
@@ -310,26 +308,11 @@ export function stackBalance(b: Uint8Array): { excess: number; open: number } {
 
 /** The decoded bytes of every content stream, in order, joined by new lines. Null if one can't be read. */
 function contentBytes(streams: PDFObject[]): Uint8Array | null {
-  const chunks: Uint8Array[] = [];
   try {
-    for (const s of streams) {
-      const buf = s.readStream();
-      try {
-        chunks.push(buf.asUint8Array().slice(), new Uint8Array([10]));
-      } finally {
-        buf.destroy();
-      }
-    }
+    return readAll(streams);
   } catch {
     return null;
   }
-  const out = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
-  let at = 0;
-  for (const c of chunks) {
-    out.set(c, at);
-    at += c.length;
-  }
-  return out;
 }
 
 /** The font's PostScript name (name ID 6) from a TrueType or OpenType file, or null. */
@@ -365,7 +348,7 @@ export function postScriptName(ttf: Uint8Array): string | null {
   }
 }
 
-/** What a tagged PDF's reading structure calls each kind of object. */
+/** Alternate text of a picture and of a signature in a tagged PDF. */
 const ALT_IMAGE = 'Image';
 const ALT_SIGNATURE = 'Signature';
 
@@ -374,13 +357,6 @@ function tagItemOf(obj: PageObject): TagItem | null {
   if (obj.type === 'text' || obj.type === 'comment') return { id: obj.id, role: 'P' };
   if (obj.type !== 'image' && obj.type !== 'ink') return null;
   return { id: obj.id, role: 'Figure', alt: obj.type === 'ink' || obj.signature ? ALT_SIGNATURE : ALT_IMAGE };
-}
-
-/** `n` to `digits` decimals, as `num`. */
-function fixed(n: number, digits: number): string {
-  const k = 10 ** digits;
-  const r = Math.round(n * k) / k;
-  return r === 0 ? '0' : String(r);
 }
 
 /**
@@ -416,14 +392,15 @@ function imageMatrix(o: ImageObject, toUser: Matrix): Matrix {
   return concat(concat([1, 0, 0, -1, 0, 1], itemMatrix(o)), toUser);
 }
 
-/** Ink as `q <cm> <colour> <polygons> f Q`: the shared outlines, in item points, turned into user space by `cm`. */
-function inkOps(o: InkObject, toUser: Matrix): string[] {
-  const local: Matrix = [1 / o.width, 0, 0, 1 / o.height, 0, 0];
-  const cm = concat(concat(local, itemMatrix(o)), toUser);
-  const paths = inkOutlines(o)
+/** The polygons as closed subpaths (`m l ... h`, 2 decimals) in the current coordinate system. */
+const polygonPaths = (polys: [number, number][][]): string[] =>
+  polys
     .filter((poly) => poly.length > 0)
     .map((poly) => poly.map(([x, y], i) => `${fixed(x, 2)} ${fixed(y, 2)} ${i === 0 ? 'm' : 'l'}`).join(' ') + ' h');
-  return ['q', `${cm.map((n) => fixed(n, 6)).join(' ')} cm`, fill(o.color), ...paths, 'f', 'Q'];
+
+/** Ink as `q <cm> <colour> <polygons> f Q`: the shared outlines, in item points, turned into user space by `cm`. */
+function inkOps(o: InkObject, toUser: Matrix): string[] {
+  return ['q', cmOp(sizedMatrix(o, toUser)), fill(o.color), ...polygonPaths(inkOutlines(o)), 'f', 'Q'];
 }
 
 /**
@@ -432,11 +409,9 @@ function inkOps(o: InkObject, toUser: Matrix): string[] {
  * with the shared mitre limit; `B` strokes and fills when the shape has a fill.
  */
 function shapeOps(o: ShapeObject, toUser: Matrix): string[] {
-  const local: Matrix = [1 / o.width, 0, 0, 1 / o.height, 0, 0];
-  const cm = concat(concat(local, itemMatrix(o)), toUser);
   return [
     'q',
-    `${cm.map((n) => fixed(n, 6)).join(' ')} cm`,
+    cmOp(sizedMatrix(o, toUser)),
     `${num(o.thickness)} w`,
     '0 j',
     `${MITER_LIMIT} M`,
@@ -450,7 +425,7 @@ function shapeOps(o: ShapeObject, toUser: Matrix): string[] {
 
 /** A line as `q <cm> <width> w 0 J <colour> <shaft> S Q`, and for an arrow its head, a closed triangle filled in the stroke colour. The path is in view space. */
 function lineOps(o: LineObject, toUser: Matrix): string[] {
-  const ops = ['q', `${toUser.map((n) => fixed(n, 6)).join(' ')} cm`, `${num(o.thickness)} w`, '0 J', stroke(o.stroke), ...segmentsToPdf(lineSegments(o)), 'S'];
+  const ops = ['q', cmOp(toUser), `${num(o.thickness)} w`, '0 J', stroke(o.stroke), ...segmentsToPdf(lineSegments(o)), 'S'];
   if (o.arrow) ops.push(fill(o.stroke), ...segmentsToPdf(arrowHeadSegments(o)), 'f');
   return [...ops, 'Q'];
 }
@@ -458,22 +433,14 @@ function lineOps(o: LineObject, toUser: Matrix): string[] {
 /** `/<gs> gs` lines for an object that blends: the name of the page's Multiply graphics state, or none. */
 const useState = (gs: string | null): string[] => (gs ? [`/${gs} gs`] : []);
 
-/** Fills the polygons (`m l ... h`, 2 decimals) in the current coordinate system. */
-const polygonPaths = (polys: [number, number][][]): string[] =>
-  polys
-    .filter((poly) => poly.length > 0)
-    .map((poly) => poly.map(([x, y], i) => `${fixed(x, 2)} ${fixed(y, 2)} ${i === 0 ? 'm' : 'l'}`).join(' ') + ' h');
-
 /** A pen or highlighter as `q [/<gs> gs] <cm> <colour> <polygons> f Q`: ink's drawing with the pen's radius, and Multiply for a highlighter. One fill, so a group's strokes never darken where they cross. */
 function penOps(o: PenObject, toUser: Matrix, gs: string | null): string[] {
-  const local: Matrix = [1 / o.width, 0, 0, 1 / o.height, 0, 0];
-  const cm = concat(concat(local, itemMatrix(o)), toUser);
-  return ['q', ...useState(o.highlighter ? gs : null), `${cm.map((n) => fixed(n, 6)).join(' ')} cm`, fill(o.color), ...polygonPaths(penOutlines(o)), 'f', 'Q'];
+  return ['q', ...useState(o.highlighter ? gs : null), cmOp(sizedMatrix(o, toUser)), fill(o.color), ...polygonPaths(penOutlines(o)), 'f', 'Q'];
 }
 
 /** A text mark as `q [/<gs> gs] <toUser cm> <colour> <polygons in view space> f Q`: a highlight blends with Multiply, an underline or strike-out is solid. */
 function markupOps(o: MarkupObject, toUser: Matrix, gs: string | null): string[] {
-  return ['q', ...useState(o.kind === 'highlight' ? gs : null), `${toUser.map((n) => fixed(n, 6)).join(' ')} cm`, fill(o.color), ...polygonPaths(markupPolygons(o)), 'f', 'Q'];
+  return ['q', ...useState(o.kind === 'highlight' ? gs : null), cmOp(toUser), fill(o.color), ...polygonPaths(markupPolygons(o)), 'f', 'Q'];
 }
 
 /** A comment's bubble as `q <toUser cm> 1 w 0 j <text colour> RG <fill> rg <path in view space> B Q`. */
@@ -481,7 +448,7 @@ function bubbleOps(o: CommentObject, layout: Layout, toUser: Matrix): string[] {
   const box = { x: o.x, y: o.y, width: o.width, height: commentHeight(o, layout) };
   return [
     'q',
-    `${toUser.map((n) => fixed(n, 6)).join(' ')} cm`,
+    cmOp(toUser),
     `${num(BUBBLE_LINE)} w`,
     '0 j',
     stroke(o.color),
@@ -500,27 +467,11 @@ function multiplyState(doc: PDFDocument): PDFObject {
 }
 
 /**
- * Draws `objects` into `doc`'s pages. Each page that has objects keeps its content streams
- * untouched; its /Contents becomes an array: a stream of `q`s, the original streams, then a stream
- * that first restores the graphics state to the page's initial state (balancing any `q` the original
- * leaves open, and with one extra `q` for every unmatched `Q`) and then draws, itself in `q ... Q`,
- * each object as `/Leaflet <</Id (id)>> BDC ... EMC` around its text (and, when underlined, its
- * underline rectangles), its picture (`q <cm> /LeafletImg<n> Do Q`), its ink (filled outlines), or
- * its shape or line (stroked, and filled, vector paths), its pen or mark (filled polygons, a
- * highlighter or highlight with the Multiply blend state, see `blends`) or its comment (a bubble path, then
- * text); in a tagged PDF also inside `/P <</MCID n>> BDC ... EMC` (`/Figure` for pictures and ink),
- * one element of the reading structure per object, see structure.ts, except shapes, lines, pens and
- * marks, which are `/Artifact BMC ... EMC` and have none (a comment's bubble is an artifact, its text a `/P`). `fonts` holds a MuPDF Font per
- * `fontKey` (see fontsFor); they are added once each, subset to the glyphs used. `images` holds the
- * encoded bytes of every picture by hash (a missing one throws `missing-image:<hash>`); each is
- * added once as an image XObject, however often it is placed. Each page also gets a record of its
- * objects, of the XObject names it added and of the two added streams (see record.ts), so a later
- * open can take the drawing out again. `tag` false draws untagged even in a tagged PDF (see
- * saveWithObjects); `record` false writes no record on any page (the items are then ordinary content, as the
- * ones a redaction cuts are). Redaction and whiteout boxes in `objects` are ignored: redact.ts applies them.
- * `embedded` holds a `Font` per font program id of the document (see runs.ts `fontFor`): an edited line in glyphs mode
- * (see `textLayout`) is drawn in it, added once per save with a /ToUnicode and named `LeafletE<n>` on the page; one
- * whose id is missing throws `missing-font:<id>`.
+ * Draws `objects` into `doc`'s pages as ordinary page content (see "Drawing on save" in AGENTS.md). `fonts` (by
+ * `fontKey`) and `images` (bytes by hash) come from the client; a missing picture throws `missing-image:<hash>`.
+ * `tag` false draws untagged even in a tagged PDF, `record` false writes no edit record. `embedded` holds the
+ * document's own `Font`s by program id for edited lines in glyphs mode; a missing one throws `missing-font:<id>`.
+ * Redact and whiteout boxes in `objects` are ignored.
  */
 export function drawObjects(
   doc: PDFDocument,
@@ -586,10 +537,7 @@ export function drawObjects(
  * Returns the bytes of the two added streams, which the record fingerprints.
  */
 export function appendContent(doc: PDFDocument, pageObj: PDFObject, ops: string[]): { before: Uint8Array; after: Uint8Array } {
-  const old = pageObj.get('Contents');
-  const streams: PDFObject[] = [];
-  if (old.isArray()) old.forEach((s) => streams.push(s));
-  else if (!old.isNull()) streams.push(old);
+  const streams = contentStreams(pageObj);
   const bytes = contentBytes(streams);
   const { excess, open } = bytes ? stackBalance(bytes) : { excess: 0, open: 0 };
 

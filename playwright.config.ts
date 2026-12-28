@@ -11,6 +11,9 @@ export default defineConfig({
   use: {
     baseURL: 'http://127.0.0.1:4173',
     trace: 'on-first-retry',
+    // The precache (about 17 MB) and "Ready to work offline" would add load and move what layout tests
+    // measure; offline.spec.ts and network.spec.ts allow the worker, as they test it.
+    serviceWorkers: 'block',
   },
   webServer: {
     // --bypass-lock: Vite's preview lock would otherwise refuse to start beside another preview server.

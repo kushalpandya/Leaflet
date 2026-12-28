@@ -2,16 +2,14 @@
 // Prunes a document's resources to what its content uses, so originals a redaction replaced (forms and pictures
 // that shared or inherited /Resources still list) drop out of the saved file. Worker side, on the save's copy.
 import type { PDFDocument, PDFObject } from 'mupdf';
-import { contentNames } from './content';
+import { contentNames, type ContentNames } from './content';
 import { ownResources } from './draw';
 import { contentStreams, copyOf, direct, items, MAX_DEPTH, numberOf, readAll, subtypeOf } from './pdfobj';
 
-type Used = { xobjects: Set<string>; properties: Set<string>; patterns: Set<string>; states: Set<string>; complete: boolean };
-
-/** The resource kinds pruned, with the names in `Used` that keep an entry. */
+/** The resource kinds pruned, with the names in `ContentNames` that keep an entry. */
 const PRUNED = [['XObject', 'xobjects'], ['Properties', 'properties'], ['Pattern', 'patterns'], ['ExtGState', 'states']] as const;
 
-/** True when `stream` draws with whoever uses it's resources: it has no /Resources of its own. */
+/** True when `stream` draws with the resources of whoever uses it: it has no /Resources of its own. */
 const borrows = (stream: PDFObject): boolean => !direct(direct(stream).get('Resources')).isDictionary();
 
 /** A form XObject (as stored: only a reference is a stream). */
@@ -35,8 +33,8 @@ function softMaskGroup(state: PDFObject): PDFObject | null {
  * they use from `resources` that has no /Resources of its own (it draws with these), the names those use too.
  * `complete` is false when anything couldn't be read.
  */
-function usedNames(streams: PDFObject[], resources: PDFObject, seen = new Set<number>(), depth = 0): Used {
-  const used: Used = { xobjects: new Set(), properties: new Set(), patterns: new Set(), states: new Set(), complete: true };
+function usedNames(streams: PDFObject[], resources: PDFObject, seen = new Set<number>(), depth = 0): ContentNames {
+  const used: ContentNames = { xobjects: new Set(), properties: new Set(), patterns: new Set(), states: new Set(), complete: true };
   let bytes: Uint8Array;
   try {
     bytes = readAll(streams);
@@ -75,6 +73,14 @@ function usedNames(streams: PDFObject[], resources: PDFObject, seen = new Set<nu
   return used;
 }
 
+/** The glyph procedures of a Type 3 font, as stored. */
+function charProcs(font: PDFObject): PDFObject[] {
+  const out: PDFObject[] = [];
+  const list = direct(font.get('CharProcs'));
+  if (list.isDictionary()) list.forEach((proc) => out.push(proc));
+  return out;
+}
+
 /** Streams that draw with the resources of whoever uses them, not their own: the glyph procedures of Type 3 fonts with no /Resources, listed in `resources`. */
 function type3Procedures(resources: PDFObject): PDFObject[] {
   const out: PDFObject[] = [];
@@ -83,8 +89,7 @@ function type3Procedures(resources: PDFObject): PDFObject[] {
   fonts.forEach((ref) => {
     const font = direct(ref);
     if (!font.isDictionary() || subtypeOf(font) !== 'Type3' || direct(font.get('Resources')).isDictionary()) return;
-    const procs = direct(font.get('CharProcs'));
-    if (procs.isDictionary()) procs.forEach((proc) => out.push(proc));
+    out.push(...charProcs(font));
   });
   return out;
 }
@@ -109,7 +114,7 @@ function appearances(page: PDFObject): PDFObject[] {
 }
 
 /** `resources` with its /XObject, /Properties, /Pattern and /ExtGState cut to the names in `used` (as new dictionaries). */
-function pruneTo(doc: PDFDocument, resources: PDFObject, used: Used): void {
+function pruneTo(doc: PDFDocument, resources: PDFObject, used: ContentNames): void {
   for (const [key, names] of PRUNED) {
     const list = direct(resources.get(key));
     if (list.isDictionary()) resources.put(key, copyOf(doc, list, (name) => used[names].has(name)));
@@ -158,9 +163,7 @@ class Pruner {
     each('Font', (ref) => {
       const font = direct(ref);
       if (!font.isDictionary() || subtypeOf(font) !== 'Type3' || !direct(font.get('Resources')).isDictionary() || this.seen(ref)) return;
-      const procs: PDFObject[] = [];
-      const list = direct(font.get('CharProcs'));
-      if (list.isDictionary()) list.forEach((proc) => procs.push(proc));
+      const procs = charProcs(font);
       const own = copyOf(this.doc, font.get('Resources'));
       font.put('Resources', own);
       this.prune(numberOf(ref), procs, own);

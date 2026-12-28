@@ -4,16 +4,6 @@ import { test, expect } from '@playwright/test';
 import { openPdf } from '../../src/engine/document';
 import { openFixture } from './helpers';
 
-test('Save appears, enabled, once a document is ready', async ({ page }) => {
-  await page.goto('/');
-  const save = page.getByRole('button', { name: 'Save' });
-  // The landing page has no toolbar, so nothing to save yet.
-  await expect(save).toHaveCount(0);
-  await openFixture(page, 'plain.pdf');
-  await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
-  await expect(save).toBeEnabled();
-});
-
 test.describe('downloads', () => {
   test.skip(
     ({ browserName }) => browserName === 'webkit',

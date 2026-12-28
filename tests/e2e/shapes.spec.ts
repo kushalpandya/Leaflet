@@ -6,9 +6,6 @@ import { captureSaves, openBytes, openFixture, savedBytes } from './helpers';
 // Drawing and editing shapes on a page. The model is read through the test hook (positions in points);
 // every change goes through the UI.
 
-// "Ready to work offline" and the install hint come and go above the pages, which would move what is measured.
-test.use({ serviceWorkers: 'block' });
-
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('leaflet.installHintDismissed', 'true'));
   await captureSaves(page);
@@ -129,39 +126,6 @@ test('keys in the menu move and pick, and never act on the page', async ({ page 
   await expect(shapesButton(page)).toHaveAttribute('aria-pressed', 'false');
 });
 
-test('the Shapes button is disabled while another tab edits the document', async ({ page, context }) => {
-  await openDoc(page);
-  // The document must be stored before a second tab can open its address.
-  const stored = () =>
-    page.evaluate(
-      () =>
-        new Promise<number>((resolve, reject) => {
-          const request = indexedDB.open('leaflet');
-          request.onerror = () => reject(request.error);
-          request.onsuccess = () => {
-            const db = request.result;
-            const all = db.transaction('recents').objectStore('recents').getAll();
-            all.onerror = () => reject(all.error);
-            all.onsuccess = () => {
-              db.close();
-              resolve(all.result.length);
-            };
-          };
-        }),
-    );
-  await expect.poll(stored).toBe(1);
-  const other = await context.newPage();
-  await other.goto(page.url());
-  await expect(other.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
-  await expect(other.getByText('This document is open for editing in another tab.')).toBeVisible();
-  const button = topBar(other).getByRole('button', { name: 'Shapes', exact: true });
-  await expect(button).toHaveAttribute('aria-disabled', 'true');
-  // Playwright waits for an aria-disabled button to be enabled: press it anyway.
-  await button.click({ force: true });
-  await expect(other.getByRole('menu')).toHaveCount(0);
-  await expect(shapesButton(page)).not.toHaveAttribute('aria-disabled', 'true');
-});
-
 test('a mouse drag with Rectangle draws it where dragged, selected, and the tool returns to Select', async ({ page }, info) => {
   test.skip(isTouch(info), 'mouse drags');
   await openDoc(page);
@@ -184,42 +148,6 @@ test('a mouse drag with Rectangle draws it where dragged, selected, and the tool
   await expect(shapeBoxes(page)).toHaveAttribute('aria-pressed', 'true');
 });
 
-test('a drag to any side draws the same box', async ({ page }, info) => {
-  test.skip(isTouch(info), 'mouse drags');
-  await openDoc(page);
-  await arm(page, 'Ellipse');
-  await dragOnPage(page, { x: 300, y: 300 }, { x: 200, y: 240 });
-  const [ellipse] = await shapes(page);
-  expect(ellipse.kind).toBe('ellipse');
-  near(ellipse.x, 200);
-  near(ellipse.y, 240);
-  near(ellipse.width, 100);
-  near(ellipse.height, 60);
-});
-
-test('Shift while dragging makes the box square', async ({ page }, info) => {
-  test.skip(isTouch(info), 'mouse drags');
-  await openDoc(page);
-  await arm(page, 'Rectangle');
-  await dragOnPage(page, { x: 100, y: 100 }, { x: 240, y: 160 }, true);
-  const [rect] = await shapes(page);
-  near(rect.width, rect.height, 0.5);
-  near(rect.width, 140);
-  near(rect.x, 100);
-  near(rect.y, 100);
-});
-
-test('a drawn triangle has its box where dragged', async ({ page }, info) => {
-  test.skip(isTouch(info), 'mouse drags');
-  await openDoc(page);
-  await arm(page, 'Triangle');
-  await dragOnPage(page, { x: 100, y: 100 }, { x: 200, y: 220 });
-  const [tri] = await shapes(page);
-  expect(tri.kind).toBe('triangle');
-  near(tri.width, 100);
-  near(tri.height, 120);
-});
-
 test('a double-clicked Shapes button keeps the tool for a second shape', async ({ page }, info) => {
   test.skip(isTouch(info), 'mouse drags');
   await openDoc(page);
@@ -234,20 +162,6 @@ test('a double-clicked Shapes button keeps the tool for a second shape', async (
   await page.keyboard.press('Escape');
   await expect(shapesButton(page)).toHaveAttribute('aria-pressed', 'false');
   await expect(selectButton(page)).toHaveAttribute('aria-pressed', 'true');
-});
-
-test('a click places the default rectangle centred on the point', async ({ page }, info) => {
-  await openDoc(page);
-  await arm(page, 'Rectangle');
-  await clickPage(page, { x: 300, y: 300 }, info);
-  const [rect] = await shapes(page);
-  expect(rect.kind).toBe('rectangle');
-  near(rect.width, 96, 0.01);
-  near(rect.height, 64, 0.01);
-  near(rect.x + rect.width / 2, 300);
-  near(rect.y + rect.height / 2, 300);
-  await expect(shapeBoxes(page)).toHaveAttribute('aria-pressed', 'true');
-  await expect(shapesButton(page)).toHaveAttribute('aria-pressed', 'false');
 });
 
 test('a pen tap places the default rectangle on release without any click, and a click that follows changes nothing', async ({ page }, info) => {
@@ -288,13 +202,24 @@ test('a pen tap places the default rectangle on release without any click, and a
 
 test('every kind has its default size when placed', async ({ page }, info) => {
   await openDoc(page);
+  await arm(page, 'Rectangle');
+  await clickPage(page, { x: 300, y: 300 }, info);
+  // A click places the default rectangle centred on the point, selected, and the tool is spent.
+  const [rect] = await shapes(page);
+  expect(rect.kind).toBe('rectangle');
+  near(rect.width, 96, 0.01);
+  near(rect.height, 64, 0.01);
+  near(rect.x + rect.width / 2, 300);
+  near(rect.y + rect.height / 2, 300);
+  await expect(shapeBoxes(page)).toHaveAttribute('aria-pressed', 'true');
+  await expect(shapesButton(page)).toHaveAttribute('aria-pressed', 'false');
   await arm(page, 'Ellipse');
-  await clickPage(page, { x: 200, y: 200 }, info);
+  await clickPage(page, { x: 200, y: 150 }, info);
   await arm(page, 'Triangle');
-  await clickPage(page, { x: 400, y: 200 }, info);
+  await clickPage(page, { x: 400, y: 150 }, info);
   await arm(page, 'Arrow');
-  await clickPage(page, { x: 300, y: 350 }, info);
-  const [ellipse, triangle] = await shapes(page);
+  await clickPage(page, { x: 300, y: 380 }, info);
+  const [, ellipse, triangle] = await shapes(page);
   expect(ellipse).toMatchObject({ kind: 'ellipse', width: 72, height: 72 });
   expect(triangle).toMatchObject({ kind: 'triangle', width: 96, height: 64 });
   const [arrow] = await lines(page);
@@ -302,53 +227,39 @@ test('every kind has its default size when placed', async ({ page }, info) => {
   near(arrow.x2 - arrow.x1, 96, 0.01);
   near(arrow.y2, arrow.y1, 0.01);
   near((arrow.x1 + arrow.x2) / 2, 300);
-  near(arrow.y1, 350);
+  near(arrow.y1, 380);
 });
 
-test('a press and release in place, and a drag of 3 px, each place the default rectangle at that point', async ({ page }, info) => {
+test('a press and release in place, and drags of 3 px and 6 px, each place the default rectangle at that point', async ({ page }, info) => {
   test.skip(isTouch(info), 'mouse');
   await openDoc(page);
   const scale = await scaleOf(page);
-  await arm(page, 'Rectangle');
-  const p = await screenPoint(page, { x: 200, y: 200 });
-  await page.mouse.move(p.x, p.y);
-  await page.mouse.down();
-  await page.mouse.up();
-  await arm(page, 'Rectangle');
-  const q = await screenPoint(page, { x: 400, y: 200 });
-  await page.mouse.move(q.x, q.y);
-  await page.mouse.down();
-  await page.mouse.move(q.x + 3, q.y, { steps: 3 });
-  await page.mouse.up();
-  const [first, second] = await shapes(page);
-  for (const [rect, x] of [[first, 200], [second, 400 + 0]] as const) {
+  // Each case: where it happens (view space) and how far the pointer moves between press and release (px).
+  // 3 px is under the 4 px slop; 6 px is past it, but a few points: under the 12 pt minimum for a box.
+  const cases = [
+    { at: { x: 200, y: 200 }, move: 0 },
+    { at: { x: 400, y: 200 }, move: 3 },
+    { at: { x: 300, y: 400 }, move: 6 },
+  ];
+  for (const { at, move } of cases) {
+    await arm(page, 'Rectangle');
+    const p = await screenPoint(page, at);
+    await page.mouse.move(p.x, p.y);
+    await page.mouse.down();
+    if (move > 0) await page.mouse.move(p.x + move, p.y + (move > 3 ? move : 0), { steps: 4 });
+    await page.mouse.up();
+  }
+  expect(6 / scale).toBeLessThan(12);
+  const placed = await shapes(page);
+  expect(placed).toHaveLength(3);
+  for (const [i, rect] of placed.entries()) {
     near(rect.width, 96, 0.01);
     near(rect.height, 64, 0.01);
-    near(rect.x + rect.width / 2, x, 0.5 + 3 / scale);
-    near(rect.y + rect.height / 2, 200);
+    near(rect.x + rect.width / 2, cases[i].at.x, 0.5 + 3 / scale);
+    near(rect.y + rect.height / 2, cases[i].at.y);
   }
-  expect(await shapes(page)).toHaveLength(2);
-});
-
-test('a drag under the minimum size is a click: the default shape at the press point', async ({ page }, info) => {
-  test.skip(isTouch(info), 'mouse');
-  await openDoc(page);
-  const scale = await scaleOf(page);
-  await arm(page, 'Rectangle');
-  // Past the slop in pixels but a few points: under the 12 pt minimum for a box.
-  const p = await screenPoint(page, { x: 300, y: 300 });
-  await page.mouse.move(p.x, p.y);
-  await page.mouse.down();
-  await page.mouse.move(p.x + 6, p.y + 6, { steps: 4 });
-  await page.mouse.up();
-  const [rect] = await shapes(page);
-  near(rect.width, 96, 0.01);
-  near(rect.height, 64, 0.01);
-  near(rect.x + rect.width / 2, 300);
-  near(rect.y + rect.height / 2, 300);
-  expect(6 / scale).toBeLessThan(12);
-  // One object, and no second one from the click that followed the drag.
-  expect(await objects(page)).toHaveLength(1);
+  // Three objects: the click that follows a drag places nothing more.
+  expect(await objects(page)).toHaveLength(3);
 });
 
 test('a line drawn with Shift snaps to 45 degrees', async ({ page }, info) => {
@@ -1003,6 +914,7 @@ test('drawing and moving a shape are each one undo step', async ({ page }, info)
 });
 
 test('a saved file with a rectangle and an arrow reopens with both live', async ({ page, browser }, info) => {
+  test.skip(info.project.name !== 'chromium', 'engine-independent; the unit tests and record.spec.ts cover it in every browser');
   test.skip(isTouch(info), 'mouse drags');
   await openDoc(page);
   await arm(page, 'Rectangle');

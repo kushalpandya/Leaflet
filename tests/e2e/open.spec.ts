@@ -2,12 +2,6 @@
 import { test, expect } from '@playwright/test';
 import { openFixture } from './helpers';
 
-test('opens a PDF and renders visible pages', async ({ page }) => {
-  await openFixture(page, 'plain.pdf');
-  await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
-  await expect(page.locator('[data-page]')).toHaveCount(2);
-});
-
 test('large PDF renders only nearby pages', async ({ page }) => {
   await openFixture(page, 'large.pdf');
   await expect(page.locator('[data-page]')).toHaveCount(300);

@@ -549,9 +549,20 @@ function changedBox(a: RenderedPage, b: RenderedPage, scale: number, threshold =
   return x0 === Infinity ? null : { x0: x0 / scale, y0: y0 / scale, x1: x1 / scale, y1: y1 / scale };
 }
 
+/** The unmodified first page of a fixture at scale 4, rendered once per file (never mutated by the tests). */
+const baselines = new Map<string, RenderedPage>();
+function baseline(name: string): RenderedPage {
+  let page = baselines.get(name);
+  if (!page) {
+    page = render(opened(name), 4);
+    baselines.set(name, page);
+  }
+  return page;
+}
+
 /** Where the objects show on `name`'s first page: the changed pixels of a render at scale 4. */
 function drawnBox(name: string, objects: PageObject[]) {
-  const before = render(opened(name), 4);
+  const before = baseline(name);
   const after = render(reopened(save(opened(name), objects)), 4);
   return changedBox(before, after, 4);
 }
@@ -730,7 +741,7 @@ test('ink is filled outlines', () => {
   expect(Number(rg[3])).toBeCloseTo(0.09, 2);
   expect(text).toMatch(/\d m \d[\d. -]* l/);
   expect(text).toMatch(/ h\nf\nQ/);
-  const before = render(opened('plain.pdf'), 4);
+  const before = baseline('plain.pdf');
   const after = render(reopened(bytes), 4);
   // The stroke runs along y = 60 + 20 = 80 from x = 60 to x = 140.
   const dark = (r: RenderedPage, x: number, y: number) => r.data[(Math.round(y * 4) * r.width + Math.round(x * 4)) * 4] < 120;

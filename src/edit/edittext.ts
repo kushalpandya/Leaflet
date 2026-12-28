@@ -7,9 +7,9 @@ import type { CommentObject, TextObject, TextRun } from '../engine/types';
 import { inputText, layoutText, type Layout } from '../text/layout';
 
 /** How far past a run's box a click still picks it, in points. */
-export const HIT_PAD = 1;
+const HIT_PAD = 1;
 /** How far an edited line must reach into another run's box, in points, to count as overlapping it. */
-export const OVERLAP_MIN = 0.5;
+const OVERLAP_MIN = 0.5;
 /** Moves under this (the run's key keeps two decimals) are not moves. */
 const SAME = 0.01;
 

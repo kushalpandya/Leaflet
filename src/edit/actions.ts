@@ -61,6 +61,9 @@ export function objectById(id: string | null): PageObject | undefined {
   return id === null ? undefined : session.edits.objects.find((o) => o.id === id);
 }
 
+/** A merge key is only unique per object: `key` scoped to `id` (undefined stays undefined, so the change doesn't merge). */
+const scoped = (key: string | undefined, id: string): string | undefined => key && `${key}:${id}`;
+
 /** The text box or comment with `id` in the open document, or undefined. Both are typed in and styled alike. */
 function textualById(id: string | null): TextObject | CommentObject | undefined {
   const obj = objectById(id);
@@ -85,7 +88,7 @@ function pageOf(obj: PageObject): { width: number; height: number } {
 }
 
 /** `x, y` moved as little as possible to keep the box (or a comment's bubble) on its page (top-left first when it is larger). */
-export function clampToPage(obj: TextObject | CommentObject, x: number, y: number, width = outerSize(obj).width): { x: number; y: number } {
+function clampToPage(obj: TextObject | CommentObject, x: number, y: number, width = outerSize(obj).width): { x: number; y: number } {
   const page = pageSize(obj.page);
   if (!page) return { x, y };
   const { height } = outerSize(obj);
@@ -100,10 +103,7 @@ export function clampToPage(obj: TextObject | CommentObject, x: number, y: numbe
  * the page's right edge gets a fixed width up to that edge, so its text wraps; one wider than the page
  * moves left; one running past the bottom moves up as far as the top allows.
  */
-export function fitOnPage(obj: CommentObject): Pick<CommentObject, 'x' | 'y' | 'width'>;
-export function fitOnPage(obj: TextObject): Pick<TextObject, 'x' | 'y' | 'width'>;
-export function fitOnPage(obj: TextObject | CommentObject): Pick<TextObject, 'x' | 'y' | 'width'>;
-export function fitOnPage(obj: TextObject | CommentObject): Pick<TextObject, 'x' | 'y' | 'width'> {
+function fitOnPage(obj: TextObject | CommentObject): Pick<TextObject, 'x' | 'y' | 'width'> {
   const page = pageSize(obj.page);
   if (!page) return { x: obj.x, y: obj.y, width: obj.width };
   // An edited line of the page's own text never wraps and has no width: it is kept on its page by moving it.
@@ -244,18 +244,18 @@ export function moveTail(id: string, x: number, y: number, mergeKey: string): vo
 export function setBubbleFill(color: string, mergeKey?: string): void {
   const obj = objectById(editor.selected);
   if (!obj || obj.type !== 'comment' || color === obj.fill) return;
-  if (!session.edits.update(obj.id, { fill: color }, mergeKey && `${mergeKey}:${obj.id}`)) return;
+  if (!session.edits.update(obj.id, { fill: color }, scoped(mergeKey, obj.id))) return;
   editor.lastBubbleFill = color;
 }
 
 /** `item`'s `x, y` moved the least that keeps its rotated bounds on its page (see `clampItem`). */
-export function keepItemOnPage(item: ItemObject): { x: number; y: number } {
+function keepItemOnPage(item: ItemObject): { x: number; y: number } {
   const page = pageSize(item.page);
   return page ? clampItem(item, page) : { x: item.x, y: item.y };
 }
 
 /** How wide a placed signature is, in points (2 in). */
-export const SIGNATURE_WIDTH = 144;
+const SIGNATURE_WIDTH = 144;
 
 /** Where a new item goes: the visible centre of the page most on screen, else the middle of the first page. */
 function placementSpot(): { page: number; x: number; y: number } | null {
@@ -304,10 +304,12 @@ function placedSize(page: { width: number; height: number }, width: number, heig
  * Places a prepared picture or signature, centred in the view, selected; the tool returns to Select.
  * Its bytes are written to storage first (when this document's edits are stored), so a reload right
  * after never finds the object without its picture. Resolves the new object's id, or null when it
- * wasn't placed (another document opened meanwhile, or the object was rejected).
+ * wasn't placed (another document opened or this tab stopped editing meanwhile, or the object was rejected).
  */
-export async function placeImage(p: PreparedImage, opts: { signature: boolean }): Promise<string | null> {
-  if (!(await session.storeImage(p))) return null;
+async function placeImage(p: PreparedImage, opts: { signature: boolean }): Promise<string | null> {
+  // Storing takes a while: another tab may have taken the document over meanwhile, and a picture added here would be lost.
+  const changed = watchDocument();
+  if (!(await session.storeImage(p)) || changed()) return null;
   return placeItem({ type: 'image', image: p.hash, signature: opts.signature }, (page) =>
     placedSize(page, p.width, p.height, opts.signature),
   );
@@ -411,8 +413,8 @@ export async function placeRememberedSignature(sig: RememberedSignature, stale: 
   return id;
 }
 
-/** Adds a placed shape or line, selects it, and returns the tool to Select unless it was kept. Its id, or null if refused. */
-function addShape(obj: ShapeObject | LineObject): string | null {
+/** Adds a placed shape, line, redaction or whiteout, selects it, and returns the tool to Select unless it was kept. Its id, or null if refused. */
+function addPlaced(obj: ShapeObject | LineObject | RedactObject): string | null {
   if (!session.edits.add(obj)) return null;
   editor.selected = obj.id;
   if (!editor.keepTool) editor.setTool('select');
@@ -440,11 +442,11 @@ export function placeShape(page: number, x: number, y: number): string | null {
   const { stroke, thickness, fill } = editor.lastShapeStyle;
   if (kind === 'line' || kind === 'arrow') {
     const ends = clampLine({ x1: x - PLACED_LINE / 2, y1: y, x2: x + PLACED_LINE / 2, y2: y }, size);
-    return addShape({ type: 'line', id: newDocId(), page, arrow: kind === 'arrow', ...ends, stroke, thickness });
+    return addPlaced({ type: 'line', id: newDocId(), page, arrow: kind === 'arrow', ...ends, stroke, thickness });
   }
   const { width, height } = PLACED_SIZE[kind];
   const box = { type: 'shape', id: newDocId(), page, kind, x: x - width / 2, y: y - height / 2, width, height, rotation: 0, stroke, thickness, fill } as const;
-  return addShape({ ...box, ...clampItem(box, size) });
+  return addPlaced({ ...box, ...clampItem(box, size) });
 }
 
 /**
@@ -462,21 +464,13 @@ export function drawShape(page: number, x1: number, y1: number, x2: number, y2: 
     if (!ends) return placeShape(page, x1, y1);
     endEditing();
     const { stroke, thickness } = editor.lastShapeStyle;
-    return addShape({ type: 'line', id: newDocId(), page, arrow: kind === 'arrow', ...ends, stroke, thickness });
+    return addPlaced({ type: 'line', id: newDocId(), page, arrow: kind === 'arrow', ...ends, stroke, thickness });
   }
   const box = dragBox(x1, y1, x2, y2, shift, size);
   if (!box) return placeShape(page, x1, y1);
   endEditing();
   const { stroke, thickness, fill } = editor.lastShapeStyle;
-  return addShape({ type: 'shape', id: newDocId(), page, kind, ...box, rotation: 0, stroke, thickness, fill });
-}
-
-/** Adds a placed redaction or whiteout, selects it, and returns the tool to Select unless it was kept. Its id, or null if refused. */
-function addRedaction(obj: RedactObject): string | null {
-  if (!session.edits.add(obj)) return null;
-  editor.selected = obj.id;
-  if (!editor.keepTool) editor.setTool('select');
-  return obj.id;
+  return addPlaced({ type: 'shape', id: newDocId(), page, kind, ...box, rotation: 0, stroke, thickness, fill });
 }
 
 /** The fill a box of `kind` gets: a Redact's last colour, a Whiteout's always white. */
@@ -494,7 +488,7 @@ export function placeRedaction(page: number, x: number, y: number): string | nul
   const kind = editor.redactKind;
   const { width, height } = REDACT_PLACED;
   const box = { x: x - width / 2, y: y - height / 2, width, height };
-  return addRedaction({ type: 'redact', id: newDocId(), page, kind, ...box, ...clampBox(box, size), fill: fillOf(kind) });
+  return addPlaced({ type: 'redact', id: newDocId(), page, kind, ...box, ...clampBox(box, size), fill: fillOf(kind) });
 }
 
 /**
@@ -509,7 +503,7 @@ export function drawRedaction(page: number, x1: number, y1: number, x2: number, 
   if (!box) return placeRedaction(page, x1, y1);
   endEditing();
   const kind = editor.redactKind;
-  return addRedaction({ type: 'redact', id: newDocId(), page, kind, ...box, fill: fillOf(kind) });
+  return addPlaced({ type: 'redact', id: newDocId(), page, kind, ...box, fill: fillOf(kind) });
 }
 
 /** The box a resize drag started from, by the drag's merge key: every move of a drag is measured from it. */
@@ -534,7 +528,7 @@ export function resizeRedaction(id: string, corner: Corner, dx: number, dy: numb
 export function setRedactFill(color: string, mergeKey?: string): void {
   const obj = objectById(editor.selected);
   if (!obj || !isRedact(obj) || obj.kind !== 'redact' || color === obj.fill) return;
-  if (!session.edits.update(obj.id, { fill: color }, mergeKey && `${mergeKey}:${obj.id}`)) return;
+  if (!session.edits.update(obj.id, { fill: color }, scoped(mergeKey, obj.id))) return;
   editor.lastRedactFill = color;
 }
 
@@ -591,7 +585,7 @@ export function setPenStyle(patch: Partial<{ color: string; thickness: number }>
   if (patch.color !== undefined && patch.color !== obj.color) next.color = patch.color;
   if (patch.thickness !== undefined && patch.thickness !== obj.thickness) next.thickness = patch.thickness;
   if (Object.keys(next).length === 0) return;
-  if (!session.edits.update(obj.id, next, mergeKey && `${mergeKey}:${obj.id}`)) return;
+  if (!session.edits.update(obj.id, next, scoped(mergeKey, obj.id))) return;
   if (obj.highlighter) editor.lastHighlighterStyle = { ...editor.lastHighlighterStyle, ...next };
   else editor.lastPenStyle = { ...editor.lastPenStyle, ...next };
 }
@@ -631,7 +625,7 @@ export const markupColorOf = (kind: MarkupKind): string => (kind === 'highlight'
  * last colour: one step to undo. Nothing is selected and the tool stays armed. Returns the object's id, or null
  * when there were no quads or the model wouldn't take them.
  */
-export function placeMarkup(page: number, quads: Quad[], kind: MarkupKind = editor.markupKind): string | null {
+function placeMarkup(page: number, quads: Quad[], kind: MarkupKind = editor.markupKind): string | null {
   if (quads.length === 0) return null;
   const obj: MarkupObject = { id: newDocId(), type: 'markup', page, kind, color: markupColorOf(kind), quads: quads.slice(0, MARKUP_QUADS_MAX) };
   return session.edits.add(obj) ? obj.id : null;
@@ -675,7 +669,7 @@ export async function markPage(
 export function setMarkupColor(color: string, mergeKey?: string): void {
   const obj = objectById(editor.selected);
   if (!obj || obj.type !== 'markup' || color === obj.color) return;
-  if (!session.edits.update(obj.id, { color }, mergeKey && `${mergeKey}:${obj.id}`)) return;
+  if (!session.edits.update(obj.id, { color }, scoped(mergeKey, obj.id))) return;
   if (obj.kind === 'highlight') editor.lastHighlightColor = color;
   else editor.lastLineMarkColor = color;
 }
@@ -714,6 +708,12 @@ export function resizeItem(id: string, corner: Corner, dx: number, dy: number, m
   session.edits.update(id, { ...box, ...keepItemOnPage({ ...start, ...box }) }, mergeKey);
 }
 
+/** Ends a drag, resize or rotate: the objects a resize measured from are let go, so the next gesture measures from the object as it is then. */
+export function endGesture(): void {
+  resizeStart = null;
+  redactStart = null;
+}
+
 /** Sets the selected ink's colour: one step to undo. Anything else selected: nothing happens. */
 export function setInkColor(color: string): void {
   const obj = itemById(editor.selected);
@@ -734,7 +734,7 @@ export function setShapeStyle(patch: Partial<{ stroke: string; thickness: number
   if (patch.thickness !== undefined && patch.thickness !== obj.thickness) next.thickness = patch.thickness;
   if (obj.type === 'shape' && patch.fill !== undefined && patch.fill !== obj.fill) next.fill = patch.fill;
   if (Object.keys(next).length === 0) return;
-  if (!session.edits.update(obj.id, next, mergeKey && `${mergeKey}:${obj.id}`)) return;
+  if (!session.edits.update(obj.id, next, scoped(mergeKey, obj.id))) return;
   editor.lastShapeStyle = { ...editor.lastShapeStyle, ...next };
 }
 
@@ -810,12 +810,12 @@ export function setStyle(patch: Partial<TextStyle>, mergeKey?: string): void {
     if (size === obj.style.size || size < SIZE_MIN || size > SIZE_MAX || !Number.isFinite(size)) return;
     const next = { ...obj, style: { ...obj.style, size }, y: obj.y + (obj.source.ascent * obj.style.size - obj.source.ascent * size) };
     const at = fitOnPage({ ...next, x: anchoredX(obj, next) });
-    session.edits.update(obj.id, { style: next.style, x: at.x, y: at.y }, mergeKey && `${mergeKey}:${obj.id}`);
+    session.edits.update(obj.id, { style: next.style, x: at.x, y: at.y }, scoped(mergeKey, obj.id));
     return;
   }
   const style = { ...obj.style, ...patch };
   if (style.size < SIZE_MIN || style.size > SIZE_MAX || !Number.isFinite(style.size)) return;
-  session.edits.update(obj.id, { style, ...fitOnPage({ ...obj, style }) }, mergeKey && `${mergeKey}:${obj.id}`);
+  session.edits.update(obj.id, { style, ...fitOnPage({ ...obj, style }) }, scoped(mergeKey, obj.id));
   editor.lastStyle = { style: { ...style }, color: obj.color };
 }
 
@@ -832,7 +832,7 @@ export function toggleUnderline(): boolean {
 export function setColor(color: string, mergeKey?: string): void {
   const obj = textualById(editor.selected);
   if (!obj) return;
-  session.edits.update(obj.id, { color }, mergeKey && `${mergeKey}:${obj.id}`);
+  session.edits.update(obj.id, { color }, scoped(mergeKey, obj.id));
   // New boxes don't take an edited line's colour: it is the page's own.
   if (obj.type === 'text' && obj.source) return;
   editor.lastStyle = { style: { ...obj.style }, color };

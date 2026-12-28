@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// What drawing page objects needs, without MuPDF: the UI thread uses this to fetch font files
-// before a save, and draw.ts to lay the objects out.
+// Page object helpers without MuPDF (the UI thread and the worker share them): text layout entry point, font and
+// picture lists a save needs, and the strict parsers for objects, form values and edited-line sources.
 import { newDocId } from '../recents/address';
 import { FONT_MENU, fontFileUrl, fontKey } from '../text/fonts';
 import { drawableText, inputText, layoutText, verticalMetrics, type Layout, type TextStyle } from '../text/layout';
@@ -32,14 +32,7 @@ export type FontFile = { key: string; url: string };
 /** The width a comment's text is laid out at: the bubble's width less its padding on both sides. */
 const textWidth = (obj: CommentObject): number => obj.width - 2 * BUBBLE_PAD;
 
-/**
- * The layout of a text box's or comment's text, the one entry point for the screen and the save. A comment's text wraps
- * inside its bubble's padding. A text box with a `source` (an edited line of the page's own text) is one line that never
- * wraps, with new lines read as spaces: in `glyphs` mode (`embedded` set) when one of the source's candidate fonts has
- * every character, drawn from that font's glyph ids and advances (`width` their sum, tracking added after every
- * character that isn't a space); else in the stand-in font as an ordinary box, with the line box re-fitted so the
- * baseline sits where the original's did. A text box with no source lays out exactly as it always did.
- */
+/** The layout of a text box's or comment's text, the one entry point for screen and save. An edited line (a box with a source) is one line that never wraps, in the document's own font when a candidate covers every character, else in the stand-in font. */
 export function textLayout(obj: TextObject | CommentObject): Layout {
   const style: TextStyle = { ...obj.style, underline: obj.style.underline === true };
   if (obj.type === 'comment') return layoutText(obj.text, style, textWidth(obj));
@@ -131,7 +124,7 @@ export function imagesFor(objects: PageObject[]): string[] {
   return [...hashes];
 }
 
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+export const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isFiniteNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
 /** Strokes read from untrusted data: at least one and at most `STROKES_MAX`, `POINTS_MAX` points in all, each point `[x, y, pressure]` within 0..1, each stroke with a point. */
@@ -165,7 +158,7 @@ function parseLine(value: Record<string, unknown>, id: string): PageObject | nul
   const { arrow, x1, y1, x2, y2, stroke, thickness } = value;
   if (typeof arrow !== 'boolean') return null;
   if (!isFiniteNumber(x1) || !isFiniteNumber(y1) || !isFiniteNumber(x2) || !isFiniteNumber(y2)) return null;
-  if ([x1, y1, x2, y2].some((n) => Math.abs(n) > ITEM_LIMIT)) return null;
+  if (![x1, y1, x2, y2].every(within)) return null;
   if (Math.hypot(x2 - x1, y2 - y1) < LINE_MIN) return null;
   if (!isColour(stroke) || !isThickness(thickness)) return null;
   return { id, type: 'line', page: 0, arrow, x1, y1, x2, y2, stroke, thickness };
@@ -190,7 +183,7 @@ function parseRedact(value: Record<string, unknown>, id: string, x: number, y: n
   const { kind, width, height, fill } = value;
   if (kind !== 'redact' && kind !== 'whiteout') return null;
   if (!isFiniteNumber(width) || !isFiniteNumber(height) || width < REDACT_MIN || height < REDACT_MIN) return null;
-  if ([x, y, width, height].some((n) => Math.abs(n) > ITEM_LIMIT)) return null;
+  if (![x, y, width, height].every(within)) return null;
   if (!isColour(fill)) return null;
   if (kind === 'whiteout' && fill.toUpperCase() !== '#FFFFFF') return null;
   return { id, type: 'redact', page: 0, kind, x, y, width, height, fill: kind === 'whiteout' ? '#FFFFFF' : fill };
@@ -201,7 +194,7 @@ function parseItem(value: Record<string, unknown>, id: string, x: number, y: num
   const { width, height, rotation } = value;
   if (!isFiniteNumber(width) || !isFiniteNumber(height) || width < ITEM_MIN || height < ITEM_MIN) return null;
   if (!isFiniteNumber(rotation)) return null;
-  if ([x, y, width, height].some((n) => Math.abs(n) > ITEM_LIMIT)) return null;
+  if (![x, y, width, height].every(within)) return null;
   const base = { id, page: 0, x, y, width, height, rotation: normalizeRotation(rotation) };
   if (value.type === 'image') {
     const { image, signature } = value;
@@ -237,9 +230,8 @@ export function parseObject(value: unknown): PageObject | null {
   if (!isRecord(value)) return null;
   const { id, x, y } = value;
   if (typeof id !== 'string' || id.length < 1 || id.length > ID_MAX) return null;
-  // A line has two ends, no x and y.
+  // A line (two ends) and a markup (quads) have no x and y, so they are parsed before the check.
   if (value.type === 'line') return parseLine(value, id);
-  // So has a markup: its quads are its place.
   if (value.type === 'markup') return parseMarkup(value, id);
   if (!isFiniteNumber(x) || !isFiniteNumber(y)) return null;
   if (value.type === 'redact') return parseRedact(value, id, x, y);
@@ -250,13 +242,13 @@ export function parseObject(value: unknown): PageObject | null {
   if (width !== null && !isFiniteNumber(width)) return null;
   if (comment && width === null) return null;
   if (typeof text !== 'string' || text.length > TEXT_MAX) return null;
-  if (typeof color !== 'string' || !/^#[0-9A-Fa-f]{6}$/.test(color)) return null;
+  if (!isColour(color)) return null;
   if (!isRecord(style)) return null;
   const { font, bold, italic, size, align, underline } = style;
   const family = FONT_MENU.find((f) => f.id === font);
   if (!family) return null;
   if (typeof bold !== 'boolean' || typeof italic !== 'boolean') return null;
-  if (!isFiniteNumber(size) || size < SIZE_MIN || size > SIZE_MAX) return null;
+  if (!inRange(size, SIZE_MIN, SIZE_MAX)) return null;
   if (align !== 'left' && align !== 'center' && align !== 'right') return null;
   const cleaned: TextStyle = { font: family.id, bold, italic, size, align, underline: underline === true };
   if (comment) {

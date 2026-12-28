@@ -1,4 +1,9 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<script lang="ts" module>
+  /** Gesture serials, unique for the tab: drag merge keys (and the resize start cache kept under them) must never repeat across mounts. */
+  let serial = 0;
+</script>
+
 <script lang="ts">
   import copy from '../app/copy';
   import { snapRotation, type Corner } from '../engine/geometry';
@@ -6,8 +11,9 @@
   import { MITER_LIMIT, segmentsToSvg, shapeSegments } from '../engine/shapes';
   import type { ItemObject } from '../engine/types';
   import { images } from '../images/cache.svelte';
-  import { moveTo, resizeItem, rotateTo, select } from './actions';
+  import { endGesture, moveTo, resizeItem, rotateTo, select } from './actions';
   import { editor } from './editor.svelte';
+  import { CORNERS, DRAG_SLOP, activateKey } from './gesture';
   import { focusOnRemoval } from './removal';
 
   type Props = {
@@ -115,14 +121,8 @@
     rotation: number;
   };
   let drag: Drag | null = null;
-  let serial = 0;
   /** A drag just ended on this item: the click that follows isn't a tap. */
   let dragged = false;
-  /** How the last press started, and whether the item was already selected then. */
-  let pressType = 'mouse';
-  /** Pointer travel before a press counts as a drag, in CSS pixels. */
-  const DRAG_SLOP = 4;
-  const CORNERS: Corner[] = ['nw', 'ne', 'sw', 'se'];
 
   /** The pointer's angle about (`cx`, `cy`), in degrees. */
   function angleOf(e: PointerEvent, cx: number, cy: number): number {
@@ -154,7 +154,6 @@
   }
 
   function onpointerdown(e: PointerEvent) {
-    pressType = e.pointerType;
     dragged = false;
     // With the Text or a shape tool a click on an item places there: the page under it takes the press.
     if (e.button !== 0 || editor.tool !== 'select') return;
@@ -209,6 +208,7 @@
     const d = drag;
     if (!d || e.pointerId !== d.pointer) return;
     drag = null;
+    endGesture();
     editor.dragging = false;
     dragged = d.moved;
   }
@@ -226,10 +226,7 @@
   // Enter or Space on the focused item selects it (focusing already did): nothing more happens, and
   // Space doesn't scroll the page.
   function onkeydown(e: KeyboardEvent) {
-    if (e.target === box && (e.key === 'Enter' || e.key === ' ')) {
-      e.preventDefault();
-      select(obj.id);
-    }
+    activateKey(e, box, () => select(obj.id));
   }
 
   // When the item goes away with focus on it (Delete), focus goes to the viewer, never to another object.

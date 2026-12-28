@@ -34,3 +34,21 @@ export function anchorPopup(popup: HTMLElement, anchor: HTMLElement): void {
   popup.style.left = `${Math.max(margin, Math.min(a.left, window.innerWidth - width - margin))}px`;
   popup.style.top = below ? `${a.bottom + gap}px` : `${a.top - gap - height}px`;
 }
+
+/**
+ * {@attach}: moves a popup to the page's body while it is open. The tool bar is its own stacking context,
+ * which on phones sits under the format bar docked just above it, where a menu opens.
+ */
+export function toBody(el: HTMLElement): () => void {
+  document.body.append(el);
+  return () => el.remove();
+}
+
+/** Moves focus among `items` for ArrowDown, ArrowUp, Home and End (wrapping), `at` being where it is now. True when the key was one of these. */
+export function menuNavigate(e: KeyboardEvent, items: HTMLElement[], at: number): boolean {
+  const to = e.key === 'ArrowDown' ? at + 1 : e.key === 'ArrowUp' ? at - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : null;
+  if (to === null) return false;
+  e.preventDefault();
+  items[(to + items.length) % items.length]?.focus();
+  return true;
+}

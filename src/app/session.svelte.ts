@@ -30,6 +30,7 @@ import {
   clearRecents,
   findBySha,
   editsStamp,
+  fromNewer,
   getEdits,
   getRecent,
   hasRecent,
@@ -86,8 +87,10 @@ type Pending = {
   storeEdits: boolean;
   /** Edits stored with the entry, to show again. */
   edits: StoredEdits | null;
-  /** Another tab is editing the document: show it read-only. */
+  /** Another tab is editing the document, or its edits are from a newer Leaflet: show it read-only. */
   readOnly?: boolean;
+  /** The stored edits are from a newer Leaflet (see fromNewer): read-only, no lock taken, never saved from here. */
+  newer?: boolean;
   /** The pages whose saved boxes come back as boxes, and the objects to show for them (see choosePages). */
   restore: { pages: number[]; objects: PageObject[] | null };
   /** The pictures of the restored pages, read by the engine when it took the drawing out. */
@@ -123,19 +126,15 @@ type TabMessage = { type: 'release'; id: string } | { type: 'released'; id: stri
 
 class Session {
   #state = $state<SessionState>({ kind: 'empty' });
-  #fileHandle = $state.raw<FileSystemFileHandle | null>(null);
+  #fileHandle: FileSystemFileHandle | null = null;
   #engine = $state.raw<EngineClient | null>(null);
   #dismissed = $state<string[]>([]);
   /** The document a save is in progress for, or null. */
   #savingDocId = $state<number | null>(null);
   /** The message of the last save that failed (shown first among the notices), or null. */
   #saveError = $state<string | null>(null);
-  /** The picked file couldn't be used as an image; shown as a notice until dismissed. */
-  #imageUnreadable = $state(false);
-  /** A photo of a signature had no ink in it; shown as a notice until dismissed. */
-  #noInkFound = $state(false);
-  /** A press with a markup tool found no text on its page; shown as a notice until dismissed. */
-  #noTextToMark = $state(false);
+  /** The notices raised by the editing tools (an unusable picture, no ink, no text to mark), shown until dismissed. */
+  #raised = $state<string[]>([]);
   /** The open document's pages' text for marking, by page: promises, so two presses on one page share one read. */
   #pageTexts = new Lru<number, Promise<PageText>>(PAGE_TEXT_CACHE);
   /** Each page's form lines: the read, and the lines once it has resolved (for `peekRules`). */
@@ -195,8 +194,10 @@ class Session {
   #stale = $state(storageStale());
   /** Set by reloadForUpdate: the next beforeunload needn't warn. */
   #unloadPass = false;
-  /** Another tab edits the open document: this one only shows it. */
+  /** Another tab edits the open document (or its edits are from a newer Leaflet): this one only shows it. */
   #readOnly = $state(false);
+  /** The open document's stored edits are from a newer Leaflet: shown read-only, never edited or saved from here. */
+  #newer = $state(false);
   /** Edit here instead is taking the document over from another tab. */
   #takingOver = $state(false);
   /** The open document's edit lock (`leaflet-doc-<id>`) while this tab holds it. */
@@ -226,10 +227,6 @@ class Session {
     return this.#state;
   }
 
-  get fileHandle(): FileSystemFileHandle | null {
-    return this.#fileHandle;
-  }
-
   /** Names the open document for as long as it is open: changes whenever another opens or this one closes. */
   get docToken(): number {
     return this.#docCounter;
@@ -246,7 +243,7 @@ class Session {
     return { boxes: objects.filter(isRedact).length, cut: cutIds(objects).size };
   }
 
-  /** The open document's edits: the objects on its pages and the form values, with undo and redo. */
+  /** The open document's edits (objects and form values), with undo and redo. */
   get edits(): EditModel {
     return this.#edits;
   }
@@ -276,6 +273,14 @@ class Session {
    */
   get readOnly(): boolean {
     return this.#readOnly;
+  }
+
+  /**
+   * True when the open document's stored edits were written by a newer Leaflet (`fromNewer`): this tab
+   * shows what it knows, read-only, and neither edits nor saves it, since a write would cut them down.
+   */
+  get newerEdits(): boolean {
+    return this.#newer;
   }
 
   /** True while editHere is taking the document over. */
@@ -407,11 +412,23 @@ class Session {
       restore: { pages: [], objects: null },
       pictures: [],
     };
-    if (opened.status === 'ok') {
-      // Before the lock, so a tab that shows the document read-only shows the same pages.
-      if (!(await this.#restore(pending, opened.info)) || !(await this.#claimFor(pending, opened.info))) return;
-      this.#ready(pending, opened.info);
-    } else await this.#askPassword(pending);
+    await this.#show(pending, opened);
+  }
+
+  /** Shows an opened document: restores its pages and takes its edit lock first, or asks for its password. */
+  async #show(pending: Pending, outcome: Exclude<OpenOutcome, { status: 'unsupported' }>): Promise<void> {
+    if (outcome.status !== 'ok') return this.#askPassword(pending);
+    this.#markNewer(pending);
+    // Before the lock, so a tab that shows the document read-only shows the same pages.
+    if (!(await this.#restore(pending, outcome.info)) || !(await this.#claimFor(pending, outcome.info))) return;
+    this.#ready(pending, outcome.info);
+  }
+
+  /** Edits from a newer Leaflet are shown read-only: a write from this version would cut them down. */
+  #markNewer(pending: Pending): void {
+    if (!pending.edits || !fromNewer(pending.edits)) return;
+    pending.readOnly = true;
+    pending.newer = true;
   }
 
   /**
@@ -456,10 +473,7 @@ class Session {
       restore: { pages: [], objects: null },
       pictures: [],
     };
-    if (outcome.status === 'ok') {
-      if (!(await this.#restore(pending, outcome.info)) || !(await this.#claimFor(pending, outcome.info))) return;
-      this.#ready(pending, outcome.info);
-    } else await this.#askPassword(pending);
+    await this.#show(pending, outcome);
   }
 
   /**
@@ -515,12 +529,9 @@ class Session {
   }
 
   /**
-   * Saves a full rewrite of the open document. Some originals are never overwritten and get a new
-   * copy instead: one that had a password or restrictions (`report (unlocked).pdf`), and one that
-   * was signed (the rewrite breaks the signature) or repaired (it may have lost content), named
-   * `report (copy).pdf`. The edits are drawn into the saved file. The stored entry keeps the
-   * original bytes and its edits (remembering the saved file's hash); without edits, it holds
-   * what was saved.
+   * Saves a full rewrite of the open document with its edits drawn in. A document that had a password or
+   * restrictions, was signed or was repaired is never overwritten: it is saved as a new copy (`report
+   * (unlocked).pdf`, `report (copy).pdf`). What the stored entry keeps is in AGENTS.md, "Recent documents".
    */
   save(): Promise<void> {
     const docId = this.#state.kind === 'ready' ? this.#state.docId : null;
@@ -543,9 +554,10 @@ class Session {
   async saveFlattened(): Promise<void> {
     const state = this.#state;
     const engine = this.#engine;
-    if (state.kind !== 'ready' || !engine || this.#savingDocId === state.docId) return;
+    // Edits from a newer Leaflet are never saved from here: the file would silently lack what this version can't read.
+    if (state.kind !== 'ready' || !engine || this.#savingDocId === state.docId || this.#newer) return;
     const { docId } = state;
-    const isCurrent = () => this.#state.kind === 'ready' && this.#state.docId === docId;
+    const isCurrent = () => this.#isReady(docId);
     const model = this.#edits;
     this.#savingDocId = docId;
     this.#saveError = null;
@@ -561,7 +573,7 @@ class Session {
       if (!isCurrent()) return;
       await saveFile(bytes, flattenedName(state.name), strategy);
     } catch (err) {
-      if (isCurrent()) this.#saveError = err instanceof EngineError && err.code === 'missing-image' ? copy.errorImageMissing : copy.saveFailed;
+      if (isCurrent()) this.#saveError = saveErrorMessage(err);
     } finally {
       if (this.#savingDocId === docId) this.#savingDocId = null;
     }
@@ -570,9 +582,9 @@ class Session {
   async #saveNow(): Promise<void> {
     const state = this.#state;
     const engine = this.#engine;
-    if (state.kind !== 'ready' || !engine || this.#savingDocId === state.docId) return;
+    if (state.kind !== 'ready' || !engine || this.#savingDocId === state.docId || this.#newer) return;
     const { docId, recentId } = state;
-    const isCurrent = () => this.#state.kind === 'ready' && this.#state.docId === docId;
+    const isCurrent = () => this.#isReady(docId);
     // What is saved is the edits as they are now; edits made while saving stay unsaved.
     const model = this.#edits;
     const objects = model.objects;
@@ -616,7 +628,7 @@ class Session {
       const bytes = await engine.save([...objects], (hash) => images.bytes(hash), { fields: [...fields] });
       // Another file was opened meanwhile; these bytes may belong to either, so drop them.
       if (!isCurrent()) return;
-      // A password document's entry becomes its unlocked original plus the edits (Goal 15), so the
+      // A password document's entry becomes its unlocked original plus the edits, so the
       // boxes stay boxes. Asked for now, while this document is the one open in the engine.
       const toUnlocked = info.wasEncrypted && recentId !== null;
       const original = toUnlocked && hasEdits && !storeOriginal ? engine.original().catch(() => null) : Promise.resolve(null);
@@ -653,21 +665,19 @@ class Session {
             await this.#startStoringEdits(recentId, docId);
             return;
           }
-          if (hasEdits) {
-            // The entry is about to hold the saved file, boxes drawn in. Any stored edits would draw
-            // them a second time: stop storing them and remove them.
-            if (target && this.#editsTarget === target) this.#editsTarget = null;
-            await removeEdits(recentId);
-          }
-          await replaceBytes(recentId, bytes, hash, written);
+          // The entry is about to hold the saved file, boxes drawn in. Any stored edits would draw
+          // them a second time: stop storing them, swap the bytes, and only then remove them, so a
+          // failed swap (storage full) leaves the original and its edits agreeing.
+          if (hasEdits && target && this.#editsTarget === target) this.#editsTarget = null;
+          if (!(await replaceBytes(recentId, bytes, hash, written))) return;
+          if (hasEdits) await removeEdits(recentId);
           if (asCopy) await updateRecent(recentId, renamed);
           // replaceBytes dropped the thumbnail; the page shown now is what was saved.
           if (!info.wasEncrypted) this.#storeThumbnail(recentId, docId, info);
         });
       }
     } catch (err) {
-      // A picture nowhere to be found is something to do, not a reason to try again.
-      if (isCurrent()) this.#saveError = err instanceof EngineError && err.code === 'missing-image' ? copy.errorImageMissing : copy.saveFailed;
+      if (isCurrent()) this.#saveError = saveErrorMessage(err);
     } finally {
       if (this.#savingDocId === docId) this.#savingDocId = null;
     }
@@ -687,7 +697,7 @@ class Session {
     // edits that name them (the edits write waits for these).
     for (const hash of imagesFor([...this.#edits.objects])) {
       const blob = images.blob(hash);
-      if (blob) this.#trackImageWrite(hash, putImage(hash, blob.type as PreparedImage['type'], blob));
+      if (blob) this.#storeBlob(hash, blob);
     }
     await this.#writeEditsNow();
   }
@@ -731,19 +741,6 @@ class Session {
     if (kind !== 'error') this.#engine?.close().catch(() => {});
   }
 
-  /**
-   * Closes the open document (or the one waiting for a password) and returns to the landing page.
-   * Results still in flight for it are dropped. Safe to call twice.
-   */
-  async close(): Promise<void> {
-    const kind = this.#state.kind;
-    if (kind !== 'ready' && kind !== 'password') return;
-    this.flush();
-    this.#reset();
-    this.#state = { kind: 'empty' };
-    await this.#engine?.close().catch(() => {});
-  }
-
   /** The topmost page on screen changed (0-based). */
   pageChanged(index: number): void {
     const position = this.#currentPosition();
@@ -768,7 +765,7 @@ class Session {
   flush({ hiding = false }: { hiding?: boolean } = {}): void {
     // Text still being composed in a box is part of the edits from here on.
     editor.commit();
-    this.flushPosition();
+    this.#flushPosition();
     if (this.#editsTimer !== null) clearTimeout(this.#editsTimer);
     this.#editsTimer = null;
     const target = this.#editsTarget;
@@ -791,7 +788,7 @@ class Session {
    */
   reloadForUpdate(): void {
     editor.commit();
-    this.flushPosition();
+    this.#flushPosition();
     const target = this.#editsTarget;
     let safe = !this.dirty;
     if (target && target.docId === this.#docCounter) {
@@ -821,7 +818,7 @@ class Session {
   }
 
   /** Writes a page or zoom change still waiting for the throttle, for example as the tab goes away. */
-  flushPosition(): void {
+  #flushPosition(): void {
     if (this.#positionTimer !== null) clearTimeout(this.#positionTimer);
     this.#positionTimer = null;
     this.#writePosition();
@@ -840,9 +837,7 @@ class Session {
     if (info.xfa === 'hybrid' && info.fields.length > 0) all.push(copy.noticeXfaHybrid);
     if (this.#notRemembered === state.docId) all.push(copy.noticeNotRemembered);
     all.push(...textNotices(this.#edits.objects, (page) => this.peekRuns(page)));
-    if (this.#imageUnreadable) all.push(copy.errorImageUnreadable);
-    if (this.#noInkFound) all.push(copy.noInkFound);
-    if (this.#noTextToMark) all.push(copy.noTextToMark);
+    for (const n of [copy.errorImageUnreadable, copy.noInkFound, copy.noTextToMark]) if (this.#raised.includes(n)) all.push(n);
     const shown = all.filter((n) => !this.#dismissed.includes(n));
     // A save error comes first: it is the newest and needs action.
     return this.#saveError ? [this.#saveError, ...shown] : shown;
@@ -855,16 +850,8 @@ class Session {
       this.#saveError = null;
       return;
     }
-    if (notice === copy.errorImageUnreadable) {
-      this.#imageUnreadable = false;
-      return;
-    }
-    if (notice === copy.noInkFound) {
-      this.#noInkFound = false;
-      return;
-    }
-    if (notice === copy.noTextToMark) {
-      this.#noTextToMark = false;
+    if (this.#raised.includes(notice)) {
+      this.#raised = this.#raised.filter((n) => n !== notice);
       return;
     }
     if (!this.#dismissed.includes(notice)) this.#dismissed.push(notice);
@@ -898,6 +885,11 @@ class Session {
     void done.then(() => this.#imageWrites.delete(done));
   }
 
+  /** Writes a picture held in memory (the cache's Blob carries its type) to storage, tracked like the others. */
+  #storeBlob(hash: string, blob: Blob): void {
+    this.#trackImageWrite(hash, putImage(hash, blob.type as PreparedImage['type'], blob));
+  }
+
   /** A picture's write to storage finished: remember whether a reload would lose it. */
   #imageWritten(hash: string, ok: boolean): void {
     if (ok === this.#failedImages.has(hash)) {
@@ -910,27 +902,26 @@ class Session {
 
   /** Shows the notice for a picked file that can't be used as an image, until it is dismissed. */
   imageUnreadable(): void {
-    this.#imageUnreadable = true;
-    this.#dismissed = this.#dismissed.filter((n) => n !== copy.errorImageUnreadable);
+    this.#raise(copy.errorImageUnreadable);
   }
 
   /** Shows the notice for a photo of a signature with no ink in it, until it is dismissed. */
   noInkFound(): void {
-    this.#noInkFound = true;
-    this.#dismissed = this.#dismissed.filter((n) => n !== copy.noInkFound);
+    this.#raise(copy.noInkFound);
   }
 
   /** Shows the notice for a page with no text to mark, until it is dismissed. */
   noTextToMark(): void {
-    this.#noTextToMark = true;
-    this.#dismissed = this.#dismissed.filter((n) => n !== copy.noTextToMark);
+    this.#raise(copy.noTextToMark);
   }
 
-  /**
-   * The characters of page `index` (0-based) and their quads, for marking text. Kept for the last
-   * `PAGE_TEXT_CACHE` pages of this document (a press and its moves share one read). A read that fails
-   * (no engine, the worker's refusal) gives a page with no text and isn't kept, so the next press asks again.
-   */
+  /** Shows `text` (one of the editing tools' notices) until it is dismissed, even if it was before. */
+  #raise(text: string): void {
+    if (!this.#raised.includes(text)) this.#raised = [...this.#raised, text];
+    this.#dismissed = this.#dismissed.filter((n) => n !== text);
+  }
+
+  /** The characters of page `index` (0-based) and their quads, for marking text. Cached per page (a press and its moves share one read); a failed read gives no text and isn't cached. */
   pageText(index: number): Promise<PageText> {
     const engine = this.#engine;
     if (!engine || this.#state.kind !== 'ready') return Promise.resolve({ lines: [] });
@@ -945,11 +936,7 @@ class Session {
     return read;
   }
 
-  /**
-   * The lines of page `index` (0-based) that added text snaps to, read once per page and kept for the last
-   * `PAGE_TEXT_CACHE` pages of this document. Callers fire and forget (a press prepares the next placing); a read
-   * that fails (no engine, the worker's refusal) gives no rules and isn't kept, so the next ask tries again.
-   */
+  /** The form lines of page `index` that added text snaps to. Cached per page; callers fire and forget; a failed read gives none and isn't cached. */
   pageRules(index: number): Promise<Rule[]> {
     const engine = this.#engine;
     if (!engine || this.#state.kind !== 'ready') return Promise.resolve([]);
@@ -977,12 +964,7 @@ class Session {
     return this.#pageRules.peek(index)?.rules ?? null;
   }
 
-  /**
-   * The text runs of page `index` (0-based) that Edit text can pick, and the embedded fonts they can be redrawn in, read
-   * once per page and kept for the last `PAGE_TEXT_CACHE` pages of this document. Callers fire and forget; a read that
-   * fails (no engine, the worker's refusal) gives no runs and isn't kept, so the next ask tries again. When a read
-   * lands, `peekRuns` readers update.
-   */
+  /** The text runs of page `index` that Edit text can pick, and the embedded fonts they can be redrawn in. Cached per page; a failed read gives none and isn't cached. `peekRuns` readers update when a read lands. */
   pageRuns(index: number): Promise<PageRuns> {
     const empty: PageRuns = { runs: [], fonts: {} };
     const engine = this.#engine;
@@ -1029,9 +1011,9 @@ class Session {
   }
 
   /**
-   * Asks the worker for the outlines of those of `gids` of font `fontId` not loaded or asked for yet. Asks made in one
-   * turn go out as one request per font. `page` (0-based) is the page of the line that needs them, so a font used only
-   * past the first 300 pages is found after a reload. A request that fails is remembered for the document and not repeated.
+   * Asks the worker for the outlines of those of `gids` of font `fontId` not loaded or asked for yet, batched into one
+   * request per font per turn. `page` (0-based) is the line's own, so a font used only past page 300 is found after a
+   * reload. A failed request isn't repeated for this document.
    */
   requestGlyphs(fontId: string, gids: readonly number[], page: number): void {
     const engine = this.#engine;
@@ -1099,6 +1081,11 @@ class Session {
     this.#loadImages();
   }
 
+  /** Whether document `docId` is the one shown (so results for it still count). */
+  #isReady(docId: number): boolean {
+    return this.#state.kind === 'ready' && this.#state.docId === docId;
+  }
+
   /** Starts a new open: earlier results are dropped from here on. Returns its docId. */
   #begin(name: string, recentId: string | null): number {
     this.flush();
@@ -1115,9 +1102,7 @@ class Session {
     this.#fileHandle = null;
     this.#dismissed = [];
     this.#saveError = null;
-    this.#imageUnreadable = false;
-    this.#noInkFound = false;
-    this.#noTextToMark = false;
+    this.#raised = [];
     this.#pageTexts.clear();
     this.#pageRules.clear();
     this.#pageRuns.clear();
@@ -1139,6 +1124,7 @@ class Session {
     this.#edits = this.#newEdits();
     this.#savedRevision = this.#edits.revision;
     this.#readOnly = false;
+    this.#newer = false;
     this.#takingOver = false;
     this.#restored = [];
     this.#namedImages = new Set();
@@ -1189,7 +1175,7 @@ class Session {
     for (const hash of named) {
       if (this.#namedImages.has(hash)) continue;
       const blob = images.blob(hash);
-      if (blob) this.#trackImageWrite(hash, putImage(hash, blob.type as PreparedImage['type'], blob));
+      if (blob) this.#storeBlob(hash, blob);
     }
     this.#namedImages = named;
   }
@@ -1205,13 +1191,15 @@ class Session {
     if (!this.#editsPending || !target || target.docId !== this.#docCounter) return Promise.resolve(false);
     this.#editsPending = false;
     const body = this.#editsBody();
+    // Stamped now, with the body: a write that waits for pictures must not outrank a later hiding flush's.
+    const stamp = at ?? editsStamp();
     this.#storeReturnedImages(body.objects);
     // Edits name pictures by hash: they land only once the pictures they name are stored (or failed),
     // so a reload right after can't find edits whose pictures are still being written.
     const result =
       this.#imageWrites.size > 0
-        ? Promise.allSettled([...this.#imageWrites]).then(() => putEdits(target.id, body, at))
-        : putEdits(target.id, body, at);
+        ? Promise.allSettled([...this.#imageWrites]).then(() => putEdits(target.id, body, stamp))
+        : putEdits(target.id, body, stamp);
     const write = result.then((ok) => {
       if (this.#editsTarget === target) this.#editsFailed = !ok;
     });
@@ -1326,9 +1314,10 @@ class Session {
     this.#namedImages = new Set(imagesFor([...this.#edits.objects]));
     // Edits stored before a reload were unsaved if they were then; boxes brought back from the file are saved.
     this.#savedRevision = pending.restore.objects === null && pending.edits?.dirty ? UNSAVED : this.#edits.revision;
-    // Never for a document that needed a password: its edits are its content (Goal 15).
+    // Never for a document that needed a password: its edits are its content.
     const storable = recentId !== null && pending.storeEdits && !info.wasEncrypted && this.#notRemembered !== docId;
     // A read-only tab stores nothing: the tab editing the document does.
+    this.#newer = pending.newer === true;
     this.#readOnly = pending.readOnly === true;
     if (this.#readOnly) {
       this.#handedOver.add(docId);
@@ -1351,11 +1340,18 @@ class Session {
   async editHere(): Promise<void> {
     const state = this.#state;
     const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
-    if (state.kind !== 'ready' || !this.#readOnly || this.#takingOver || !state.recentId || !locks) return;
+    if (state.kind !== 'ready' || !this.#readOnly || this.#newer || this.#takingOver || !state.recentId || !locks) return;
     const { docId, recentId: id } = state;
-    const isCurrent = () => this.#state.kind === 'ready' && this.#state.docId === docId;
+    const isCurrent = () => this.#isReady(docId);
     this.#takingOver = true;
     try {
+      // Look before taking over: a tab running a newer Leaflet keeps editing its own edits.
+      const peek = await getEdits(id);
+      if (!isCurrent()) return;
+      if (peek && fromNewer(peek)) {
+        this.#newer = true;
+        return;
+      }
       let held = false;
       try {
         held = (await locks.query()).held?.some((lock) => lock.name === lockName(id)) ?? false;
@@ -1380,6 +1376,12 @@ class Session {
       // What the other tab stored as it let go (it may have stashed them).
       const stored = await getEdits(id);
       if (!isCurrent()) return;
+      if (stored && fromNewer(stored)) {
+        // The other tab runs a newer Leaflet: its edits stay as they are, shown read-only, and it can have the lock back.
+        this.#releaseLock();
+        this.#newer = true;
+        return;
+      }
       // Stored edits name the pages they were made on. If those aren't the pages this tab took the
       // boxes out of, the pages can't be put right in memory: reopen the address, which restores them.
       const chosen = choosePages(state.info.restorable, stored);
@@ -1411,6 +1413,8 @@ class Session {
   async #claimFor(pending: Pending, info: DocInfo): Promise<boolean> {
     const { recentId: id, docId } = pending;
     if (!id || !pending.storeEdits) return true;
+    // Edits from a newer Leaflet take no lock: this tab shows them read-only, so the tab that wrote them can still edit.
+    if (pending.readOnly) return true;
     if (await this.#claim(id, docId, 'now')) return docId === this.#docCounter;
     if (docId !== this.#docCounter) return false;
     if (await this.#claim(id, docId, 'wait')) {
@@ -1425,6 +1429,10 @@ class Session {
       }
       pending.edits = edits;
       pending.restore = chosen;
+      if (edits && fromNewer(edits)) {
+        this.#releaseLock();
+        this.#markNewer(pending);
+      }
       return true;
     }
     if (docId !== this.#docCounter) return false;
@@ -1698,6 +1706,11 @@ function textNotices(objects: readonly PageObject[], runsOf: (page: number) => P
   if (substitute) out.add(copy.noticeSubstituteFont);
   if (overlap) out.add(copy.noticeEditOverlap);
   return unsupported ? [...out, copy.noticeUnsupportedScript] : [...out];
+}
+
+/** The notice for a failed save: a picture nowhere to be found is something to do, not a reason to try again. */
+function saveErrorMessage(err: unknown): string {
+  return err instanceof EngineError && err.code === 'missing-image' ? copy.errorImageMissing : copy.saveFailed;
 }
 
 /** What the file behind an entry's handle may hold: the stored original, or the last save written in place. */

@@ -6,7 +6,7 @@
 import { editRun, placeInk } from '../edit/actions';
 import type { FormValue, PageObject, PageRuns, Rule, Stroke } from '../engine/types';
 import { prepareImage, prepareSignaturePhoto, type PreparedImage } from '../images/prepare';
-import { deleteImageIfOld, forgetSignature, getImage, listSignatures, putImage, rememberSignature, sweepOrphans } from '../recents/store';
+import { deleteImageIfOld, forgetSignature, getImage, listSignatures, putImage, rememberSignature, storageBusy, sweepOrphans } from '../recents/store';
 import { session } from './session.svelte';
 
 /** A prepared image with its bytes as a plain array, so it crosses to a test. */
@@ -26,6 +26,8 @@ export type LeafletTestHooks = {
   dirty(): boolean;
   unsafeToLeave(): boolean;
   storageStale(): boolean;
+  /** Another tab is holding up storage (an open blocked past its wait): every storage call fails at once. */
+  storageBusy(): boolean;
   /** What the update prompt's Reload does before reloading: stores the edits; false when it can't. */
   prepareForUpdate(): Promise<boolean>;
   /** Prepares an image as placing one does (orientation applied, metadata gone, 2400 px at most). */
@@ -77,6 +79,7 @@ export function installTestHooks(): void {
     dirty: () => session.dirty,
     unsafeToLeave: () => session.unsafeToLeave,
     storageStale: () => session.storageStale,
+    storageBusy,
     prepareForUpdate: () => session.prepareForUpdate(),
     prepare: async (file) => forTest(await prepareImage(file)),
     prepareSignaturePhoto: async (file) => {

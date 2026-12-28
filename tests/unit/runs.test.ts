@@ -754,6 +754,41 @@ describe('pageRuns limits and empty pages', () => {
     }
   });
 
+  it('finds a program that only another page past 300 has, in a fresh session', () => {
+    const arimo = readFileSync(fileURLToPath(new URL('../../public/fonts/arimo/regular.ttf', import.meta.url)));
+    const doc = new PDFDocument();
+    const early = new Font('Arimo-Regular', arimo);
+    const late = new Font('Arimo-Regular', Uint8Array.from([...arimo, 0, 0, 0, 0]));
+    const other = new Font('Arimo-Regular', Uint8Array.from([...arimo, 0, 0, 0, 0, 0, 0, 0, 0]));
+    const shown = (f: Font, text: string) => `BT /F1 12 Tf 72 700 Td <${[...text].map((c) => f.encodeCharacter(c).toString(16).padStart(4, '0')).join('')}> Tj ET`;
+    const one = doc.addObject({ Font: { F1: doc.addFont(early) } });
+    const two = doc.addObject({ Font: { F1: doc.addFont(late) } });
+    const three = doc.addObject({ Font: { F1: doc.addFont(other) } });
+    for (let i = 0; i < 300; i++) doc.insertPage(-1, doc.addPage([0, 0, 595, 842], 0, one, shown(early, 'Page one')));
+    doc.insertPage(-1, doc.addPage([0, 0, 595, 842], 0, two, shown(late, 'Page late')));
+    doc.insertPage(-1, doc.addPage([0, 0, 595, 842], 0, three, shown(other, 'Page last')));
+    doc.subsetFonts();
+    const bytes = doc.saveToBuffer('compress').asUint8Array().slice();
+    doc.destroy();
+    early.destroy();
+    late.destroy();
+    other.destroy();
+    const opened = openPdf(bytes);
+    const reopened = opened.doc!;
+    const first = new TextFonts(reopened);
+    const fresh = new TextFonts(reopened);
+    try {
+      const id = pageRuns(reopened, 300, first).runs[0].fonts[0];
+      // Page 301 (index) has neither the first 300 pages' copy nor this one: only a walk of every page finds it.
+      expect(fontFor(fresh, id, 301)).not.toBeNull();
+      expect(fontFor(fresh, 'e'.repeat(32), 301)).toBeNull();
+    } finally {
+      first.destroy();
+      fresh.destroy();
+      reopened.destroy();
+    }
+  });
+
   it('reads the fonts of the first 300 pages only', () => {
     // 300 pages of Arimo, then a page 301 with its own copy: the copy is not a candidate on page 1.
     const arimo = readFileSync(fileURLToPath(new URL('../../public/fonts/arimo/regular.ttf', import.meta.url)));

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 /**
- * A small content stream tokenizer, pure (no MuPDF, so Node and the browser both load it), for
- * redaction's cleanup: replacement text (/ActualText, /Alt, /E) on marked content that MuPDF's
- * redaction leaves behind, and the names of the resources content uses. Strings, hex strings,
- * comments, nested dictionaries and inline image data are skipped, never read as operators.
+ * A small content stream tokenizer, pure (no MuPDF, so Node and the browser both load it), for redaction's cleanup:
+ * replacement text (/ActualText, /Alt, /E) and unused pattern or graphics-state settings that MuPDF's redaction
+ * leaves behind, and the names of the resources content uses. Strings, hex strings, comments, nested dictionaries
+ * and inline image data are skipped, never read as operators.
  */
+import { REPLACEMENT_KEYS } from './pdfobj';
 
 const isSpace = (c: number) => c === 0 || c === 9 || c === 10 || c === 12 || c === 13 || c === 32;
 const isDelimiter = (c: number) => c === 0x28 || c === 0x29 || c === 0x3c || c === 0x3e || c === 0x5b || c === 0x5d || c === 0x7b || c === 0x7d || c === 0x2f || c === 0x25;
@@ -55,8 +56,6 @@ function readName(b: Uint8Array, at: number): { value: string; end: number } {
   }
   return { value: UTF8.decode(new Uint8Array(bytes)), end: i };
 }
-
-const REPLACEMENT_KEYS = new Set(['ActualText', 'Alt', 'E']);
 
 /**
  * Walks the content, calling `onOperator` for each operator with the (at most two) operands just
@@ -153,7 +152,7 @@ function scan(b: Uint8Array, onOperator: (op: string, operands: Operand[], from:
         top.key = name.value;
         top.expectValue = true;
         top.mcidTail = 0;
-        if (REPLACEMENT_KEYS.has(name.value)) top.replaced = true;
+        if (REPLACEMENT_KEYS.includes(name.value)) top.replaced = true;
       } else {
         value({ kind: 'name', value: name.value }, null);
       }
@@ -245,19 +244,22 @@ const SET_STROKE = new Set(['SC', 'SCN', 'RG', 'G', 'K', 'CS']);
  */
 export function dropUnpaintedState(content: Uint8Array): Uint8Array | null {
   type Rec = { start: number; end: number; used: boolean };
-  type State = { fill: Rec | null; stroke: Rec | null; gs: Rec[] };
+  // Graphics states set so far as an immutable list, so `q` is O(1) and marking stops at the first one already
+  // used (a used node's older nodes were marked by the same walk).
+  type GsNode = { rec: Rec; next: GsNode | null };
+  type State = { fill: Rec | null; stroke: Rec | null; gs: GsNode | null };
   const recs: Rec[] = [];
-  let state: State = { fill: null, stroke: null, gs: [] };
+  let state: State = { fill: null, stroke: null, gs: null };
   const saved: State[] = [];
   const ok = scan(content, (op, operands, from, to) => {
     const last = operands[operands.length - 1];
     const named = last !== undefined && last.kind === 'name';
-    if (op === 'q') saved.push({ fill: state.fill, stroke: state.stroke, gs: [...state.gs] });
-    else if (op === 'Q') state = saved.pop() ?? { fill: null, stroke: null, gs: [] };
+    if (op === 'q') saved.push({ ...state });
+    else if (op === 'Q') state = saved.pop() ?? { fill: null, stroke: null, gs: null };
     else if (op === 'gs' && named) {
       const rec = { start: from, end: to, used: false };
       recs.push(rec);
-      state.gs.push(rec);
+      state.gs = { rec, next: state.gs };
     } else if ((op === 'scn' || op === 'SCN') && named) {
       const rec = { start: from, end: to, used: false };
       recs.push(rec);
@@ -271,7 +273,7 @@ export function dropUnpaintedState(content: Uint8Array): Uint8Array | null {
       if (!fill && !stroke && !PAINT_STATE.has(op)) return;
       if (fill && state.fill) state.fill.used = true;
       if (stroke && state.stroke) state.stroke.used = true;
-      for (const g of state.gs) g.used = true;
+      for (let g = state.gs; g && !g.rec.used; g = g.next) g.rec.used = true;
     }
   });
   if (!ok) throw new Error('unreadable-content: the content ends inside a string, dictionary or array');

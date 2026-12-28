@@ -3,7 +3,7 @@ import { test, expect, type Locator, type Page, type TestInfo } from '@playwrigh
 import { PDFDocument } from 'mupdf';
 import type { TextObject } from '../../src/engine/types';
 import { layoutText } from '../../src/text/layout';
-import { captureSaves, openFixture, savedBytes } from './helpers';
+import { captureSaves, openFixture, savedBytes, storedRecentIds } from './helpers';
 
 // Reading the model (positions in points) goes through the test-only hook; every action is the UI.
 test.beforeEach(async ({ page }) => {
@@ -263,8 +263,7 @@ test('undo then save drops the box', async ({ page }, info) => {
 test('opening the saved file resumes the entry with editable boxes', async ({ page }, info) => {
   await openDoc(page, 'plain.pdf');
   // Stored first, so the saved file has an entry to resume.
-  await expect.poll(() => page.evaluate(async () => (await indexedDB.databases()).length)).toBeGreaterThan(0);
-  await page.waitForTimeout(500);
+  await expect.poll(async () => (await storedRecentIds(page)).length).toBe(1);
   await addBox(page, { x: 100, y: 100 }, 'Resume', info);
   await page.keyboard.press('Escape');
   const saved = await savedBytes(page);
@@ -336,7 +335,7 @@ test('composition text commits once', async ({ page, browserName }) => {
   await expect.poll(async () => (await objects(page)).map((o) => o.text)).toEqual(['ét日本']);
 });
 
-test('emoji shows the unsupported notice and saves', async ({ page }, info) => {
+test('emoji shows the unsupported notice and saves, and Greek in Lora falls back with a notice', async ({ page }, info) => {
   await openDoc(page, 'plain.pdf');
   await addBox(page, { x: 100, y: 100 }, 'Hi 😀', info);
   await expect(page.getByText("Leaflet can't add text in this script yet.")).toBeVisible();
@@ -344,14 +343,12 @@ test('emoji shows the unsupported notice and saves', async ({ page }, info) => {
   await expect(boxes(page).locator('.missing')).toHaveCount(1);
   const bytes = await savedBytes(page);
   expect(savedChars(bytes).map((c) => c.c).join('')).toContain('Hi');
-});
-
-test('Greek in Lora falls back with a notice', async ({ page }, info) => {
-  await openDoc(page, 'plain.pdf');
-  await addBox(page, { x: 100, y: 100 }, 'Ελληνικά', info);
+  // A second box on the same page, in a font that lacks Greek.
+  await page.keyboard.press('Escape');
+  await addBox(page, { x: 100, y: 300 }, 'Ελληνικά', info);
   await chooseFont(page, 'Lora');
   await expect(page.getByText("Some characters aren't in Lora, so this text uses Tinos.")).toBeVisible();
-  await expect(boxes(page).locator('.line').first()).toHaveCSS('font-family', /leaflet-tinos-regular/);
+  await expect(boxes(page).last().locator('.line').first()).toHaveCSS('font-family', /leaflet-tinos-regular/);
 });
 
 test('long text stays responsive', async ({ page }, info) => {
@@ -371,16 +368,16 @@ test('long text stays responsive', async ({ page }, info) => {
     return { ms: performance.now() - start, text: el.textContent ?? '' };
   });
   expect(took.text.endsWith('Z')).toBe(true);
-  expect(took.ms).toBeLessThan(500);
+  // A quadratic layout would take many times this; the bound is loose so a loaded machine doesn't fail it.
+  expect(took.ms).toBeLessThan(2000);
   await page.keyboard.type('!');
   await expect.poll(async () => (await objects(page))[0].text.endsWith('Z!')).toBe(true);
 });
 
-test('edits survive reload while typing', async ({ page }, info) => {
+test('an unfinished box typed in survives a reload', async ({ page }, info) => {
   await openDoc(page, 'plain.pdf');
   // Stored first, so the reload finds the document.
-  await expect.poll(() => page.evaluate(async () => (await indexedDB.databases()).length)).toBeGreaterThan(0);
-  await page.waitForTimeout(500);
+  await expect.poll(async () => (await storedRecentIds(page)).length).toBe(1);
   await textTool(page).click();
   await clickPage(page, 0, { x: 100, y: 100 }, info);
   await expect(editor(page)).toBeFocused();
@@ -691,11 +688,19 @@ async function boxAtEnd(page: Page, info: TestInfo): Promise<void> {
   await page.addInitScript(() => localStorage.setItem('leaflet.installHintDismissed', 'true'));
   await page.setViewportSize({ width: 390, height: 520 });
   await openDoc(page, 'plain.pdf');
-  // To the very end of the document: the last page's bottom edge, 16 px above the viewer's end.
-  await viewerOf(page).evaluate((el) => (el.scrollTop = el.scrollHeight));
+  // To the very end of the document: the last page's bottom edge, 16 px above the viewer's end. Scrolled
+  // again on every poll, since the pages still settle into their final sizes after the first scroll (a
+  // single scroll to the end the layout then outgrew left the viewer short of it on Firefox).
   const last = page.locator('[data-page]').last();
   await expect(last.locator('[data-scale]')).toBeVisible();
-  await expect.poll(async () => viewerOf(page).evaluate((el) => el.scrollTop + el.clientHeight >= el.scrollHeight - 1)).toBe(true);
+  await expect
+    .poll(async () =>
+      viewerOf(page).evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+        return el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
+      }),
+    )
+    .toBe(true);
   const pageRect = (await last.boundingBox())!;
   const scale = Number(await last.locator('[data-scale]').getAttribute('data-scale'));
   await textTool(page).click();

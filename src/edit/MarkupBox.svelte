@@ -6,6 +6,7 @@
   import type { MarkupObject } from '../engine/types';
   import { select } from './actions';
   import { editor } from './editor.svelte';
+  import { activateKey } from './gesture';
   import { focusOnRemoval } from './removal';
 
   type Props = {
@@ -65,10 +66,7 @@
   // Enter or Space on the focused mark selects it (focusing already did): nothing more happens, and
   // Space doesn't scroll the page. Arrow keys and R do nothing to a mark.
   function onkeydown(e: KeyboardEvent) {
-    if (e.target === box && (e.key === 'Enter' || e.key === ' ')) {
-      e.preventDefault();
-      select(obj.id);
-    }
+    activateKey(e, box, () => select(obj.id));
   }
 
   // When the mark goes away with focus on it (Delete), focus goes to the viewer, never to another object.

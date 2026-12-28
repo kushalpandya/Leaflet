@@ -2,6 +2,7 @@
 // The lines of a flat form: where a person would write. Worker side: everything MuPDF made lives only for the
 // call, and the UI thread snaps text to what this returns (see `snapPlacement`).
 import { Device, Matrix, type Matrix as MatrixType, type Path, type PDFDocument } from 'mupdf';
+import { release } from './pdfobj';
 import type { Rule } from './types';
 
 /** A rule is at least this long (pt) ... */
@@ -17,22 +18,9 @@ const ABOVE = 2;
 /** The most rules a page gives. */
 export const RULES_MAX = 2000;
 /** The most candidates read from a page's drawing before merging, so a hostile page stays cheap. */
-const CANDIDATES_MAX = 20000;
+const RULE_CANDIDATES_MAX = 20000;
 
 type Point = [number, number];
-
-/** Destroys every object, even when one of the destroys throws. */
-function release(...objects: { destroy(): void }[]): void {
-  let failed: unknown = null;
-  for (const o of objects) {
-    try {
-      o.destroy();
-    } catch (e) {
-      failed ??= e;
-    }
-  }
-  if (failed !== null) throw failed;
-}
 
 function through(ctm: MatrixType, x: number, y: number): Point {
   return [ctm[0] * x + ctm[2] * y + ctm[4], ctm[1] * x + ctm[3] * y + ctm[5]];
@@ -144,14 +132,14 @@ export function pageRules(doc: PDFDocument, index: number): Rule[] {
   try {
     const found: Rule[] = [];
     const add = (rule: Rule): void => {
-      if (found.length < CANDIDATES_MAX && Number.isFinite(rule.x0 + rule.x1 + rule.baseline)) found.push(rule);
+      if (found.length < RULE_CANDIDATES_MAX && Number.isFinite(rule.x0 + rule.x1 + rule.baseline)) found.push(rule);
     };
     device = new Device({
       // MuPDF's binding hands each callback owned copies of its path, stroke state and colour space: they are
       // destroyed here, however the callback returns.
       strokePath(path, stroke, ctm, colorspace) {
         try {
-          if (found.length >= CANDIDATES_MAX) return;
+          if (found.length >= RULE_CANDIDATES_MAX) return;
           const width = stroke.getLineWidth() * Math.hypot(ctm[2], ctm[3]);
           if (!(width <= RULE_MAX_THICKNESS)) return;
           for (const [[x0, y0], [x1, y1]] of segments(path, ctm)) {
@@ -164,7 +152,7 @@ export function pageRules(doc: PDFDocument, index: number): Rule[] {
       },
       fillPath(path, _evenOdd, ctm, colorspace) {
         try {
-          if (found.length >= CANDIDATES_MAX) return;
+          if (found.length >= RULE_CANDIDATES_MAX) return;
           for (const [x0, y0, x1, y1] of rectangles(path, ctm)) {
             if (y1 - y0 > RULE_MAX_THICKNESS || x1 - x0 < RULE_MIN_LENGTH) continue;
             add({ x0, x1, baseline: y0 - ABOVE });

@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Pure geometry for items (images and ink): the screen overlay and the engine both use it, so a
-// saved item sits where it was shown. View space: points from the page's top-left, y down.
+// Pure geometry shared by the screen overlay and the engine, so a saved object sits where it was shown: item
+// matrices, resizing, clamping to the page, drag boxes and lines, redaction boxes, comment bubbles. View space:
+// points from the page's top-left, y down.
 import { LINE_MIN, snapAngle } from './shapes';
 import type { ItemObject, LineObject } from './types';
 
 /** `[a, b, c, d, e, f]` as MuPDF's: x' = a x + c y + e, y' = b x + d y + f. */
 export type Matrix = [number, number, number, number, number, number];
 type Box = Pick<ItemObject, 'x' | 'y' | 'width' | 'height' | 'rotation'>;
-type Bounds = { x0: number; y0: number; x1: number; y1: number };
+/** A rectangle in page view space: `x0, y0` the top-left, `x1, y1` the bottom-right. */
+export type Bounds = { x0: number; y0: number; x1: number; y1: number };
 export type Corner = 'nw' | 'ne' | 'sw' | 'se';
 
 /** The least length of an item's shorter side, in points. */

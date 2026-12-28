@@ -12,6 +12,7 @@
   import EditMask from './EditMask.svelte';
   import { runAt } from './edittext';
   import FormatBar from './FormatBar.svelte';
+  import { DRAG_SLOP } from './gesture';
   import ItemBox from './ItemBox.svelte';
   import LineBox from './LineBox.svelte';
   import MarkupBox from './MarkupBox.svelte';
@@ -63,8 +64,6 @@
   let drew = false;
   /** A pen is drawing: its touch events are cancelled (see the listeners below), a finger's never. */
   let penDrawing = false;
-  /** Pointer travel before a press counts as a drag, in CSS pixels. */
-  const DRAW_SLOP = 4;
 
   function onpointerdown(e: PointerEvent) {
     drew = false;
@@ -127,13 +126,13 @@
     }
     const m = mark;
     if (m && e.pointerId === m.pointer) {
-      if (!m.moved && Math.hypot(e.clientX - m.clientX, e.clientY - m.clientY) < DRAW_SLOP) return;
+      if (!m.moved && Math.hypot(e.clientX - m.clientX, e.clientY - m.clientY) < DRAG_SLOP) return;
       mark = { ...m, moved: true, to: pointOf(e) };
       return;
     }
     const d = draw;
     if (!d || e.pointerId !== d.pointer) return;
-    if (!d.moved && Math.hypot(e.clientX - d.clientX, e.clientY - d.clientY) < DRAW_SLOP) return;
+    if (!d.moved && Math.hypot(e.clientX - d.clientX, e.clientY - d.clientY) < DRAG_SLOP) return;
     draw = { ...d, moved: true, to: pointOf(e), shift: e.shiftKey };
   }
 

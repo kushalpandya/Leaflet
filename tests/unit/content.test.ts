@@ -222,4 +222,15 @@ describe('dropUnpaintedState', () => {
     expect(drop('(/P1 scn) Tj BI /W 1 ID /P1 scn EI')).toBeNull();
     expect(() => dropUnpaintedState(enc.encode('/GS1 gs (open'))).toThrow(/unreadable-content/);
   });
+
+  it('handles a hostile run of graphics states and q without quadratic work', () => {
+    const n = 50_000;
+    const started = Date.now();
+    const out = dropUnpaintedState(enc.encode('/G gs q '.repeat(n)));
+    expect(out).not.toBeNull();
+    expect(dec.decode(out!)).not.toContain('gs');
+    expect(Date.now() - started).toBeLessThan(5000);
+    // painting under all of them keeps every one
+    expect(dropUnpaintedState(enc.encode(`${'/G gs q '.repeat(n)}0 0 5 5 re f`))).toBeNull();
+  });
 });

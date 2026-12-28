@@ -6,9 +6,6 @@ import { captureSaves, openBytes, openFixture, savedBytes } from './helpers';
 // Comment bubbles: a text box with a bubble and an aimable tail. The model is read through the test hook
 // (positions in points); every change goes through the UI. plain.pdf is a single US Letter page. Points are chosen to be on screen at every viewport.
 
-// "Ready to work offline" and the install hint come and go above the pages, which would move what is measured.
-test.use({ serviceWorkers: 'block' });
-
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('leaflet.installHintDismissed', 'true'));
   await captureSaves(page);
@@ -109,39 +106,6 @@ test('the Comment button follows Markup, is a full target, and arms the tool', a
   await expect(commentButton(page)).toHaveAttribute('aria-pressed', 'false');
 });
 
-test('Comment is disabled while another tab edits the document', async ({ page, context }) => {
-  await openDoc(page);
-  // The document must be stored before a second tab can open its address.
-  await expect
-    .poll(() =>
-      page.evaluate(
-        () =>
-          new Promise<number>((resolve, reject) => {
-            const request = indexedDB.open('leaflet');
-            request.onerror = () => reject(request.error);
-            request.onsuccess = () => {
-              const db = request.result;
-              const all = db.transaction('recents').objectStore('recents').getAll();
-              all.onerror = () => reject(all.error);
-              all.onsuccess = () => {
-                db.close();
-                resolve(all.result.length);
-              };
-            };
-          }),
-      ),
-    )
-    .toBe(1);
-  const other = await context.newPage();
-  await other.goto(page.url());
-  await expect(other.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
-  await expect(other.getByText('This document is open for editing in another tab.')).toBeVisible();
-  await expect(button(other, 'Comment')).toHaveAttribute('aria-disabled', 'true');
-  // Playwright waits for an aria-disabled button to be enabled: press it anyway.
-  await button(other, 'Comment').click({ force: true });
-  await expect(button(other, 'Comment')).toHaveAttribute('aria-pressed', 'false');
-});
-
 test('a click places a comment with its tail tip at the click, the bubble above and right, and typing goes in', async ({ page }, info) => {
   await openDoc(page);
   const at = { x: 200, y: 300 };
@@ -198,6 +162,7 @@ test('double-clicking the button keeps the tool armed after placing', async ({ p
 });
 
 test('near the top and right edges the bubble flips below and to the left, and stays on the page', async ({ page }, info) => {
+  test.skip(info.project.name !== 'chromium', 'placeBubble is pure and unit tested; the placing test above covers the wiring in every browser');
   await openDoc(page);
   const { width, height } = await pageSize(page);
   const cases: { at: Pt; below: boolean; left: boolean }[] = [
@@ -377,6 +342,7 @@ async function freshPage(browser: Browser, info: TestInfo): Promise<Page> {
 }
 
 test('a saved file with a comment, reopened in a fresh browser, shows it live with its text, fill and tip', async ({ page, browser }, info) => {
+  test.skip(info.project.name !== 'chromium', 'engine-independent; the unit tests and record.spec.ts cover it in every browser');
   await openDoc(page);
   await addComment(page, { x: 300, y: 250 }, 'Saved note', info);
   await page.keyboard.press('Escape');

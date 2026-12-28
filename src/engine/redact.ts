@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Applies redaction and whiteout boxes to a fresh copy of a document, in the worker. MuPDF's redaction
-// removes the text glyphs, image pixels and line art under each box; this file removes what MuPDF
-// leaves (annotations and form fields, replacement text, a page's thumbnail and other applications'
-// data, originals kept alive by shared resources and structure references) and then draws the fills.
+// Removes what is under redaction and whiteout boxes (applyRemovals) and the original glyphs of edited lines
+// (removeText) from a fresh copy of a document, in the worker. MuPDF's redaction removes the glyphs, image pixels
+// and line art; this file removes what it leaves behind (annotations and form fields, replacement text, a page's
+// thumbnail and other applications' data, originals kept alive by shared resources and structure references) and
+// then draws the fills.
 // Anything in doubt is removed, never kept: the point is that nothing under a box survives in the file.
 import { PDFDocument, PDFPage, type Matrix, type PDFObject } from 'mupdf';
 import { dropUnpaintedState, stripReplacementText } from './content';
 import { appendContent, fill, invert, num, ownResources } from './draw';
 import { arrayOf, contentStreams, copyOf, direct, items, kidsOf, MAX_DEPTH, numberOf, readAll, REPLACEMENT_KEYS, subtypeOf, terminalField } from './pdfobj';
 import { pruneResources } from './prune';
-import { overlaps, type Bounds } from './removal';
+import { objectBounds, overlaps, type Bounds } from './removal';
 import type { RedactObject, TextObject } from './types';
 
 /** A field's values: when one is an object of its own (a signature dictionary, a rich text stream), it is emptied too. */
@@ -133,7 +134,7 @@ function removeAnnotations(doc: PDFDocument, pages: Map<number, PageWork>): Set<
   for (const { object, transform, boxes } of pages.values()) {
     const annots = annotationsOf(object, transform);
     // An annotation whose /Rect is missing or not four numbers can't be placed, so it can't be shown clear of a box: it goes too.
-    const hit = (a: Annot) => a.bounds === null || boxes.some((b) => overlaps(a.bounds!, { x0: b.x, y0: b.y, x1: b.x + b.width, y1: b.y + b.height }));
+    const hit = (a: Annot) => a.bounds === null || boxes.some((b) => overlaps(a.bounds!, objectBounds(b)));
     const removed = new Set<Annot>();
     const take = (a: Annot): void => {
       if (removed.has(a)) return;
@@ -230,6 +231,18 @@ function walkXObjects(resources: PDFObject, visit: (ref: PDFObject, dict: PDFObj
     if (subtypeOf(dict) === 'Form') walkXObjects(dict.get('Resources'), visit, seen, depth + 1);
   });
 }
+
+/** Adds to `victims` the object number of every XObject the page reaches before redaction: the originals MuPDF leaves where a shared dictionary lists them. */
+const collectVictims = (page: PDFObject, victims: Set<number>): void =>
+  walkXObjects(page.getInheritable('Resources'), (ref) => {
+    const n = numberOf(ref);
+    if (n !== null) victims.add(n);
+  }, new Set());
+
+/** A page's thumbnail, other applications' private data and metadata: all may hold the words that were removed. */
+const dropPrivateData = (page: PDFObject): void => {
+  for (const key of ['Thumb', 'PieceInfo', 'Metadata']) page.delete(key);
+};
 
 /** `props` with any entry holding /ActualText, /Alt or /E replaced by a copy without them, as a new dictionary (null when there is no /Properties). */
 function cleanProperties(doc: PDFDocument, props: PDFObject): PDFObject | null {
@@ -382,17 +395,13 @@ export function applyRemovals(doc: PDFDocument, boxes: RedactObject[], tagged: b
     if (pageNumber === null) throw new Error(`Page ${index + 1} is not an indirect object, so its structure can't be cleaned`);
     boxPages.add(pageNumber);
 
-    // The XObjects the page reached before redaction: the originals, which MuPDF leaves where a shared dictionary lists them.
-    walkXObjects(object.getInheritable('Resources'), (ref) => {
-      const n = numberOf(ref);
-      if (n !== null) victims.add(n);
-    }, new Set());
+    collectVictims(object, victims);
 
     redactPage(doc, index, here);
 
     cleanPage(doc, object);
 
-    for (const key of ['Thumb', 'PieceInfo', 'Metadata']) object.delete(key);
+    dropPrivateData(object);
   }
 
   // Whatever the fills are drawn as, a structure tree that is there is cleaned (a save redone untagged still has one).
@@ -460,14 +469,9 @@ function redactGlyphs(doc: PDFDocument, index: number, targets: [number, number]
 }
 
 /**
- * Removes the original glyphs of edited lines (text boxes with a `source`, empty ones too) from `doc` (a fresh copy):
- * per page, ascending, MuPDF's text-only redaction at every target; then, as for a redaction box, the page gets its own
- * resources and its content and forms lose replacement text and unpainted state (so /ActualText holding the old words
- * can't come back through extraction), and its /Thumb, /PieceInfo and /Metadata go (as for a redaction box: another
- * application's private data, an Illustrator native copy for one, holds the old words; Leaflet's own record was taken out
- * before this runs and is written again after). Once: the structure tree loses /ActualText for those pages
- * (alt text and titles stay), and every page's resources are pruned so the originals nothing draws any more drop out.
- * Annotations and fields are left alone. Content a stream can't be read for fails the save.
+ * Removes the original glyphs of edited lines (text boxes with a source, empty ones too) from a fresh copy, then cleans
+ * their pages as a redaction does, so the old words can't come back through replacement text or private data.
+ * Annotations and fields are left alone. See "Edit existing text" in AGENTS.md.
  */
 export function removeText(doc: PDFDocument, edits: TextObject[]): void {
   const count = doc.countPages();
@@ -487,14 +491,10 @@ export function removeText(doc: PDFDocument, edits: TextObject[]): void {
     const pageNumber = numberOf(object);
     if (pageNumber === null) throw new Error(`Page ${index + 1} is not an indirect object, so its structure can't be cleaned`);
     pages.add(pageNumber);
-    // The XObjects the page reached before: the originals MuPDF leaves where a shared dictionary lists them.
-    walkXObjects(object.getInheritable('Resources'), (ref) => {
-      const n = numberOf(ref);
-      if (n !== null) victims.add(n);
-    }, new Set());
+    collectVictims(object, victims);
     redactGlyphs(doc, index, byPage.get(index)!);
     cleanPage(doc, object);
-    for (const key of ['Thumb', 'PieceInfo', 'Metadata']) object.delete(key);
+    dropPrivateData(object);
   }
   cleanStructure(doc, pages, new Set(), new Set(), ['ActualText']);
   pruneResources(doc, victims);

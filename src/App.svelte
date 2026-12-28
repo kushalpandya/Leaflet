@@ -9,6 +9,7 @@
   import ObjectLayer from './edit/ObjectLayer.svelte';
   import ToolOptions from './edit/ToolOptions.svelte';
   import { isTypingTarget, matchShortcut } from './edit/shortcuts';
+  import { isItem } from './engine/types';
   import { onDropFile, onLaunchFile, pickFile, PDF_ACCEPT } from './files/open';
   import Landing from './landing/Landing.svelte';
   import { isOpenShortcut } from './landing/shortcut';
@@ -23,7 +24,7 @@
   let viewer = $state<ReturnType<typeof Viewer> | null>(null);
   let zoom = $state(1);
   let dragging = $state(false);
-  /** Height of the PWA messages (floating on the landing page; in flow above the bottom tools with a document, where the phone format bar docks above them); 0 when there are none. */
+  /** Height of the PWA messages, 0 when there are none. They float on the landing page and sit above the bottom tools with a document. */
   let floatHeight = $state(0);
 
   const current = $derived(session.state);
@@ -85,7 +86,6 @@
     if (viewing) editingKey(event);
   }
 
-  /** The editing shortcuts, while a document is open. */
   function editingKey(event: KeyboardEvent) {
     // Another tab edits the document: nothing here changes it.
     if (event.defaultPrevented || session.readOnly) return;
@@ -140,9 +140,9 @@
       }
       case 'rotate-right':
       case 'rotate-left': {
-        // Only for a picture, ink, shape or drawing; with a box, a line, a mark or nothing selected the key does nothing.
+        // Only for a picture, ink, shape or drawing.
         const selected = objectById(editor.selected);
-        if (!selected || selected.type === 'text' || selected.type === 'line' || selected.type === 'markup' || selected.type === 'comment' || selected.type === 'redact') return;
+        if (!selected || !isItem(selected)) return;
         event.preventDefault();
         rotateBy(action === 'rotate-right' ? 90 : -90);
         return;
@@ -216,7 +216,7 @@
   {#if current.kind === 'ready' && session.engine}
     <EditorBar
       name={current.name}
-      saving={session.saving}
+      saving={session.saving || session.newerEdits}
       bind:zoom
       onsave={() => save()}
       hasFields={session.fields.length > 0}
@@ -258,7 +258,10 @@
     <main class="content">
       {#if notices.length > 0 || session.readOnly}
         <div class="notices">
-          {#if session.readOnly}
+          {#if session.newerEdits}
+            <!-- Not dismissable, and no way to take the document over: its edits are from a newer Leaflet, which this tab can't write. -->
+            <Notice message={copy.readOnlyNewerVersion} />
+          {:else if session.readOnly}
             <!-- Not dismissable: it says why the tools are disabled, and offers the way out. -->
             <Notice
               message={copy.readOnlyOtherTab}

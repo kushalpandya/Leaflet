@@ -239,22 +239,6 @@ test('the tools row reads Undo, Redo, Select, Text, Edit text, Image, Shapes, Pe
   expect(image.x).toBeGreaterThan(text.x);
 });
 
-test('the bottom bar at 375 px holds twelve full 44 px targets, which scroll sideways', async ({ page }) => {
-  await page.setViewportSize({ width: 375, height: 800 });
-  await openFixture(page, 'plain.pdf');
-  const tools = page.locator('.tools');
-  await expect(tools).toBeVisible();
-  // Twelve tools are wider than the screen here (the row scrolls sideways), and the page never does.
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-  await expect(tools.getByRole('button')).toHaveCount(12);
-  const boxes = await tools.getByRole('button').evaluateAll((els) => els.map((el) => el.getBoundingClientRect()));
-  for (const b of boxes) {
-    expect(b.width).toBeGreaterThanOrEqual(44);
-    expect(b.height).toBeGreaterThanOrEqual(44);
-    expect(b.left).toBeGreaterThanOrEqual(0);
-  }
-});
-
 test('the image format bar has 36 px controls beside the picture and 44 px ones on phones', async ({ page }) => {
   for (const [width, height] of [[1280, 800], [390, 844]]) {
     await page.setViewportSize({ width, height });

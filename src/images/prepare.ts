@@ -23,6 +23,9 @@ export type PreparedImage = {
 /** JPEG quality for opaque pictures. */
 const JPEG_QUALITY = 0.9;
 
+/** The most pixels a picture is ever decoded at full size: beyond this only a decode at the final size is tried. */
+const MAX_FULL_DECODE = 100_000_000;
+
 type Canvas = OffscreenCanvas | HTMLCanvasElement;
 type Context = OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D;
 
@@ -92,7 +95,8 @@ async function shownSize(file: Blob): Promise<{ width: number; height: number } 
  * `file` decoded upright. A picture longer than `maxSide` is decoded at its final size where the
  * browser can: a 48 MP phone photo is some 190 MB as a bitmap, enough to kill the tab on a phone.
  * The decode is checked against the size asked for (a browser that reads the size before applying
- * the orientation would hand back a different one) and the full decode is the fallback.
+ * the orientation would hand back a different one) and the full decode is the fallback, refused past
+ * `MAX_FULL_DECODE` pixels.
  */
 async function decode(file: Blob, maxSide: number): Promise<ImageBitmap> {
   const size = await shownSize(file);
@@ -107,6 +111,8 @@ async function decode(file: Blob, maxSide: number): Promise<ImageBitmap> {
     } catch {
       // Not supported here, or too large to decode this way: the full decode below decides.
     }
+    // A small file can declare a huge picture; decoding that at full size could kill the tab.
+    if (size.width * size.height > MAX_FULL_DECODE) throw unreadable();
   }
   return createImageBitmap(file, { imageOrientation: 'from-image' });
 }

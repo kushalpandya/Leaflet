@@ -5,6 +5,7 @@ import { drawObjects } from './draw';
 import { applyFormValues, flattenForm, readFormWidgets } from './forms';
 import { applyRemovals, removeText } from './redact';
 import { findRestorable, pageGeometry, removeRecords, stripPages } from './record';
+import { direct, numberOf } from './pdfobj';
 import { cutIds } from './removal';
 import { isTagged, TaggingError } from './structure';
 import { isRedact, type DocInfo, type FormValue, type OpenOutcome, type PageObject, type PageSize, type TextObject, type XfaKind } from './types';
@@ -97,26 +98,11 @@ export function savePdf(doc: PDFDocument): Uint8Array {
 }
 
 /**
- * Saves `original` (the document's bytes, decrypted if it needed a password) with `objects` drawn
- * in. Works on a fresh copy, so every save starts from the original and the open document is left
- * as it was. Only Leaflet's own fonts are subset (drawObjects does that); the document's are untouched.
- * The `restored` pages (which the open document shows without Leaflet's earlier drawing) are stripped
- * of it first; every other record is removed, so the old drawing on pages not restored stays as
- * ordinary content and no stale record is left behind. Redaction and whiteout boxes are applied to the copy
- * (see redact.ts) before the items are drawn: the items under a box (`cutIds`) are drawn first as ordinary,
- * unrecorded content so the removal cuts them too, then `applyRemovals`, then the other items, recorded as
- * always (a box is never recorded). If adding the boxes to a tagged PDF's
- * structure fails, the save is redone on a fresh copy without tagging: the boxes are drawn, record
- * `struct: false`. (Taking a restored page's old elements out never fails a save: `stripPages`
- * leaves elements it can't take out where they are.) `images` holds the encoded bytes of every
- * picture by hash; one the objects need that is missing fails the save with `missing-image:<hash>`.
- * `form.fields` are written into the copy's fields after the redaction (so a field a box removed never
- * gets its value) and before Leaflet's items are drawn; `form.flatten` then bakes the form into the pages
- * (see forms.ts), so the record's wrapping streams stay outermost and the items still restore.
- * Edited lines (text boxes with a `source`, see "Edit existing text" in AGENTS.md) first lose their original glyphs
- * (`removeText`, every one including those a box cuts); then they are drawn, in the document's own fonts where
- * `textLayout` says so (`embedded`: a `Font` per program id, `missing-font:<id>` when one is missing), as ordinary
- * unrecorded, untagged content (the ones a box cuts with the other cut items, so the box removes them too).
+ * Saves `original` (decrypted if it needed a password) with `objects` and form values drawn in, on a fresh copy
+ * so the open document never changes. Order: strip restored pages and old records, remove edited lines' glyphs,
+ * draw the items a box cuts and apply the boxes, write form values, flatten, then draw edited lines
+ * (unrecorded) and the other items (recorded). A tagging failure redoes the save untagged. See "Drawing on
+ * save", "Redact and whiteout" and "Edit existing text" in AGENTS.md.
  */
 export function saveWithObjects(
   original: Uint8Array,
@@ -130,8 +116,8 @@ export function saveWithObjects(
   const boxes = objects.filter(isRedact);
   const cut = cutIds(objects);
   // Edited lines of the page's own text, apart: their originals are removed first and they are drawn unrecorded.
-  const edits = objects.filter((o): o is TextObject => o.type === 'text' && o.source !== undefined);
-  const isEdit = (o: PageObject) => o.type === 'text' && o.source !== undefined;
+  const isEdit = (o: PageObject): o is TextObject => o.type === 'text' && o.source !== undefined;
+  const edits = objects.filter(isEdit);
   const under = objects.filter((o) => cut.has(o.id));
   const keptEdits = objects.filter((o) => isEdit(o) && !cut.has(o.id));
   const kept = objects.filter((o) => !isRedact(o) && !cut.has(o.id) && !isEdit(o));
@@ -214,12 +200,12 @@ function hasSignedField(fields: PDFObject, parentType: string | null, depth: num
   if (!fields.isArray() || depth > MAX_FIELD_DEPTH) return false;
   for (let i = 0; i < fields.length; i++) {
     const ref = fields.get(i);
-    if (ref.isIndirect()) {
-      const num = ref.asIndirect();
+    const num = numberOf(ref);
+    if (num !== null) {
       if (visited.has(num)) continue;
       visited.add(num);
     }
-    const field = ref.resolve();
+    const field = direct(ref);
     if (!field.isDictionary()) continue;
     const ft = field.get('FT');
     const type = ft.isName() ? ft.asName() : parentType;

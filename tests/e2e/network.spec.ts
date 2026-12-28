@@ -5,6 +5,9 @@ import { captureSaves, openFixture } from './helpers';
 
 const OUT = fileURLToPath(new URL('../fixtures/out/', import.meta.url));
 
+// The service worker's own fetches are part of what this checks.
+test.use({ serviceWorkers: 'allow' });
+
 test('makes no third-party requests and no CSP violations', async ({ page, context, baseURL }) => {
   const origin = new URL(baseURL!).origin;
   const foreign: string[] = [];

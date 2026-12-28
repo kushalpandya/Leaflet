@@ -5,6 +5,8 @@ import type { TextStyle } from '../text/layout';
 
 /** Largest canvas iOS will draw (4096 x 4096). Bigger canvases render blank there. The engine never renders more. */
 export const MAX_PIXELS = 16_777_216;
+/** The most glyphs (characters) read from one page, for Edit text's runs and the Markup tool's text: a hostile page stays cheap. */
+export const PAGE_GLYPHS_MAX = 200_000;
 
 /**
  * A page as shown: `width` and `height` in points after /Rotate. `rotate` is the page's rotation,

@@ -457,3 +457,41 @@ describe('an edited line in the model (what editRun, typing and leaving do)', ()
     expect(o.type === 'text' && o.text === '' && o.source !== undefined).toBe(true);
   });
 });
+
+describe('load with objects this version does not know', () => {
+  it('leaves out an unknown type, a non-object and a text box with no style, and keeps the rest', () => {
+    const model = new EditModel();
+    const box = newTextObject(0, 1, 2);
+    const future = { id: 'f1', type: 'sticker', page: 0, x: 1, y: 1 };
+    const noStyle = { id: 'f2', type: 'text', page: 0, x: 1, y: 1, width: null, text: 'x', color: '#000000' };
+    const styled = { ...future, style: box.style, text: 'looks like text' };
+    expect(() => model.load([future, null, 'x', 7, noStyle, styled, box, shapeObject()] as never)).not.toThrow();
+    expect(model.objects.map((o) => o.type)).toEqual(['text', 'shape']);
+    expect(model.objects[0].id).toBe(box.id);
+  });
+
+  it('refuses to add or update into an unknown type', () => {
+    const model = new EditModel();
+    expect(model.add({ id: 'f1', type: 'sticker', page: 0 } as never)).toBe(false);
+    expect(model.objects).toEqual([]);
+  });
+});
+
+describe('moving an ink or pen object', () => {
+  it('is one step and keeps the same strokes array, whatever else it changes', () => {
+    for (const make of [() => penObject(), () => ({ ...penObject(), type: 'ink' as const, color: '#2A1E17' })]) {
+      const model = new EditModel();
+      const o = make();
+      model.add(o as never);
+      const strokes = (model.objects[0] as InkObject).strokes;
+      expect(model.update(o.id, { x: o.x + 5 })).toBe(true);
+      expect((model.objects[0] as InkObject).strokes).toBe(strokes);
+      expect(model.objects[0]).toMatchObject({ x: o.x + 5 });
+      const revision = model.revision;
+      expect(model.update(o.id, { x: o.x + 5 })).toBe(true);
+      expect(model.revision).toBe(revision);
+      model.undo();
+      expect(model.objects[0]).toMatchObject({ x: o.x });
+    }
+  });
+});

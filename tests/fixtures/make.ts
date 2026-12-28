@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Generates every fixture PDF into tests/fixtures/out/ with MuPDF, so no binary test files live in git.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { ColorSpace, Font, PDFDocument, Pixmap, type PDFObject } from 'mupdf';
 import { FONT_MENU, fontFileUrl } from '../../src/text/fonts';
@@ -36,8 +36,21 @@ function save(doc: PDFDocument, options: string): Uint8Array {
   return bytes;
 }
 
+/**
+ * Writes a fixture without ever leaving a short file in view: identical bytes are left alone, anything
+ * else is written to a temporary name and renamed over (atomic), so a Vitest and a Playwright run
+ * sharing tests/fixtures/out/ never read a half-written file.
+ */
 function write(name: string, bytes: Uint8Array | string): void {
-  writeFileSync(OUT + name, bytes);
+  const data = Buffer.from(bytes);
+  try {
+    if (readFileSync(OUT + name).equals(data)) return;
+  } catch {
+    // Missing: write it.
+  }
+  const tmp = `${OUT}${name}.${process.pid}.tmp`;
+  writeFileSync(tmp, data);
+  renameSync(tmp, OUT + name);
 }
 
 function signed(): PDFDocument {
@@ -637,7 +650,11 @@ function edit(): PDFDocument {
   return doc;
 }
 
-export function makeFixtures(): void {
+/**
+ * `images: false` skips the photo and PNG fixtures (about 3 s of encoding). Unit tests must not read
+ * image fixtures from disk; they import the generators above instead. The e2e setup keeps them.
+ */
+export function makeFixtures({ images = true }: { images?: boolean } = {}): void {
   mkdirSync(OUT, { recursive: true });
   const plainBytes = save(plain(), 'compress');
   write('plain.pdf', plainBytes);
@@ -676,17 +693,20 @@ export function makeFixtures(): void {
   write('broken-page-tree.pdf', save(brokenPageTree(), ''));
   write('cyclic-fields.pdf', save(cyclicFields(), ''));
   write('no-pages.pdf', save(new PDFDocument(), ''));
-  write('photo-exif6.jpg', photoExif6());
-  write('photo-6000.jpg', photo6000(false));
-  write('photo-6000-exif6.jpg', photo6000(true));
-  write('alpha.png', alphaPng());
-  write('big.png', bigPng());
-  write('signature-photo.jpg', signaturePhoto());
+  if (images) {
+    const wide = photo6000(false);
+    write('photo-exif6.jpg', photoExif6());
+    write('photo-6000.jpg', wide);
+    write('photo-6000-exif6.jpg', withSegment(wide, exifSegment()));
+    write('alpha.png', alphaPng());
+    write('big.png', bigPng());
+    write('signature-photo.jpg', signaturePhoto());
+  }
   write('not-a-pdf.pdf', 'hello');
   write('empty.pdf', new Uint8Array(0));
 }
 
 /** Vitest globalSetup entry point. */
 export default function setup(): void {
-  makeFixtures();
+  makeFixtures({ images: false });
 }
