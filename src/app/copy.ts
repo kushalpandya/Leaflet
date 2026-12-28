@@ -255,6 +255,7 @@ const copy = {
   noticeFallbackFont: (font: string, fallback: string) => `Some characters aren't in ${font}, so this text uses ${fallback}.`,
   noticeUnsupportedScript: "Leaflet can't add text in this script yet.",
   noticeSubstituteFont: "Some edited text uses a substitute font, because this PDF doesn't include every character it needs.",
+  editOverlapDescription: 'Overlaps other text on the page',
   noticeEditOverlap: 'Some edited text now overlaps other text on the page.',
 } as const;
 

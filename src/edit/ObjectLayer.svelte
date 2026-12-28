@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script lang="ts">
-  import { flushSync } from 'svelte';
+  import { flushSync, untrack } from 'svelte';
   import { session } from '../app/session.svelte';
   import { WHITEOUT_FILL } from '../engine/geometry';
   import type { ViewStroke } from '../engine/pen';
@@ -12,6 +12,7 @@
   import EditMask from './EditMask.svelte';
   import { runAt } from './edittext';
   import FormatBar from './FormatBar.svelte';
+  import { PAGE_GAP } from '../viewer/layout';
   import { DRAG_SLOP } from './gesture';
   import ItemBox from './ItemBox.svelte';
   import LineBox from './LineBox.svelte';
@@ -100,7 +101,23 @@
 
   // Edit text armed: the run under a mouse gets a dashed outline (a finger has no hover; its tap picks).
   // The mouse's last point on this page; the run under it follows from the runs, so one that arrives under a still mouse is outlined.
+  // The client point is kept as well: scrolling or zooming moves the page under a still mouse, so the page point is read again then.
   let mouseAt = $state.raw<{ x: number; y: number } | null>(null);
+  let mouseClient: { x: number; y: number } | null = null;
+
+  /** The page point under the mouse's last client point, or null once that point is not over this page (or there is no mouse). */
+  function pointUnderMouse(): { x: number; y: number } | null {
+    if (!mouseClient || !layer) return null;
+    const rect = layer.getBoundingClientRect();
+    const x = (mouseClient.x - rect.left) / scale;
+    const y = (mouseClient.y - rect.top) / scale;
+    return x < 0 || y < 0 || x > page.width || y > page.height ? null : { x, y };
+  }
+
+  function forgetMouse() {
+    mouseClient = null;
+    mouseAt = null;
+  }
   // A line already edited has its own box, which takes the click, so only the page's own text is outlined.
   const hover = $derived.by((): TextRun | null => {
     if (!mouseAt || editor.tool !== 'edittext') return null;
@@ -113,6 +130,7 @@
 
   function onpointermove(e: PointerEvent) {
     if (editor.tool === 'edittext' && e.pointerType === 'mouse') {
+      mouseClient = { x: e.clientX, y: e.clientY };
       mouseAt = pointOf(e);
       return;
     }
@@ -230,8 +248,43 @@
     if (editor.tool !== 'shape' && editor.tool !== 'redact') draw = null;
     if (editor.tool !== 'pen' && editor.tool !== 'highlighter') stroke = null;
     if (editor.tool !== 'markup') mark = null;
-    if (editor.tool !== 'edittext') mouseAt = null;
+    if (editor.tool !== 'edittext') forgetMouse();
     if (!editor.draws) penDrawing = false;
+  });
+
+  // Another tab took over editing: the layer is inert, so a gesture in progress never gets its release. Its preview and pointer state go.
+  $effect(() => {
+    if (!session.readOnly) return;
+    const ids = untrack(() => [draw?.pointer, stroke?.pointer, mark?.pointer]);
+    for (const id of ids) {
+      if (id === undefined) continue;
+      try {
+        layer?.releasePointerCapture(id);
+      } catch {
+        // The browser no longer has that pointer.
+      }
+    }
+    draw = null;
+    stroke = null;
+    mark = null;
+    penDrawing = false;
+    drew = false;
+    forgetMouse();
+  });
+
+  // The outline follows the page under a still mouse: scrolling the viewer and zooming read the point again.
+  $effect(() => {
+    void scale;
+    if (mouseClient) mouseAt = pointUnderMouse();
+  });
+  $effect(() => {
+    const view = layer?.closest<HTMLElement>('[data-doc-id]');
+    if (!view || editor.tool !== 'edittext') return;
+    const follow = () => {
+      if (mouseClient) mouseAt = pointUnderMouse();
+    };
+    view.addEventListener('scroll', follow, { passive: true });
+    return () => view.removeEventListener('scroll', follow);
   });
 
   /**
@@ -267,7 +320,7 @@
       const runs = session.peekRuns(index);
       const run = runs && runAt(runs.runs, at.x, at.y);
       if (!runs || !run) return;
-      mouseAt = null;
+      forgetMouse();
       const id = editRun(index, run, runs.fonts, at.x);
       if (id === '') return;
       // Focus within the click itself: iOS opens the keyboard only then.
@@ -303,7 +356,7 @@
   {onpointerup}
   onpointercancel={ondrawcancel}
   onlostpointercapture={ondrawcancel}
-  onpointerleave={() => (mouseAt = null)}
+  onpointerleave={forgetMouse}
 >
   <!-- Under everything: where the page's own text was replaced, the paper hides the original glyphs. -->
   {#each objects as obj (obj.id)}
@@ -320,7 +373,7 @@
         <FormatBar {obj} {scale} anchor={elements[obj.id] ?? null} />
       {/if}
     {:else if isItem(obj)}
-      <ItemBox {obj} {scale} pageWidth={page.width} pageHeight={page.height} bind:box={elements[obj.id]} />
+      <ItemBox {obj} {scale} pageWidth={page.width} pageHeight={page.height} roomAbove={index === 0 ? PAGE_GAP : Infinity} bind:box={elements[obj.id]} />
       {#if editor.selected === obj.id && !session.readOnly}
         <FormatBar {obj} {scale} anchor={elements[obj.id] ?? null} />
       {/if}

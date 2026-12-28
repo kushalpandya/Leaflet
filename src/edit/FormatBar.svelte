@@ -6,12 +6,14 @@
   import type { PageObject } from '../engine/types';
   import { fontInfo } from '../text/fonts';
   import type { TextStyle } from '../text/layout';
-  import { nudge, removeSelected, rotateBy, sealHistory, setColor, setBubbleFill, setInkColor, setMarkupColor, setPenStyle, setRedactFill, setShapeStyle, setStyle, SIZE_MAX, SIZE_MIN } from './actions';
+  import { nudge, removeSelected, rotateBy, sealHistory, setColor, setBubbleFill, setInkColor, setMarkupColor, setPenStyle, setRedactFill, setShapeStyle, setStyle, SIZE_MAX, SIZE_MIN, toggleUnderline } from './actions';
   import ColourPicker, { BUBBLE_SWATCHES, HIGHLIGHT_SWATCHES, TEXT_SWATCHES } from './ColourPicker.svelte';
   import { editor } from './editor.svelte';
   import FontMenu from './FontMenu.svelte';
   import ThicknessMenu from './ThicknessMenu.svelte';
   import { rovingItems, rovingKeydown, useWide } from './roving.svelte';
+  import { stepSize } from './size';
+  import { matchShortcut } from './shortcuts';
   import { backToTyping, keepTyping } from './typing';
 
   /**
@@ -24,12 +26,6 @@
 
   /** Gap between the bar and its box, in px. */
   const GAP = 8;
-  /**
-   * A selected picture's handles reach past its box: the rotate handle 54 px above its top edge and the
-   * corner handles 22 px below its bottom, so the bar keeps clear of them (text boxes have none there).
-   */
-  const HANDLES_ABOVE = 54;
-  const HANDLES_BELOW = 22;
 
   const ALIGNS: { value: TextStyle['align']; label: string }[] = [
     { value: 'left', label: copy.propAlignLeft },
@@ -63,8 +59,6 @@
   const mark = $derived(obj.type === 'markup' ? obj : null);
   /** The selected redaction or whiteout: a Redact has a fill, a Whiteout is always white and has only Delete. */
   const redact = $derived(obj.type === 'redact' ? obj : null);
-  /** Text boxes and marks have no handles past their box, so the bar sits close; pictures, shapes and drawings keep clear of theirs. */
-  const bare = $derived(!!style || !!mark);
   /** The control the roving tab stop starts on. */
   const first = $derived(
     edited ? 'smaller' : style ? 'font' : shape ? 'stroke' : pen || mark ? 'colour' : redact ? (redact.kind === 'redact' ? 'fill' : 'delete') : 'rotate-left',
@@ -94,12 +88,20 @@
   });
 
   /**
-   * The vertical extent the bar keeps clear of: the box's, and for a comment also its tail handle (44 px on the
-   * tip, which may be well above or below the bubble, and would otherwise sit under the bar).
+   * The vertical extent the bar keeps clear of: the box's rectangle united with the rectangles of its handles as they are
+   * now (corner and end handles, the rotate handle on whichever side it is, a comment's tail, which may be well above or
+   * below the bubble). A text box's left and right handles are beside it, not above or below, so they don't count.
    */
   function reach(box: DOMRect): { top: number; bottom: number } {
-    const tail = comment ? anchor?.querySelector('[data-handle="tail"]')?.getBoundingClientRect() : undefined;
-    return { top: tail ? Math.min(box.top, tail.top) : box.top, bottom: tail ? Math.max(box.bottom, tail.bottom) : box.bottom };
+    let top = box.top;
+    let bottom = box.bottom;
+    for (const handle of anchor?.querySelectorAll<HTMLElement>('[data-handle]') ?? []) {
+      if (handle.dataset.handle === 'left' || handle.dataset.handle === 'right') continue;
+      const r = handle.getBoundingClientRect();
+      top = Math.min(top, r.top);
+      bottom = Math.max(bottom, r.bottom);
+    }
+    return { top, bottom };
   }
 
   /** The viewer's scroll region the box lives in. */
@@ -134,10 +136,8 @@
     el.style.visibility = hide ? 'hidden' : 'visible';
     const width = el.offsetWidth;
     const height = el.offsetHeight;
-    const above = bare ? 0 : line || redact ? HANDLES_BELOW : HANDLES_ABOVE;
-    const below = bare ? 0 : HANDLES_BELOW;
-    let top = reachTop - GAP - above - height;
-    if (top < area.top) top = reachBottom + GAP + below;
+    let top = reachTop - GAP - height;
+    if (top < area.top) top = reachBottom + GAP;
     // Neither side has room (a box as tall as the viewer): stay inside the viewer.
     top = Math.max(area.top, Math.min(top, area.bottom - height));
     const right = area.left + view.clientWidth;
@@ -152,7 +152,7 @@
     if (wide || !el || !anchor) return;
     const view = viewerOf(el);
     if (!view) return;
-    const over = reach(anchor.getBoundingClientRect()).bottom + GAP + (bare ? 0 : HANDLES_BELOW) - el.getBoundingClientRect().top;
+    const over = reach(anchor.getBoundingClientRect()).bottom + GAP - el.getBoundingClientRect().top;
     if (over <= 0) return;
     // Never so far that the box's own top leaves the viewer.
     const room = anchor.getBoundingClientRect().top - view.getBoundingClientRect().top;
@@ -248,7 +248,13 @@
       anchor.focus({ preventScroll: true });
       return;
     }
-    // The size field has no data-item: its keys are its own.
+    // The size field has no data-item: its keys are its own, but underline is the box's, and the browser's
+    // own Cmd+U or Ctrl+U (View Source in Firefox) must never run.
+    if ((e.target as Element).closest('input') && !e.isComposing && matchShortcut(e, navigator.platform) === 'underline') {
+      e.preventDefault();
+      toggleUnderline();
+      return;
+    }
     rovingKeydown(e, row!);
   }
 
@@ -269,7 +275,7 @@
 
   function step(by: number) {
     if (!style) return;
-    setStyle({ size: Math.min(SIZE_MAX, Math.max(SIZE_MIN, Math.round(style.size) + by)) }, 'size');
+    setStyle({ size: stepSize(style.size, by < 0 ? -1 : 1, SIZE_MIN, SIZE_MAX) }, 'size');
   }
 </script>
 
@@ -763,11 +769,27 @@
     font-weight: 500;
   }
 
+  /* The underline is drawn, not text-decoration, so the letter sits on B's and I's baseline in every engine. */
   .u {
+    position: relative;
     font-weight: 500;
-    text-decoration: underline;
-    text-decoration-thickness: 1.5px;
-    text-underline-offset: 3px;
+  }
+
+  .u::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 1.5px;
+    background: currentColor;
+  }
+
+  /* Forced colours drop background colours, so the rule is drawn in the system text colour. */
+  @media (forced-colors: active) {
+    .u::after {
+      background: CanvasText;
+    }
   }
 
   /* Smaller, the size and Larger as one field; on phones its border sits outside the 44 px buttons. */

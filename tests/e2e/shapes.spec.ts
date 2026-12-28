@@ -966,3 +966,85 @@ test('the viewer scrolls normally with a shape tool armed', async ({ page }, inf
   await expect.poll(() => viewerOf(page).evaluate((el) => el.scrollTop)).toBeGreaterThan(before);
   expect(await objects(page)).toHaveLength(0);
 });
+
+type Rect = { x: number; y: number; width: number; height: number };
+const handleRects = async (page: Page): Promise<Record<string, Rect>> =>
+  page.locator('[data-handle]').evaluateAll((els) =>
+    Object.fromEntries(
+      els.map((el) => {
+        const r = el.getBoundingClientRect();
+        return [el.getAttribute('data-handle')!, { x: r.x, y: r.y, width: r.width, height: r.height }];
+      }),
+    ),
+  );
+const apart = (a: Rect, b: Rect) => a.y + a.height <= b.y + 0.5 || b.y + b.height <= a.y + 0.5 || a.x + a.width <= b.x + 0.5 || b.x + b.width <= a.x + 0.5;
+
+test('on a shape under two targets across each corner target moves out so the two on a side never overlap', async ({ page }, info) => {
+  test.skip(isTouch(info), 'a mouse drag');
+  await openDoc(page);
+  await arm(page, 'Rectangle');
+  await dragOnPage(page, { x: 200, y: 300 }, { x: 214, y: 314 });
+  await expect(shapeBoxes(page)).toHaveCount(1);
+  const handles = await handleRects(page);
+  const box = (await shapeBoxes(page).boundingBox())!;
+  expect(box.width).toBeLessThan(44);
+  expect(apart(handles.nw, handles.sw)).toBe(true);
+  expect(apart(handles.ne, handles.se)).toBe(true);
+  expect(apart(handles.nw, handles.ne)).toBe(true);
+  expect(apart(handles.sw, handles.se)).toBe(true);
+  // Each is out by what is missing, away from the box, and still 44 px.
+  const out = Math.max(0, 22 - box.width / 2);
+  near(box.x - (handles.nw.x + 22), out, 0.6);
+  near(handles.ne.x + 22 - (box.x + box.width), out, 0.6);
+  for (const corner of ['nw', 'ne', 'sw', 'se']) {
+    near(handles[corner].width, 44, 0.01);
+    near(handles[corner].height, 44, 0.01);
+  }
+});
+
+test("the rotate handle goes below an item that would cut it off at the top of the first page, in the item's own frame", async ({ page }, info) => {
+  await openDoc(page);
+  const view = (await viewerOf(page).boundingBox())!;
+  expect(await viewerOf(page).evaluate((el) => el.scrollTop)).toBe(0);
+  await arm(page, 'Rectangle');
+  // Clamped to the top of the page.
+  await clickPage(page, { x: 300, y: 3 }, info);
+  await expect(shapeBoxes(page)).toHaveCount(1);
+  let box = (await shapeBoxes(page).boundingBox())!;
+  let handles = await handleRects(page);
+  expect(handles.rotate.y).toBeGreaterThanOrEqual(view.y - 0.5);
+  expect(handles.rotate.y).toBeGreaterThanOrEqual(box.y + box.height);
+  // Mid page it stays above, as before.
+  await page.keyboard.press('Delete');
+  await expect(shapeBoxes(page)).toHaveCount(0);
+  await arm(page, 'Rectangle');
+  await clickPage(page, { x: 300, y: 300 }, info);
+  await expect(shapeBoxes(page)).toHaveCount(1);
+  box = (await shapeBoxes(page).boundingBox())!;
+  handles = await handleRects(page);
+  expect(handles.rotate.y + handles.rotate.height).toBeLessThanOrEqual(box.y + 0.5);
+  near(handles.rotate.y, box.y - 54, 0.6);
+  await page.keyboard.press('Delete');
+});
+
+test('the format bar keeps clear of every handle, rotate handle on either side', async ({ page }, info) => {
+  test.skip(isPhone(page), 'the bar floats beside its box from 768 px');
+  await openDoc(page);
+  for (const y of [3, 300]) {
+    await arm(page, 'Rectangle');
+    await clickPage(page, { x: 300, y }, info);
+    await expect(shapeBoxes(page)).toHaveCount(1);
+    for (let turns = 0; turns < 4; turns++) {
+      await expect(shapeBar(page)).toBeVisible();
+      await expect.poll(async () => (await shapes(page))[0].rotation).toBe(turns * 90);
+      const bar = (await shapeBar(page).boundingBox())!;
+      const handles = await handleRects(page);
+      for (const [name, rect] of Object.entries(handles)) expect(apart(bar, rect), `${name} at y ${y}, ${turns * 90} degrees`).toBe(true);
+      const box = (await shapeBoxes(page).boundingBox())!;
+      expect(apart(bar, box)).toBe(true);
+      await page.keyboard.press('r');
+    }
+    await page.keyboard.press('Delete');
+    await expect(shapeBoxes(page)).toHaveCount(0);
+  }
+});

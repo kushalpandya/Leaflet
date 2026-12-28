@@ -1032,6 +1032,37 @@ test.describe('edits', () => {
       await expect(textTool(page)).not.toHaveAttribute('aria-disabled', 'true');
     });
 
+    for (const [tool, pick] of [
+      ['Redact', 'Redact'],
+      ['Shapes', 'Rectangle'],
+      ['Pen', null],
+    ] as const) {
+      test(`a ${tool} drag in progress leaves no preview when the other tab takes over`, async ({ page, context }, info) => {
+        test.skip(!!info.project.use.hasTouch, 'a mouse drag');
+        await openStored(page, 'plain.pdf');
+        const topBar = page.getByRole('toolbar', { name: 'Document toolbar' });
+        await topBar.getByRole('button', { name: tool, exact: true }).click();
+        if (pick) await page.getByRole('menuitem', { name: pick, exact: true }).click();
+        const rect = (await page.locator('[data-page="0"]').boundingBox())!;
+        const at = (fx: number, fy: number) => ({ x: rect.x + rect.width * fx, y: rect.y + rect.height * fy });
+        const from = at(0.3, 0.3);
+        await page.mouse.move(from.x, from.y);
+        await page.mouse.down();
+        for (const t of [0.2, 0.5, 0.8, 1]) await page.mouse.move(from.x + 120 * t, from.y + 80 * t);
+        const preview = page.locator('[data-page="0"] .layer .preview');
+        await expect(preview).toHaveCount(1);
+        const b = await secondTab(context, page.url());
+        await expect(readOnlyNotice(b)).toBeVisible();
+        await editHere(b).click();
+        await expect(readOnlyNotice(page)).toBeVisible();
+        await expect(preview).toHaveCount(0);
+        // The release that follows draws nothing.
+        await page.mouse.up();
+        await expect(page.locator('[data-page="0"] [data-item-type]')).toHaveCount(0);
+        await expect(preview).toHaveCount(0);
+      });
+    }
+
     test('every editing button is disabled in a read-only tab, and pressing one does nothing', async ({ page, context }) => {
       await openStored(page, 'plain.pdf');
       const b = await secondTab(context, page.url());

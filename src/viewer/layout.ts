@@ -16,6 +16,9 @@ export function clampZoom(zoom: number): number {
   return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom));
 }
 
+/** The space around every page in the viewer, in CSS pixels: above the first page it is all the scroll content has. */
+export const PAGE_GAP = 16;
+
 /** Stacks pages top to bottom with `gap` around them, centred in the container (or `gap` from the left when wider). */
 export function layoutPages(pages: Size[], zoom: number, containerWidth: number, gap = 16): PageBox[] {
   const boxes: PageBox[] = [];

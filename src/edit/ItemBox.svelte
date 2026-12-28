@@ -13,7 +13,7 @@
   import { images } from '../images/cache.svelte';
   import { endGesture, moveTo, resizeItem, rotateTo, select } from './actions';
   import { editor } from './editor.svelte';
-  import { CORNERS, DRAG_SLOP, activateKey } from './gesture';
+  import { CORNERS, DRAG_SLOP, activateKey, handleSpread, rotateHandleBelow } from './gesture';
   import { focusOnRemoval } from './removal';
 
   type Props = {
@@ -24,11 +24,13 @@
     /** The page's shown size in points: nothing is drawn outside it. */
     pageWidth: number;
     pageHeight: number;
+    /** CSS pixels of scroll content above the page (the first page's gap; Infinity for any other): a rotate handle that wouldn't fit goes below. */
+    roomAbove?: number;
     /** The item's element, for the format bar that floats beside it. */
     box?: HTMLDivElement | null;
   };
 
-  let { obj, scale, pageWidth, pageHeight, box = $bindable() }: Props = $props();
+  let { obj, scale, pageWidth, pageHeight, roomAbove = Infinity, box = $bindable() }: Props = $props();
 
   const selected = $derived(editor.selected === obj.id);
   /** A drawing, shape or text tool is armed: presses go to the page, so the handles take none. */
@@ -68,6 +70,13 @@
   const hitWidth = $derived(obj.type === 'shape' ? Math.max(obj.thickness, 12 / scale) : 0);
   /** A drawing takes presses on its ink and within 12 CSS pixels of it, never on the empty space in its box. */
   const penHitWidth = $derived(12 / scale);
+
+  /** On a box under two targets across, the targets of a side move out so they never overlap (see `handleSpread`). */
+  const spreadX = $derived(handleSpread(obj.width * scale));
+  const spreadY = $derived(handleSpread(obj.height * scale));
+  /** The rotate handle goes below the item where it would be cut off above the first page; held while it is being dragged, so it never jumps from under the pointer. */
+  let flipHeld = $state<boolean | null>(null);
+  const flipped = $derived(flipHeld ?? rotateHandleBelow(obj, scale, roomAbove));
 
   /**
    * The page's corners in the item's own (unrotated) frame, as a clip: the PDF clips anything past the
@@ -135,6 +144,7 @@
     const r = box!.getBoundingClientRect();
     const centreX = r.left + r.width / 2;
     const centreY = r.top + r.height / 2;
+    if (mode === 'rotate') flipHeld = flipped;
     drag = {
       pointer: e.pointerId,
       startX: e.clientX,
@@ -208,6 +218,7 @@
     const d = drag;
     if (!d || e.pointerId !== d.pointer) return;
     drag = null;
+    flipHeld = null;
     endGesture();
     editor.dragging = false;
     dragged = d.moved;
@@ -247,6 +258,8 @@
   style:width="{obj.width * scale}px"
   style:height="{obj.height * scale}px"
   style:transform="rotate({obj.rotation}deg)"
+  style:--spread-x="{spreadX}px"
+  style:--spread-y="{spreadY}px"
   style:mix-blend-mode={penHighlighter ? 'multiply' : undefined}
   bind:this={box}
   {@attach watchRemoval}
@@ -315,9 +328,9 @@
         onpointerdown={(e) => onhandledown(e, corner)}
       ></div>
     {/each}
-    <span class="stem" aria-hidden="true"></span>
+    <span class={['stem', { below: flipped }]} aria-hidden="true"></span>
     <div
-      class="handle rotate"
+      class={['handle', 'rotate', { below: flipped }]}
       data-handle="rotate"
       style:pointer-events={armed ? 'none' : undefined}
       aria-hidden="true"
@@ -402,7 +415,8 @@
     overflow: hidden;
   }
 
-  /* 44 px targets centred on the corners (and the rotate handle's circle); the grip is drawn inside. */
+  /* 44 px targets centred on the corners (and the rotate handle's circle); the grip is drawn inside. The 22 px
+     offsets are HANDLE_HALF in gesture.ts (change them together). */
   .handle {
     position: absolute;
     width: 44px;
@@ -422,26 +436,26 @@
   }
 
   .handle.nw {
-    left: -22px;
-    top: -22px;
+    left: calc(-22px - var(--spread-x));
+    top: calc(-22px - var(--spread-y));
     cursor: nwse-resize;
   }
 
   .handle.se {
-    right: -22px;
-    bottom: -22px;
+    right: calc(-22px - var(--spread-x));
+    bottom: calc(-22px - var(--spread-y));
     cursor: nwse-resize;
   }
 
   .handle.ne {
-    right: -22px;
-    top: -22px;
+    right: calc(-22px - var(--spread-x));
+    top: calc(-22px - var(--spread-y));
     cursor: nesw-resize;
   }
 
   .handle.sw {
-    left: -22px;
-    bottom: -22px;
+    left: calc(-22px - var(--spread-x));
+    bottom: calc(-22px - var(--spread-y));
     cursor: nesw-resize;
   }
 
@@ -455,12 +469,19 @@
     border-radius: 3px;
   }
 
-  /* A round grip 32 px above the top edge's centre (24 px of circle, 20 px of stem to the edge). */
+  /* A round grip 32 px above the top edge's centre (24 px of circle, 20 px of stem to the edge). The -54px is
+     ROTATE_STEM + HANDLE_HALF from gesture.ts. */
   .handle.rotate {
     left: 50%;
     top: -54px;
     margin-left: -22px;
     cursor: grab;
+  }
+
+  /* Below the item instead, where the first page leaves no room above it (the item's own rotated frame). */
+  .handle.rotate.below {
+    top: auto;
+    bottom: -54px;
   }
 
   .handle.rotate::after {
@@ -479,5 +500,10 @@
     margin-left: -0.75px;
     background: var(--accent);
     pointer-events: none;
+  }
+
+  .stem.below {
+    top: auto;
+    bottom: -20px;
   }
 </style>

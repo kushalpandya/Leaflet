@@ -511,6 +511,7 @@
   data-item-type={comment ? 'comment' : undefined}
   data-edited={source ? '' : undefined}
   data-overlap={overlap ? '' : undefined}
+  aria-describedby={overlap ? `overlap-${obj.id}` : undefined}
   role={editing ? undefined : 'button'}
   aria-label={editing ? undefined : comment ? copy.itemLabelComment : source ? copy.editedText : undefined}
   aria-pressed={editing ? undefined : selected}
@@ -533,6 +534,9 @@
   onkeydown={onboxkeydown}
   onfocus={(e) => e.target === box && !selected && !editing && !armed && select(obj.id)}
 >
+  {#if overlap}
+    <span class="visually-hidden" id="overlap-{obj.id}">{copy.editOverlapDescription}</span>
+  {/if}
   {#if comment}
     <!-- The bubble: page-sized (so the page's edges clip it, as in the PDF), only its painted path takes presses, so the tail selects and drags the comment too. -->
     <svg
@@ -682,6 +686,19 @@
     outline-width: 2.5px;
   }
 
+  /* Read by assistive technology only (the overlap outline's description). */
+  .visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+
   .glyphs {
     position: absolute;
     left: 0;
@@ -821,6 +838,8 @@
 
   /* A round grip on the tail's tip inside a 44 px target; not an edge handle. */
   .handle.tail {
+    /* Above the side handles, which it overlaps on a short bubble (the tip sits 12 pt from the bubble's side): its grip is always reachable. */
+    z-index: 1;
     margin: 0;
     cursor: move;
     border-radius: 50%;

@@ -303,6 +303,36 @@ test('the bar changes the text size and the bubble colour, each one undo step, a
   expect(second.fill).toBe('#1F4E8C');
 });
 
+test('the tail handle stacks above the side handles where they overlap on a short bubble', async ({ page }, info) => {
+  await openDoc(page);
+  await addComment(page, { x: 300, y: 300 }, 'Hi', info);
+  await expect(page.locator('[data-handle="tail"]')).toHaveCount(1);
+  const hits = await page.evaluate(() => {
+    const tail = document.querySelector('[data-handle="tail"]')!.getBoundingClientRect();
+    const out: { overlaps: boolean; topmost: string | null; sizes: number[] }[] = [];
+    for (const name of ['left', 'right']) {
+      const side = document.querySelector(`[data-handle="${name}"]`)!.getBoundingClientRect();
+      const x0 = Math.max(tail.left, side.left);
+      const x1 = Math.min(tail.right, side.right);
+      const y0 = Math.max(tail.top, side.top);
+      const y1 = Math.min(tail.bottom, side.bottom);
+      const overlaps = x1 > x0 && y1 > y0;
+      // The middle of where the two targets meet.
+      const at = overlaps ? document.elementFromPoint((x0 + x1) / 2, (y0 + y1) / 2) : null;
+      out.push({ overlaps, topmost: at?.getAttribute('data-handle') ?? null, sizes: [tail.width, tail.height, side.width, side.height] });
+    }
+    return out;
+  });
+  // A bubble this short overlaps one of them at least (the tip sits 12 pt from its side), and the tail's grip is on top there.
+  const [left, right] = hits;
+  expect(left.overlaps || right.overlaps).toBe(true);
+  for (const h of hits) {
+    if (h.overlaps) expect(h.topmost).toBe('tail');
+    // Both stay 44 px.
+    expect(h.sizes.map((n) => Math.round(n))).toEqual([44, 44, 44, 44]);
+  }
+});
+
 test('the right handle resizes the width and the text wraps', async ({ page }, info) => {
   test.skip(isTouch(info), 'drags the resize handle with a mouse');
   await openDoc(page);

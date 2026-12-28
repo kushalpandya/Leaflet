@@ -279,10 +279,13 @@ test('a line that grows into a neighbour is outlined and noticed', async ({ page
   await expect.poll(async () => (await edits(page))[0]?.style.size).toBe(72);
   await expect(lines(page)).toHaveAttribute('data-overlap', '');
   await expect(page.getByText('Some edited text now overlaps other text on the page.')).toBeVisible();
+  // The outline is described to assistive technology.
+  await expect(lines(page)).toHaveAccessibleDescription('Overlaps other text on the page');
   // Back at its own size the outline and the notice go.
   await size.fill('12');
   await expect.poll(async () => (await edits(page))[0]?.style.size).toBe(12);
   await expect(lines(page)).not.toHaveAttribute('data-overlap', '');
+  await expect(lines(page)).not.toHaveAttribute('aria-describedby', /.*/);
   await expect(page.getByText(/overlaps other text/)).toHaveCount(0);
 });
 
@@ -350,6 +353,57 @@ test('the run under the mouse is outlined', async ({ page }, info) => {
   const away = await screenPoint(page, { x: 300, y: 700 });
   await page.mouse.move(away.x, away.y);
   await expect(page.locator('.run-hover')).toHaveCount(0);
+});
+
+test('the outline follows the page under a still mouse when the viewer scrolls and when it zooms', async ({ page }, info) => {
+  test.skip(isTouch(info), 'a finger has no hover');
+  await openDoc(page);
+  const runs = await arm(page);
+  const run = runText(runs, 'Total due');
+  const mouse = await screenPoint(page, { x: run.x + 5, y: run.baseline - 3 });
+  await page.mouse.move(mouse.x, mouse.y);
+  const hover = page.locator('.run-hover');
+  await expect(hover).toHaveCount(1);
+
+  // The run under the mouse, worked out from the runs at the page's present place and zoom.
+  const expected = async () => {
+    const origin = await screenPoint(page, { x: 0, y: 0 });
+    const scale = await scaleOf(page);
+    const x = (mouse.x - origin.x) / scale;
+    const y = (mouse.y - origin.y) / scale;
+    return runs.some((r) => x >= r.box[0] - 1 && x <= r.box[2] + 1 && y >= r.box[1] - 1 && y <= r.box[3] + 1);
+  };
+  const follows = async () => {
+    const shown = (await hover.count()) === 1;
+    if (shown !== (await expected())) return false;
+    if (!shown) return true;
+    const b = (await hover.boundingBox())!;
+    return mouse.x >= b.x - 1.5 && mouse.x <= b.x + b.width + 1.5 && mouse.y >= b.y - 1.5 && mouse.y <= b.y + b.height + 1.5;
+  };
+
+  const viewer = page.getByRole('region', { name: 'Document pages' });
+  // Scrolled far enough that the run is well clear of the mouse, then back: no mouse move in between.
+  await viewer.evaluate((el) => (el.scrollTop += 150));
+  await expect.poll(follows).toBe(true);
+  expect(await expected()).toBe(false);
+  await expect(hover).toHaveCount(0);
+  await viewer.evaluate((el) => (el.scrollTop -= 150));
+  await expect.poll(follows).toBe(true);
+  await expect(hover).toHaveCount(1);
+
+  // Zooming moves the run under the still mouse: the outline is the run that is there now (or none).
+  const before = (await hover.boundingBox())!;
+  // By keyboard: a click would move the mouse to the button.
+  const zoom = async (name: string) => {
+    await page.getByRole('button', { name }).focus();
+    await page.keyboard.press('Enter');
+  };
+  await zoom('Zoom in');
+  await expect.poll(follows).toBe(true);
+  const after = (await hover.count()) === 1 ? await hover.boundingBox() : null;
+  expect(after === null || Math.abs(after.width - before.width) > 1).toBe(true);
+  await zoom('Zoom out');
+  await expect.poll(follows).toBe(true);
 });
 
 test('a signed or certified PDF shows the signed notice', async ({ page }) => {

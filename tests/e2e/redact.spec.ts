@@ -339,6 +339,69 @@ test('a corner handle resizes freely, one undo step, never under 4 pt, never fli
   near(tiny.y, nw.y, 0.01);
 });
 
+/** Where each corner handle sits against its box: the offset of the handle's centre from the box's outer corner, and every handle's rectangle. */
+async function cornerHandles(page: Page) {
+  const box = (await boxes(page).boundingBox())!;
+  const rects: Record<string, { x: number; y: number; width: number; height: number }> = {};
+  for (const corner of ['nw', 'ne', 'sw', 'se']) rects[corner] = (await page.locator(`[data-handle="${corner}"]`).boundingBox())!;
+  const centre = (r: { x: number; y: number; width: number; height: number }) => ({ x: r.x + r.width / 2, y: r.y + r.height / 2 });
+  return {
+    box,
+    rects,
+    offset: {
+      nw: { x: centre(rects.nw).x - box.x, y: centre(rects.nw).y - box.y },
+      ne: { x: centre(rects.ne).x - (box.x + box.width), y: centre(rects.ne).y - box.y },
+      sw: { x: centre(rects.sw).x - box.x, y: centre(rects.sw).y - (box.y + box.height) },
+      se: { x: centre(rects.se).x - (box.x + box.width), y: centre(rects.se).y - (box.y + box.height) },
+    },
+  };
+}
+
+test('the corner handles are centred on the outer corners of a big box', async ({ page }, info) => {
+  test.skip(isTouch(info), 'mouse drags');
+  await openDoc(page);
+  await drawBig(page);
+  for (const kind of ['redact', 'whiteout'] as const) {
+    if (kind === 'whiteout') {
+      await page.keyboard.press('Delete');
+      await expect(boxes(page)).toHaveCount(0);
+      await arm(page, 'Whiteout');
+      await dragOnPage(page, { x: 150, y: 300 }, { x: 270, y: 380 });
+      await expect(boxes(page)).toHaveCount(1);
+    }
+    const { offset, rects } = await cornerHandles(page);
+    for (const corner of ['nw', 'ne', 'sw', 'se'] as const) {
+      near(offset[corner].x, 0, 0.5);
+      near(offset[corner].y, 0, 0.5);
+      near(rects[corner].width, 44, 0.5);
+      near(rects[corner].height, 44, 0.5);
+    }
+  }
+});
+
+test('on a box under two targets across each target moves out so the two on a side never overlap', async ({ page }, info) => {
+  await openDoc(page);
+  // The default box is 96 by 16 pt: under 44 px tall at every zoom (and, on a small screen, narrow too).
+  await arm(page, 'Redact');
+  await clickPage(page, { x: 300, y: 400 }, info);
+  await expect(boxes(page)).toHaveCount(1);
+  const { box, rects, offset } = await cornerHandles(page);
+  const out = (side: number) => Math.max(0, 22 - side / 2);
+  // Each target is out from the corner by what is missing.
+  near(Math.abs(offset.nw.y), out(box.height), 0.6);
+  near(Math.abs(offset.sw.y), out(box.height), 0.6);
+  near(Math.abs(offset.nw.x), out(box.width), 0.6);
+  near(Math.abs(offset.ne.x), out(box.width), 0.6);
+  expect(box.height).toBeLessThan(44);
+  expect(offset.nw.y).toBeLessThanOrEqual(0.5);
+  expect(offset.sw.y).toBeGreaterThanOrEqual(-0.5);
+  // Top and bottom targets are apart, left and right ones too.
+  expect(rects.nw.y + rects.nw.height).toBeLessThanOrEqual(rects.sw.y + 0.5);
+  expect(rects.ne.y + rects.ne.height).toBeLessThanOrEqual(rects.se.y + 0.5);
+  expect(rects.nw.x + rects.nw.width).toBeLessThanOrEqual(rects.ne.x + 0.5);
+  expect(rects.sw.x + rects.sw.width).toBeLessThanOrEqual(rects.se.x + 0.5);
+});
+
 test('arrow keys nudge a box 1 pt, Shift 10, R does nothing, and Delete removes it with focus going to the viewer', async ({ page }, info) => {
   test.skip(isTouch(info), 'keyboard');
   await openDoc(page);

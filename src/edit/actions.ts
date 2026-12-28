@@ -815,7 +815,10 @@ export function setStyle(patch: Partial<TextStyle>, mergeKey?: string): void {
   }
   const style = { ...obj.style, ...patch };
   if (style.size < SIZE_MIN || style.size > SIZE_MAX || !Number.isFinite(style.size)) return;
+  // New boxes take the style only when this really changed the box (a pick of what it already has, or a refused one, changes nothing).
+  const before = session.edits.revision;
   session.edits.update(obj.id, { style, ...fitOnPage({ ...obj, style }) }, scoped(mergeKey, obj.id));
+  if (session.edits.revision === before) return;
   editor.lastStyle = { style: { ...style }, color: obj.color };
 }
 
@@ -832,9 +835,10 @@ export function toggleUnderline(): boolean {
 export function setColor(color: string, mergeKey?: string): void {
   const obj = textualById(editor.selected);
   if (!obj) return;
+  const before = session.edits.revision;
   session.edits.update(obj.id, { color }, scoped(mergeKey, obj.id));
-  // New boxes don't take an edited line's colour: it is the page's own.
-  if (obj.type === 'text' && obj.source) return;
+  // Only a real change counts, and new boxes don't take an edited line's colour: it is the page's own.
+  if (session.edits.revision === before || (obj.type === 'text' && obj.source)) return;
   editor.lastStyle = { style: { ...obj.style }, color };
 }
 

@@ -14,3 +14,8 @@ export function redactLook(kind: RedactKind, fill: string): { background: string
     'box-shadow': '0 0 0 1px rgb(255 255 255 / 0.9)',
   };
 }
+
+/** The width of the border `redactLook` gives a box of `kind`, in CSS pixels: its corner handles are centred outside it. */
+export function redactBorder(kind: RedactKind): number {
+  return kind === 'whiteout' ? 1.5 : 2;
+}

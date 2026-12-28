@@ -14,6 +14,7 @@
     fitBudget,
     fitWidthZoom,
     layoutPages,
+    PAGE_GAP,
     nextRequests,
     pageScrollTop,
     placementPoint,
@@ -59,7 +60,7 @@
   const DEFAULT_ZOOM_CAP = 1.5;
   /** Re-render this long after the last zoom gesture event. */
   const GESTURE_SETTLE_MS = 150;
-  const GAP = 16;
+  const GAP = PAGE_GAP;
 
   let scroller = $state<HTMLDivElement | null>(null);
   let containerWidth = $state(0);

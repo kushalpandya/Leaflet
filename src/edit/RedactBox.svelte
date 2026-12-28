@@ -10,8 +10,8 @@
   import type { RedactObject } from '../engine/types';
   import { endGesture, moveTo, resizeRedaction, select } from './actions';
   import { editor } from './editor.svelte';
-  import { CORNERS, DRAG_SLOP, activateKey } from './gesture';
-  import { redactLook } from './redactLook';
+  import { CORNERS, DRAG_SLOP, activateKey, handleSpread } from './gesture';
+  import { redactBorder, redactLook } from './redactLook';
   import { focusOnRemoval } from './removal';
 
   type Props = {
@@ -30,6 +30,9 @@
   const armed = $derived(editor.tool !== 'select');
   const label = $derived(obj.kind === 'whiteout' ? copy.itemLabelWhiteout : copy.itemLabelRedact);
   const look = $derived(redactLook(obj.kind, obj.fill));
+  /** The corner targets sit on the box's outer corners, outside its border; on a box under two targets across they move out so they never overlap. */
+  const spreadX = $derived(handleSpread(obj.width * scale));
+  const spreadY = $derived(handleSpread(obj.height * scale));
 
   // A newly selected box stays in view (on phones the format bar takes room from the pages).
   $effect(() => {
@@ -148,6 +151,9 @@
   style:background={look.background}
   style:border={look.border}
   style:box-shadow={look['box-shadow']}
+  style:--border={`${redactBorder(obj.kind)}px`}
+  style:--spread-x="{spreadX}px"
+  style:--spread-y="{spreadY}px"
   bind:this={box}
   {@attach watchRemoval}
   {onpointerdown}
@@ -200,7 +206,7 @@
     outline-width: 2.5px;
   }
 
-  /* 44 px targets centred on the corners; the grip is drawn inside. */
+  /* 44 px targets centred on the outer corners (the offsets are from the padding box, so the border is added); the grip is drawn inside. */
   .handle {
     position: absolute;
     width: 44px;
@@ -224,26 +230,26 @@
   }
 
   .handle.nw {
-    left: -22px;
-    top: -22px;
+    left: calc(-22px - var(--border) - var(--spread-x));
+    top: calc(-22px - var(--border) - var(--spread-y));
     cursor: nwse-resize;
   }
 
   .handle.se {
-    right: -22px;
-    bottom: -22px;
+    right: calc(-22px - var(--border) - var(--spread-x));
+    bottom: calc(-22px - var(--border) - var(--spread-y));
     cursor: nwse-resize;
   }
 
   .handle.ne {
-    right: -22px;
-    top: -22px;
+    right: calc(-22px - var(--border) - var(--spread-x));
+    top: calc(-22px - var(--border) - var(--spread-y));
     cursor: nesw-resize;
   }
 
   .handle.sw {
-    left: -22px;
-    bottom: -22px;
+    left: calc(-22px - var(--border) - var(--spread-x));
+    bottom: calc(-22px - var(--border) - var(--spread-y));
     cursor: nesw-resize;
   }
 </style>

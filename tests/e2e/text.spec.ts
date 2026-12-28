@@ -877,7 +877,115 @@ test('B, I and U are letters', async ({ page }, info) => {
   }
   await expect(format.getByRole('button', { name: 'Bold' }).locator('span')).toHaveCSS('font-weight', '700');
   await expect(format.getByRole('button', { name: 'Italic' }).locator('span')).toHaveCSS('font-style', 'italic');
-  await expect(format.getByRole('button', { name: 'Underline' }).locator('span')).toHaveCSS('text-decoration-line', 'underline');
+  // The underline is drawn (a rule under the letter), not text-decoration, so the letter keeps B's and I's baseline.
+  const u = format.getByRole('button', { name: 'Underline' }).locator('span');
+  await expect(u).toHaveCSS('text-decoration-line', 'none');
+  expect(await u.evaluate((el) => getComputedStyle(el, '::after').height)).toBe('1.5px');
+});
+
+test("the U sits on B's and I's baseline", async ({ page }, info) => {
+  await openDoc(page, 'plain.pdf');
+  await addBox(page, { x: 100, y: 100 }, 'Letters', info);
+  // A zero size inline probe in each letter's own line sits on its baseline.
+  const baselines = await row(page)
+    .locator('.letter span')
+    .evaluateAll((spans) =>
+      spans.map((span) => {
+        const probe = document.createElement('i');
+        probe.style.cssText = 'display:inline-block;width:0;height:0';
+        span.appendChild(probe);
+        const y = probe.getBoundingClientRect().bottom;
+        probe.remove();
+        return y;
+      }),
+    );
+  expect(baselines).toHaveLength(3);
+  expect(Math.abs(baselines[2] - baselines[0])).toBeLessThanOrEqual(0.25);
+  expect(Math.abs(baselines[1] - baselines[0])).toBeLessThanOrEqual(0.25);
+});
+
+test('Smaller and Larger go to the whole size below and above, within 6 to 144', async ({ page }, info) => {
+  await openDoc(page, 'plain.pdf');
+  await addBox(page, { x: 100, y: 100 }, 'Sized', info);
+  const size = row(page).getByRole('spinbutton', { name: 'Size' });
+  const set = async (value: string) => {
+    await size.fill(value);
+    await size.press('Enter');
+    await expect.poll(async () => (await objects(page))[0].style.size).toBe(Number(value));
+  };
+  const step = async (name: 'Smaller' | 'Larger', expected: number) => {
+    await row(page).getByRole('button', { name, exact: true }).click();
+    await expect.poll(async () => (await objects(page))[0].style.size).toBe(expected);
+  };
+  await set('9.9');
+  await step('Smaller', 9);
+  await set('9.9');
+  await step('Larger', 10);
+  await set('10.2');
+  await step('Smaller', 10);
+  await step('Larger', 11);
+  await set('6.4');
+  await step('Smaller', 6);
+  await step('Smaller', 6);
+  await set('143.5');
+  await step('Larger', 144);
+  await step('Larger', 144);
+});
+
+test('Cmd+U or Ctrl+U in the size field toggles underline and never reaches the browser', async ({ page }, info) => {
+  await openDoc(page, 'plain.pdf');
+  await addBox(page, { x: 100, y: 100 }, 'Under', info);
+  await page.evaluate(() => {
+    const w = window as unknown as { __prevented: boolean[] };
+    w.__prevented = [];
+    // The bubble phase of the document, after the format row's and before the window's own: what the browser would see.
+    document.addEventListener('keydown', (e) => w.__prevented.push(e.defaultPrevented));
+  });
+  const size = row(page).getByRole('spinbutton', { name: 'Size' });
+  await size.focus();
+  const underline = row(page).getByRole('button', { name: 'Underline', exact: true });
+  await expect(underline).toHaveAttribute('aria-pressed', 'false');
+  await page.keyboard.press('ControlOrMeta+u');
+  await expect(underline).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(async () => (await objects(page))[0].style.underline).toBe(true);
+  await expect(size).toBeFocused();
+  expect(await page.evaluate(() => (window as unknown as { __prevented: boolean[] }).__prevented.at(-1))).toBe(true);
+  await page.keyboard.press('ControlOrMeta+u');
+  await expect.poll(async () => (await objects(page))[0].style.underline).toBe(false);
+  // The field's own keys still work.
+  await page.keyboard.press('End');
+  await page.keyboard.type('4');
+  await expect(size).toHaveValue('124');
+});
+
+test("a style or colour pick that changes nothing leaves the next box's style alone", async ({ page }, info) => {
+  await openDoc(page, 'plain.pdf');
+  const format = row(page);
+  await addBox(page, { x: 100, y: 100 }, 'First', info);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await addBox(page, { x: 100, y: 300 }, 'Second', info);
+  await format.getByRole('button', { name: 'Bold', exact: true }).click();
+  await pickColour(page, 'Caramel');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  // The first box is plain and roast: picking what it already has changes nothing, so it must not become the style new boxes take.
+  await boxes(page).first().focus();
+  await expect(format).toBeVisible();
+  await format.getByRole('button', { name: 'Align left', exact: true }).click();
+  await pickColour(page, 'Roast');
+  await expect.poll(async () => (await objects(page)).length).toBe(2);
+  const [first] = await objects(page);
+  expect(first.style.bold).toBe(false);
+  expect(first.color).toBe('#2A1E17');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await addBox(page, { x: 300, y: 200 }, 'Third', info);
+  await expect.poll(async () => (await objects(page)).length).toBe(3);
+  const third = (await objects(page))[2];
+  expect(third.style.bold).toBe(true);
+  expect(third.color).toBe((await objects(page))[1].color);
+  expect(third.color).not.toBe('#2A1E17');
 });
 
 test('colour pop-up: swatch, custom, Escape returns focus', async ({ page }, info) => {
