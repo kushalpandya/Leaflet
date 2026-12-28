@@ -2,7 +2,7 @@
 <script lang="ts">
   import copy from '../app/copy';
   import { snapRotation, type Corner } from '../engine/geometry';
-  import { inkOutlines, outlinePath } from '../engine/ink';
+  import { inkOutlines, outlinePath, penOutlines } from '../engine/ink';
   import { MITER_LIMIT, segmentsToSvg, shapeSegments } from '../engine/shapes';
   import type { ItemObject } from '../engine/types';
   import { images } from '../images/cache.svelte';
@@ -10,7 +10,7 @@
   import { editor } from './editor.svelte';
 
   type Props = {
-    /** An image, a signature photo, drawn ink or a shape: placed, moved, resized and rotated as a whole. */
+    /** An image, a signature photo, drawn ink, a shape or a pen drawing: placed, moved, resized and rotated as a whole. */
     obj: ItemObject;
     /** CSS pixels per point. */
     scale: number;
@@ -24,11 +24,19 @@
   let { obj, scale, pageWidth, pageHeight, box = $bindable() }: Props = $props();
 
   const selected = $derived(editor.selected === obj.id);
-  /** A shape or text tool is armed: presses go to the page, so the handles take none. */
+  /** A drawing, shape or text tool is armed: presses go to the page, so the handles take none. */
   const armed = $derived(editor.tool !== 'select');
   const signature = $derived(obj.type === 'ink' || (obj.type === 'image' && obj.signature));
   const label = $derived(
-    obj.type === 'shape' ? copy.itemLabelShape : signature ? copy.itemLabelSignature : copy.itemLabelImage,
+    obj.type === 'shape'
+      ? copy.itemLabelShape
+      : obj.type === 'pen'
+        ? obj.highlighter
+          ? copy.itemLabelHighlighter
+          : copy.itemLabelPen
+        : signature
+          ? copy.itemLabelSignature
+          : copy.itemLabelImage,
   );
   const url = $derived(obj.type === 'image' ? images.url(obj.image) : undefined);
   const missing = $derived(obj.type === 'image' && !url && images.missing(obj.image));
@@ -39,10 +47,20 @@
   const inkWidth = $derived(obj.width);
   const inkHeight = $derived(obj.height);
   const path = $derived(strokes ? outlinePath(inkOutlines({ strokes, width: inkWidth, height: inkHeight })) : '');
+  // A drawing's strokes as one path, derived the same way: from the strokes, the size and the weight only, so a drag
+  // or a turn (which replace the object but not these) doesn't recompute it.
+  const penStrokes = $derived(obj.type === 'pen' ? obj.strokes : null);
+  const penThickness = $derived(obj.type === 'pen' ? obj.thickness : 0);
+  const penHighlighter = $derived(obj.type === 'pen' && obj.highlighter);
+  const penPath = $derived(
+    penStrokes ? outlinePath(penOutlines({ strokes: penStrokes, width: inkWidth, height: inkHeight, thickness: penThickness, highlighter: penHighlighter })) : '',
+  );
   // A shape's outline in its own points: the same segments the PDF is drawn from.
   const shapePath = $derived(obj.type === 'shape' ? segmentsToSvg(shapeSegments(obj)) : '');
   /** The outline takes presses over at least 12 CSS pixels, so a thin or unfilled shape stays easy to hit. */
   const hitWidth = $derived(obj.type === 'shape' ? Math.max(obj.thickness, 12 / scale) : 0);
+  /** A drawing takes presses on its ink and within 12 CSS pixels of it, never on the empty space in its box. */
+  const penHitWidth = $derived(12 / scale);
 
   /**
    * The page's corners in the item's own (unrotated) frame, as a clip: the PDF clips anything past the
@@ -245,7 +263,7 @@
 
 <!-- A button (pressed when selected): Tab reaches it, arrow keys move it, Delete removes it. -->
 <div
-  class={['item', { selected, moving: selected, shape: obj.type === 'shape' }]}
+  class={['item', { selected, moving: selected, shape: obj.type === 'shape' || obj.type === 'pen' }]}
   data-object-id={obj.id}
   data-item-type={obj.type}
   role="button"
@@ -257,6 +275,7 @@
   style:width="{obj.width * scale}px"
   style:height="{obj.height * scale}px"
   style:transform="rotate({obj.rotation}deg)"
+  style:mix-blend-mode={penHighlighter ? 'multiply' : undefined}
   bind:this={box}
   {@attach watchRemoval}
   {onpointerdown}
@@ -296,6 +315,12 @@
           stroke-width={hitWidth}
           stroke-linejoin="round"
         />
+      </svg>
+    {:else if obj.type === 'pen'}
+      <!-- The ink, and a transparent copy of it stroked wider that takes the presses (the box itself takes none). -->
+      <svg class="shape" viewBox="0 0 {obj.width} {obj.height}" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+        <path d={penPath} fill={obj.color} style:pointer-events="visiblePainted" />
+        <path class="hit" d={penPath} fill="none" stroke="transparent" stroke-width={penHitWidth} stroke-linejoin="round" />
       </svg>
     {:else if obj.type === 'ink'}
       <svg viewBox="0 0 {obj.width} {obj.height}" preserveAspectRatio="none" aria-hidden="true" focusable="false">
@@ -365,7 +390,7 @@
     pointer-events: none;
   }
 
-  /* A shape's box takes no presses (a click inside an unfilled one reaches what is under it): its outline
+  /* A shape's (or a drawing's) box takes no presses (a click inside an unfilled one reaches what is under it): its outline
      does, through the paths below, and its handles. */
   .item.shape {
     pointer-events: none;

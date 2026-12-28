@@ -4,13 +4,15 @@
 import { session } from '../app/session.svelte';
 import { clampItem, clampLine, dragBox, dragLine, fitItemSize, normalizeRotation, resizeFromCorner, type Corner } from '../engine/geometry';
 import { INK_COLOURS } from '../engine/ink';
-import { SIZE_MAX, SIZE_MIN } from '../engine/objects';
+import { POINTS_MAX, SIZE_MAX, SIZE_MIN } from '../engine/objects';
+import { canJoin, growPen, limitPoints, penGeometry, thinStroke, type ViewStroke } from '../engine/pen';
 import {
   isItem,
   isLine,
   type ItemObject,
   type LineObject,
   type PageObject,
+  type PenObject,
   type ShapeKind,
   type ShapeObject,
   type Stroke,
@@ -20,7 +22,7 @@ import { prepareImage, prepareSignaturePhoto, type PreparedImage } from '../imag
 import { newDocId } from '../recents/address';
 import { getImage, putImage, rememberSignature, forgetSignature, type RememberedSignature } from '../recents/store';
 import { inputText, layoutText, type TextStyle } from '../text/layout';
-import { editor, layoutFor, typingKey } from './editor.svelte';
+import { editor, layoutFor, typingKey, type Tool } from './editor.svelte';
 import { newTextObject } from './model.svelte';
 
 // Defined in engine/objects.ts, which the worker can import; the format row imports them from here.
@@ -320,6 +322,77 @@ export function drawShape(page: number, x1: number, y1: number, x2: number, y2: 
   endEditing();
   const { stroke, thickness, fill } = editor.lastShapeStyle;
   return addShape({ type: 'shape', id: newDocId(), page, kind, ...box, rotation: 0, stroke, thickness, fill });
+}
+
+/** Merge keys of strokes: one per stroke, so each is its own step to undo. */
+let strokeSerial = 0;
+
+/**
+ * Adds a pen or highlighter stroke (`points` in view space with pressure) to `page`: the stroke is thinned
+ * and kept on the page, then it joins the group the last stroke made while that object is unchanged since
+ * and has room (see `canJoin`), else it starts a new object in the tool's last style. Each stroke is one
+ * step to undo. Nothing is selected and the tool stays armed. Returns the object's id, or null when
+ * nothing was added.
+ */
+export function addStroke(page: number, points: ViewStroke, highlighter: boolean): string | null {
+  const size = pageSize(page);
+  if (!size) return null;
+  const clamp = (n: number, max: number) => Math.max(0, Math.min(n, max));
+  // A highlighter has no pressure: the stored 0.5 is what a mouse gives too.
+  // A stroke still over the most a file may hold after thinning is sampled down to it, not dropped.
+  const stroke = limitPoints(
+    thinStroke(points.map(([x, y, p]) => [clamp(x, size.width), clamp(y, size.height), highlighter ? 0.5 : p] as [number, number, number])),
+    POINTS_MAX,
+  );
+  if (stroke.length === 0) return null;
+  const { color, thickness } = highlighter ? editor.lastHighlighterStyle : editor.lastPenStyle;
+  const style = { color, thickness, highlighter };
+  const group = editor.penGroup;
+  let id: string | null = null;
+  // Only the object the last stroke left, still exactly as it left it (the model replaces an object on every change).
+  if (group && objectById(group.id) === group && canJoin(group, style, page, stroke.length)) {
+    const geometry = growPen(group, stroke, style);
+    if (session.edits.update(group.id, geometry, `stroke:${group.id}:${++strokeSerial}`)) id = group.id;
+  }
+  if (id === null) {
+    const obj: PenObject = { id: newDocId(), type: 'pen', page, rotation: 0, highlighter, color, thickness, ...penGeometry([stroke], style) };
+    if (!session.edits.add(obj)) return null;
+    id = obj.id;
+  }
+  const made = objectById(id);
+  editor.penGroup = made?.type === 'pen' ? made : null;
+  return id;
+}
+
+/**
+ * Sets the selected drawing's colour and weight: one step to undo per call (a run with the same
+ * `mergeKey`, a drag in the custom colour picker, is one). What changed becomes the style the next strokes
+ * of its tool take; a pick that leaves it as it was changes nothing, that style included. Anything else
+ * selected: nothing happens.
+ */
+export function setPenStyle(patch: Partial<{ color: string; thickness: number }>, mergeKey?: string): void {
+  const obj = objectById(editor.selected);
+  if (!obj || obj.type !== 'pen') return;
+  const next: Partial<{ color: string; thickness: number }> = {};
+  if (patch.color !== undefined && patch.color !== obj.color) next.color = patch.color;
+  if (patch.thickness !== undefined && patch.thickness !== obj.thickness) next.thickness = patch.thickness;
+  if (Object.keys(next).length === 0) return;
+  if (!session.edits.update(obj.id, next, mergeKey && `${mergeKey}:${obj.id}`)) return;
+  if (obj.highlighter) editor.lastHighlighterStyle = { ...editor.lastHighlighterStyle, ...next };
+  else editor.lastPenStyle = { ...editor.lastPenStyle, ...next };
+}
+
+/** Sets the armed Pen's or Highlighter's colour and weight for the next strokes (no step to undo). Another tool armed: nothing happens. */
+export function setToolStyle(patch: Partial<{ color: string; thickness: number }>): void {
+  if (editor.tool === 'pen') editor.lastPenStyle = { ...editor.lastPenStyle, ...patch };
+  else if (editor.tool === 'highlighter') editor.lastHighlighterStyle = { ...editor.lastHighlighterStyle, ...patch };
+}
+
+/** Arms a drawing or markup tool: typing ends and the selection clears, so the tool's options and a box's bar never show together. */
+export function armTool(tool: Tool, keep = false): void {
+  endEditing();
+  editor.selected = null;
+  editor.setTool(tool, keep);
 }
 
 /** Turns the selected item a quarter turn clockwise (90) or anticlockwise (-90), staying on its page. */

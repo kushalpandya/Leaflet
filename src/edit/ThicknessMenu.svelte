@@ -11,9 +11,14 @@
     /** The format row's roving tab stop. */
     tabindex: number;
     onpick: (thickness: number) => void;
+    /** The weights offered, in points, ascending (the shapes' by default). */
+    weights?: readonly number[];
+    /** What the button's pop-up is called, and how the button names the current weight (the shapes' by default). */
+    label?: string;
+    valueLabel?: (pt: number) => string;
   };
 
-  let { value, tabindex, onpick }: Props = $props();
+  let { value, tabindex, onpick, weights = THICKNESSES, label = copy.lineThickness, valueLabel = copy.lineThicknessValue }: Props = $props();
 
   let open = $state(false);
   let active = $state(0);
@@ -23,7 +28,7 @@
 
   async function show(focusList: boolean) {
     // The chosen weight, else the closest preset.
-    active = THICKNESSES.reduce((best, t, i) => (Math.abs(t - value) < Math.abs(THICKNESSES[best] - value) ? i : best), 0);
+    active = weights.reduce((best, t, i) => (Math.abs(t - value) < Math.abs(weights[best] - value) ? i : best), 0);
     open = true;
     await tick();
     if (!list || !button) return;
@@ -45,7 +50,7 @@
   }
 
   function move(to: number) {
-    active = (to + THICKNESSES.length) % THICKNESSES.length;
+    active = (to + weights.length) % weights.length;
     options[active]?.focus();
   }
 
@@ -70,9 +75,9 @@
       ArrowDown: () => move(active + 1),
       ArrowUp: () => move(active - 1),
       Home: () => move(0),
-      End: () => move(THICKNESSES.length - 1),
-      Enter: () => pick(THICKNESSES[active]),
-      ' ': () => pick(THICKNESSES[active]),
+      End: () => move(weights.length - 1),
+      Enter: () => pick(weights[active]),
+      ' ': () => pick(weights[active]),
     };
     const run = keys[e.key];
     if (run) {
@@ -121,8 +126,8 @@
   {tabindex}
   aria-haspopup="listbox"
   aria-expanded={open}
-  aria-label={copy.lineThicknessValue(value)}
-  title={copy.lineThickness}
+  aria-label={valueLabel(value)}
+  title={label}
   onpointerdown={keepTyping}
   onclick={buttonClick}
   onkeydown={buttonKey}
@@ -137,8 +142,8 @@
 {#if open}
   <!-- Its own keys (arrows, Home, End, Enter); Escape is handled while open, above. -->
   <!-- svelte-ignore a11y_interactive_supports_focus -->
-  <div bind:this={list} class="list" role="listbox" aria-label={copy.lineThickness} onkeydown={listKey}>
-    {#each THICKNESSES as thickness, i (thickness)}
+  <div bind:this={list} class="list" role="listbox" aria-label={label} onkeydown={listKey}>
+    {#each weights as thickness, i (thickness)}
       <div
         bind:this={options[i]}
         class="option"

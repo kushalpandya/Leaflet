@@ -2,14 +2,16 @@
 <script lang="ts">
   import copy from '../app/copy';
   import { INK_COLOURS } from '../engine/ink';
+  import { HIGHLIGHTER_THICKNESSES, PEN_THICKNESSES } from '../engine/markup';
   import type { PageObject } from '../engine/types';
   import { fontInfo } from '../text/fonts';
   import type { TextStyle } from '../text/layout';
-  import { nudge, removeSelected, rotateBy, sealHistory, setColor, setInkColor, setShapeStyle, setStyle, SIZE_MAX, SIZE_MIN } from './actions';
-  import ColourPicker from './ColourPicker.svelte';
+  import { nudge, removeSelected, rotateBy, sealHistory, setColor, setInkColor, setPenStyle, setShapeStyle, setStyle, SIZE_MAX, SIZE_MIN } from './actions';
+  import ColourPicker, { HIGHLIGHT_SWATCHES, TEXT_SWATCHES } from './ColourPicker.svelte';
   import { editor } from './editor.svelte';
   import FontMenu from './FontMenu.svelte';
   import ThicknessMenu from './ThicknessMenu.svelte';
+  import { rovingItems, rovingKeydown, useWide } from './roving.svelte';
   import { backToTyping, keepTyping } from './typing';
 
   /**
@@ -51,8 +53,10 @@
   const shape = $derived(obj.type === 'shape' || line);
   /** The selected shape or line, which has a line colour, a weight and (shapes only) a fill. */
   const marked = $derived(obj.type === 'shape' || obj.type === 'line' ? obj : null);
-  /** The control the roving tab stop starts on: the font menu for text, the line colour for a shape or line, Rotate left for the rest. */
-  const first = $derived(style ? 'font' : shape ? 'stroke' : 'rotate-left');
+  /** The selected pen or highlighter drawing, which has a colour and a weight of its tool's kind. */
+  const pen = $derived(obj.type === 'pen' ? obj : null);
+  /** The control the roving tab stop starts on: the font menu for text, the line colour for a shape or line, the colour for a drawing, Rotate left for the rest. */
+  const first = $derived(style ? 'font' : shape ? 'stroke' : pen ? 'colour' : 'rotate-left');
   const INK_NAMES = [copy.inkRoast, copy.inkBlack, copy.inkBlue];
 
   // Roving tab stop: one control in the Tab order, the last one focused; arrow keys move between them.
@@ -60,32 +64,20 @@
   let row = $state<HTMLDivElement | null>(null);
   let stop = $state('');
   /** 768 px and wider: the bar floats beside its box; below, it is docked above the bottom tools. */
-  const wideQuery = typeof matchMedia === 'function' ? matchMedia('(min-width: 768px)') : null;
-  let wide = $state(wideQuery?.matches ?? true);
+  const screen = useWide();
+  const wide = $derived(screen.wide);
   const tab = (key: string) => ((stop || first) === key ? 0 : -1);
-
-  /** The row's controls as shown (the Move buttons only exist on phones), in order. */
-  function items(): HTMLElement[] {
-    return [...row!.querySelectorAll<HTMLElement>('[data-item]')].filter((el) => el.getClientRects().length > 0);
-  }
 
   // A stop that is no longer shown (Move, after widening the window) would leave the row out of the
   // Tab order: it goes back to the first control.
   $effect(() => {
     if (!row) return;
     const check = () => {
-      if (row && !items().some((el) => el.dataset.item === (stop || first))) stop = first;
+      if (row && !rovingItems(row).some((el) => el.dataset.item === (stop || first))) stop = first;
     };
     const observer = new ResizeObserver(check);
     observer.observe(row);
     return () => observer.disconnect();
-  });
-
-  $effect(() => {
-    if (!wideQuery) return;
-    const change = () => (wide = wideQuery.matches);
-    wideQuery.addEventListener('change', change);
-    return () => wideQuery.removeEventListener('change', change);
   });
 
   /** The viewer's scroll region the box lives in. */
@@ -234,24 +226,7 @@
       return;
     }
     // The size field has no data-item: its keys are its own.
-    const item = (e.target as HTMLElement).closest<HTMLElement>('[data-item]');
-    if (!item || e.altKey || e.ctrlKey || e.metaKey) return;
-    const all = items();
-    const at = all.indexOf(item);
-    let to: number;
-    if (e.key === 'ArrowRight') to = at + 1;
-    else if (e.key === 'ArrowLeft') to = at - 1;
-    else if (e.key === 'Home') to = 0;
-    else if (e.key === 'End') to = all.length - 1;
-    else {
-      // Up and Down on a button belong to the row, not to nudging the selected box.
-      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') e.preventDefault();
-      return;
-    }
-    e.preventDefault();
-    const next = all[(to + all.length) % all.length];
-    next.focus();
-    next.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    rovingKeydown(e, row!);
   }
 
   function sizeInput(e: Event & { currentTarget: HTMLInputElement }) {
@@ -313,7 +288,7 @@
   bind:this={row}
   class="format-bar"
   role="toolbar"
-  aria-label={style ? copy.formatBarLabel : shape ? copy.shapeBarLabel : copy.itemBarLabel}
+  aria-label={style ? copy.formatBarLabel : shape ? copy.shapeBarLabel : pen ? copy.drawingFormat : copy.itemBarLabel}
   data-keeps-editing
   onfocusin={focusin}
   onfocusout={focusout}
@@ -466,6 +441,29 @@
 
       {@render rotateButtons()}
     {/if}
+  {:else if pen}
+    <div class="group">
+      <ColourPicker
+        color={pen.color}
+        tabindex={tab('colour')}
+        label={copy.colour}
+        swatches={pen.highlighter ? HIGHLIGHT_SWATCHES : TEXT_SWATCHES}
+        onsettle={sealHistory}
+        onpick={(color, key) => color && setPenStyle({ color }, key)}
+      />
+      <ThicknessMenu
+        value={pen.thickness}
+        tabindex={tab('thickness')}
+        weights={pen.highlighter ? HIGHLIGHTER_THICKNESSES : PEN_THICKNESSES}
+        label={copy.thickness}
+        valueLabel={copy.thicknessValue}
+        onpick={(thickness) => setPenStyle({ thickness })}
+      />
+    </div>
+
+    <span class="sep" aria-hidden="true"></span>
+
+    {@render rotateButtons()}
   {:else}
     {@render rotateButtons()}
 
@@ -499,8 +497,8 @@
       class="delete"
       data-item="delete"
       tabindex={tab('delete')}
-      aria-label={style ? copy.deleteText : shape ? copy.deleteShape : copy.deleteImage}
-      title={style ? copy.deleteText : shape ? copy.deleteShape : copy.deleteImage}
+      aria-label={style ? copy.deleteText : shape ? copy.deleteShape : pen ? copy.deleteDrawing : copy.deleteImage}
+      title={style ? copy.deleteText : shape ? copy.deleteShape : pen ? copy.deleteDrawing : copy.deleteImage}
       onpointerdown={keepTyping}
       onclick={() => removeSelected()}
     >

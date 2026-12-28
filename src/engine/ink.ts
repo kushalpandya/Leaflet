@@ -150,7 +150,7 @@ export function penRadius(o: Pick<PenObject, 'thickness' | 'highlighter'>, press
 }
 
 /** A pen or highlighter object's outlines, in item points: `strokeOutlines` with `penRadius`. */
-export function penOutlines(o: PenObject): Pt[][] {
+export function penOutlines(o: Pick<PenObject, 'strokes' | 'width' | 'height' | 'thickness' | 'highlighter'>): Pt[][] {
   return strokeOutlines(o.strokes, o.width, o.height, (p) => penRadius(o, p));
 }
 

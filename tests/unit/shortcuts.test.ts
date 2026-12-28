@@ -108,3 +108,20 @@ test('the shape tool adds no key of its own: R still means rotate and Escape is 
     expect(matchShortcut(key('Escape', { shiftKey: true }), platform)).toBe('escape');
   }
 });
+
+test('P arms the Pen and H the Highlighter, with no modifier', () => {
+  for (const platform of [MAC, WIN]) {
+    expect(matchShortcut(key('p'), platform)).toBe('tool-pen');
+    expect(matchShortcut(key('h'), platform)).toBe('tool-highlighter');
+    expect(matchShortcut(key('з', {}, 'KeyP'), platform)).toBe('tool-pen');
+    expect(matchShortcut(key('р', {}, 'KeyH'), platform)).toBe('tool-highlighter');
+    expect(matchShortcut(key('P', { shiftKey: true }), platform)).toBeNull();
+    expect(matchShortcut(key('H', { shiftKey: true }), platform)).toBeNull();
+    expect(matchShortcut(key('p', { metaKey: true }), platform)).toBeNull();
+    expect(matchShortcut(key('p', { ctrlKey: true }), platform)).toBeNull();
+    expect(matchShortcut(key('h', { altKey: true }), platform)).toBeNull();
+    // The existing mappings are unchanged.
+    expect(matchShortcut(key('t'), platform)).toBe('tool-text');
+    expect(matchShortcut(key('r'), platform)).toBe('rotate-right');
+  }
+});

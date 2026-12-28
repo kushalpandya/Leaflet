@@ -23,7 +23,7 @@
     canRedo: boolean;
     onundo: () => void;
     onredo: () => void;
-    /** Another tab edits the document: Text, Image, Shapes, Undo and Redo are disabled. */
+    /** Another tab edits the document: Text, Image, Shapes, Pen, Highlighter, Undo and Redo are disabled. */
     readOnly?: boolean;
     /** An image file was picked from the Image menu. */
     onimage: (file: File) => void;
@@ -147,6 +147,33 @@
       </button>
       <ImageMenu {readOnly} onpick={onimage} />
       <ShapesMenu {readOnly} armed={tool === 'shape'} onpick={onshape} />
+      <!-- Drawing modes: a click arms one, another returns to Select. -->
+      <button
+        type="button"
+        class="icon tool stroke"
+        aria-pressed={tool === 'pen'}
+        aria-disabled={readOnly}
+        aria-label={copy.toolPen}
+        title={copy.toolPen}
+        onclick={() => !readOnly && ontool(tool === 'pen' ? 'select' : 'pen')}
+      >
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+          <path d="M4.5 19.5 5.6 15 16 4.6a2.1 2.1 0 0 1 3 3L8.6 18 4.5 19.5ZM14.2 6.4l3.4 3.4" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        class="icon tool stroke"
+        aria-pressed={tool === 'highlighter'}
+        aria-disabled={readOnly}
+        aria-label={copy.toolHighlighter}
+        title={copy.toolHighlighter}
+        onclick={() => !readOnly && ontool(tool === 'highlighter' ? 'select' : 'highlighter')}
+      >
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+          <path d="m9.5 14.8 7-7 3.2 3.2-7 7ZM9.5 14.8 8 19.5h4.7M5 20h14" />
+        </svg>
+      </button>
     </div>
   </div>
 
@@ -359,6 +386,11 @@
   .tool path {
     fill: currentColor;
     stroke-width: 1.5;
+  }
+
+  .tool.stroke path {
+    fill: none;
+    stroke-width: 1.75;
   }
 
   .tool.text path {

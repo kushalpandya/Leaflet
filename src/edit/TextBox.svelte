@@ -326,8 +326,8 @@
     wasSelected = selected;
     dragged = false;
     if (editing || e.button !== 0) return;
-    // With a shape tool armed the page under the box takes the press: a shape is drawn or placed there.
-    if (editor.tool === 'shape') return;
+    // With a shape or drawing tool armed the page under the box takes the press: a shape or stroke is drawn there.
+    if (editor.draws) return;
     // The page under the box mustn't place or deselect.
     e.stopPropagation();
     if (editor.tool === 'text') return;
@@ -388,7 +388,7 @@
   }
 
   function onclick(e: MouseEvent) {
-    if (editor.tool === 'shape') return;
+    if (editor.draws) return;
     e.stopPropagation();
     if (editing) return;
     if (dragged) {
@@ -405,6 +405,7 @@
   }
 
   function ondblclick(e: MouseEvent) {
+    if (editor.draws) return;
     e.stopPropagation();
     if (!editing) editAt(e.clientX, e.clientY);
   }

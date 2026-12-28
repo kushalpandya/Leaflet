@@ -1,7 +1,29 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<script lang="ts" module>
+  import copy from '../app/copy';
+  import { HIGHLIGHT_COLOURS } from '../engine/markup';
+
+  /** The highlighter's and a highlight's swatches, in the palette's order (yellow, green, pink, blue, orange). */
+  export const HIGHLIGHT_SWATCHES = HIGHLIGHT_COLOURS.map((color, i) => ({
+    color,
+    name: [copy.swatches.yellow, copy.swatches.green, copy.swatches.pink, copy.swatches.lightBlue, copy.swatches.orange][i],
+  }));
+
+  /** The text swatches: the palette's roast, caramel and sage, black and white, and three ink colours. */
+  export const TEXT_SWATCHES = [
+    { color: '#2A1E17', name: copy.swatches.roast },
+    { color: '#000000', name: copy.swatches.black },
+    { color: '#FFFFFF', name: copy.swatches.white },
+    { color: '#9A5A26', name: copy.swatches.caramel },
+    { color: '#7E9A62', name: copy.swatches.sage },
+    { color: '#B3261E', name: copy.swatches.red },
+    { color: '#1F4E8C', name: copy.swatches.blue },
+    { color: '#C9B9A6', name: copy.swatches.sand },
+  ] as const;
+</script>
+
 <script lang="ts">
   import { tick } from 'svelte';
-  import copy from '../app/copy';
   import { anchorPopup, backToTyping, keepTyping } from './typing';
 
   type Props = {
@@ -19,9 +41,11 @@
     allowNone?: boolean;
     /** The pop-up closed after the custom colour changed something: end that run of changes. */
     onsettle?: () => void;
+    /** The swatches to offer, in order, each with its name (the text colours' by default). */
+    swatches?: readonly { color: string; name: string }[];
   };
 
-  let { color, tabindex, onpick, label = copy.propColourMenu, item = 'colour', allowNone = false, onsettle }: Props = $props();
+  let { color, tabindex, onpick, label = copy.propColourMenu, item = 'colour', allowNone = false, onsettle, swatches = TEXT_SWATCHES }: Props = $props();
 
   /** The custom colour input changed something since the pop-up opened. */
   let dirty = false;
@@ -34,18 +58,6 @@
 
   // Taken away with the pop-up open (the bar goes with its selection): the run still ends.
   $effect(() => settle);
-
-  /** The swatches: the palette's roast, caramel and sage, black and white, and three ink colours. */
-  const SWATCHES = [
-    { color: '#2A1E17', name: copy.swatches.roast },
-    { color: '#000000', name: copy.swatches.black },
-    { color: '#FFFFFF', name: copy.swatches.white },
-    { color: '#9A5A26', name: copy.swatches.caramel },
-    { color: '#7E9A62', name: copy.swatches.sage },
-    { color: '#B3261E', name: copy.swatches.red },
-    { color: '#1F4E8C', name: copy.swatches.blue },
-    { color: '#C9B9A6', name: copy.swatches.sand },
-  ] as const;
 
   let open = $state(false);
   let button = $state<HTMLButtonElement | null>(null);
@@ -163,7 +175,7 @@
       </button>
     {/if}
     <div class="swatches">
-      {#each SWATCHES as swatch (swatch.color)}
+      {#each swatches as swatch (swatch.color)}
         <button
           type="button"
           class="swatch"
@@ -178,7 +190,7 @@
       {/each}
     </div>
     <label class="custom">
-      <span class={['ring', { chosen: upper !== null && !SWATCHES.some((s) => s.color === upper) }]}>
+      <span class={['ring', { chosen: upper !== null && !swatches.some((s) => s.color === upper) }]}>
         <input type="color" value={color?.toLowerCase() ?? '#000000'} oninput={(e) => {
           dirty = true;
           onpick(e.currentTarget.value.toUpperCase(), item);

@@ -2,12 +2,14 @@
 <script lang="ts">
   import { flushSync } from 'svelte';
   import { session } from '../app/session.svelte';
+  import type { ViewStroke } from '../engine/pen';
   import { isItem, isLine, type PageSize } from '../engine/types';
-  import { deselect, drawShape, placeShape, placeText } from './actions';
+  import { addStroke, deselect, drawShape, placeShape, placeText } from './actions';
   import { editor } from './editor.svelte';
   import FormatBar from './FormatBar.svelte';
   import ItemBox from './ItemBox.svelte';
   import LineBox from './LineBox.svelte';
+  import PenPreview from './PenPreview.svelte';
   import ShapePreview from './ShapePreview.svelte';
   import TextBox from './TextBox.svelte';
 
@@ -37,7 +39,11 @@
   // never draws (its drag scrolls), and neither does a press that never moves (its click places one).
   type Draw = { pointer: number; clientX: number; clientY: number; from: { x: number; y: number }; to: { x: number; y: number }; shift: boolean; moved: boolean };
   let draw = $state<Draw | null>(null);
-  /** A drag just drew a shape: the click that follows it isn't a placing click. */
+  // Drawing with the Pen or the Highlighter armed: a mouse or pen press starts a stroke that every move extends.
+  // A finger never draws, and a press that never moves still leaves a dot.
+  type Stroke = { pointer: number; points: ViewStroke; highlighter: boolean };
+  let stroke = $state.raw<Stroke | null>(null);
+  /** A drag just drew a shape or stroke: the click that follows it isn't a placing click. */
   let drew = false;
   /** A pen is drawing: its touch events are cancelled (see the listeners below), a finger's never. */
   let penDrawing = false;
@@ -46,11 +52,13 @@
 
   function onpointerdown(e: PointerEvent) {
     drew = false;
-    if (editor.tool !== 'shape' || e.button !== 0 || e.pointerType === 'touch') return;
+    const pens = editor.tool === 'pen' || editor.tool === 'highlighter';
+    if ((editor.tool !== 'shape' && !pens) || e.button !== 0 || e.pointerType === 'touch') return;
     // The format bar floats inside this layer: its presses aren't the page's.
     if ((e.target as Element).closest('.format-bar')) return;
     const at = pointOf(e);
-    draw = { pointer: e.pointerId, clientX: e.clientX, clientY: e.clientY, from: at, to: at, shift: e.shiftKey, moved: false };
+    if (pens) stroke = { pointer: e.pointerId, points: [pointAt(e, at)], highlighter: editor.tool === 'highlighter' };
+    else draw = { pointer: e.pointerId, clientX: e.clientX, clientY: e.clientY, from: at, to: at, shift: e.shiftKey, moved: false };
     penDrawing = e.pointerType === 'pen';
     // No text selection while dragging.
     e.preventDefault();
@@ -61,7 +69,20 @@
     }
   }
 
+  /** `e` as a stroke point: its place on this page (kept on it) with its pressure (0.5 for anything but a pen). */
+  function pointAt(e: PointerEvent, at = pointOf(e)): [number, number, number] {
+    return [Math.max(0, Math.min(at.x, page.width)), Math.max(0, Math.min(at.y, page.height)), e.pointerType === 'pen' ? e.pressure : 0.5];
+  }
+
   function onpointermove(e: PointerEvent) {
+    const s = stroke;
+    if (s && e.pointerId === s.pointer) {
+      // Every sample the browser coalesced into this event, so a fast stroke stays smooth.
+      const samples = e.getCoalescedEvents?.() ?? [];
+      const added = (samples.length > 0 ? samples : [e]).map((sample) => pointAt(sample));
+      stroke = { ...s, points: [...s.points, ...added] };
+      return;
+    }
     const d = draw;
     if (!d || e.pointerId !== d.pointer) return;
     if (!d.moved && Math.hypot(e.clientX - d.clientX, e.clientY - d.clientY) < DRAW_SLOP) return;
@@ -69,6 +90,16 @@
   }
 
   function onpointerup(e: PointerEvent) {
+    const s = stroke;
+    if (s && e.pointerId === s.pointer) {
+      stroke = null;
+      penDrawing = false;
+      drew = true;
+      const last = s.points[s.points.length - 1];
+      const end = pointAt(e);
+      addStroke(index, end[0] === last[0] && end[1] === last[1] ? s.points : [...s.points, end], s.highlighter);
+      return;
+    }
     const d = draw;
     if (!d || e.pointerId !== d.pointer) return;
     draw = null;
@@ -80,6 +111,10 @@
   }
 
   function ondrawcancel(e: PointerEvent) {
+    if (stroke && e.pointerId === stroke.pointer) {
+      stroke = null;
+      penDrawing = false;
+    }
     if (draw && e.pointerId === draw.pointer) {
       draw = null;
       penDrawing = false;
@@ -103,12 +138,11 @@
     };
   });
 
-  // A shape tool left armed with a draw in progress (Escape) leaves no preview behind.
+  // A tool disarmed with a draw or stroke in progress (Escape) leaves no preview behind.
   $effect(() => {
-    if (editor.tool !== 'shape') {
-      draw = null;
-      penDrawing = false;
-    }
+    if (editor.tool !== 'shape') draw = null;
+    if (editor.tool !== 'pen' && editor.tool !== 'highlighter') stroke = null;
+    if (!editor.draws) penDrawing = false;
   });
 
   /**
@@ -151,7 +185,7 @@
 <!-- Inert while another tab edits the document: the boxes show, but can't be selected or changed. -->
 <div
   bind:this={layer}
-  class={['layer', { placing: editor.tool === 'text', drawing: editor.tool === 'shape' }]}
+  class={['layer', { placing: editor.tool === 'text', drawing: editor.draws }]}
   data-scale={scale}
   inert={session.readOnly}
   {onclick}
@@ -168,8 +202,8 @@
       {#if editor.selected === obj.id && !session.readOnly}
         <FormatBar {obj} {scale} anchor={elements[obj.id] ?? null} />
       {/if}
-    {:else if isItem(obj) && obj.type !== 'pen'}
-      <!-- Pens, marks and comments have no element yet: they are saved and restored, and show nothing here. -->
+    {:else if isItem(obj)}
+      <!-- Marks and comments have no element yet: they are saved and restored, and show nothing here. -->
       <ItemBox {obj} {scale} pageWidth={page.width} pageHeight={page.height} bind:box={elements[obj.id]} />
       {#if editor.selected === obj.id && !session.readOnly}
         <FormatBar {obj} {scale} anchor={elements[obj.id] ?? null} />
@@ -181,6 +215,15 @@
       {/if}
     {/if}
   {/each}
+  {#if stroke}
+    <PenPreview
+      points={stroke.points}
+      highlighter={stroke.highlighter}
+      style={stroke.highlighter ? editor.lastHighlighterStyle : editor.lastPenStyle}
+      pageWidth={page.width}
+      pageHeight={page.height}
+    />
+  {/if}
   {#if draw?.moved}
     <ShapePreview
       kind={editor.shapeKind}

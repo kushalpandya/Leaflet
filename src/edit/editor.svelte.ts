@@ -2,11 +2,11 @@
 // What the user is doing with the open document's objects: the active tool, the selected object,
 // the text box being typed in and the style of the last styled box. One per tab; reset whenever another
 // document opens.
-import type { ShapeKind, TextObject } from '../engine/types';
+import type { PenObject, ShapeKind, TextObject } from '../engine/types';
 import { layoutText, type Layout, type TextStyle } from '../text/layout';
 import { DEFAULT_TEXT } from './model.svelte';
 
-export type Tool = 'select' | 'text' | 'shape';
+export type Tool = 'select' | 'text' | 'shape' | 'pen' | 'highlighter';
 
 /** What the Shapes tool draws: a box shape, or a line with or without an arrow head. */
 export type ShapeTool = ShapeKind | 'line' | 'arrow';
@@ -15,6 +15,12 @@ export type ShapeTool = ShapeKind | 'line' | 'arrow';
 export type ShapeStyle = { stroke: string; thickness: number; fill: string | null };
 
 const defaultShapeStyle = (): ShapeStyle => ({ stroke: '#B3261E', thickness: 2, fill: null });
+
+/** The colour and weight the next stroke of the Pen or the Highlighter gets. */
+export type PenStyle = { color: string; thickness: number };
+
+const defaultPenStyle = (): PenStyle => ({ color: '#2A1E17', thickness: 2 });
+const defaultHighlighterStyle = (): PenStyle => ({ color: '#FFE45C', thickness: 12 });
 
 /** Merge key for typing into a box: creating it and typing in it is one step to undo. */
 export const typingKey = (id: string) => `text:${id}`;
@@ -45,10 +51,26 @@ class Editor {
   lastStyle = $state<BoxStyle>(defaultStyle());
   /** Set whenever a shape's style changes, used for new shapes; kept in memory for the open document only. */
   lastShapeStyle = $state<ShapeStyle>(defaultShapeStyle());
+  /** Set whenever a pen drawing's style changes (or the Pen's options do), used for new strokes; kept in memory for the open document only. */
+  lastPenStyle = $state<PenStyle>(defaultPenStyle());
+  /** The same for the Highlighter. */
+  lastHighlighterStyle = $state<PenStyle>(defaultHighlighterStyle());
+  /**
+   * The pen or highlighter object the next stroke may join: the one the last stroke made or grew. It
+   * only counts while the model still holds this very object (identity), so moving, resizing, restyling
+   * or undoing it ends the group. Plain, not reactive: reactive state would wrap it in a proxy.
+   */
+  penGroup: PenObject | null = null;
   /** Commits text the browser holds but the model doesn't yet (an IME composition). Set by the box being edited. */
   #commit: (() => void) | null = null;
 
+  /** A tool that draws on the page with a drag (shapes and the pens): presses on existing objects go to the page. */
+  get draws(): boolean {
+    return this.tool === 'shape' || this.tool === 'pen' || this.tool === 'highlighter';
+  }
+
   setTool(tool: Tool, keep = false): void {
+    this.penGroup = null;
     this.tool = tool;
     this.keepTool = tool !== 'select' && keep;
   }
@@ -68,6 +90,9 @@ class Editor {
     this.lastStyle = defaultStyle();
     this.lastShapeStyle = defaultShapeStyle();
     this.shapeKind = 'rectangle';
+    this.lastPenStyle = defaultPenStyle();
+    this.lastHighlighterStyle = defaultHighlighterStyle();
+    this.penGroup = null;
     this.#commit = null;
   }
 

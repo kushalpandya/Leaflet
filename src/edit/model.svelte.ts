@@ -80,7 +80,16 @@ export class EditModel {
     // Parsing rebuilds the strokes. They are already valid and a patch without strokes leaves them
     // as they were, so keep the same array: what is derived from it (the ink's outline) stays cached
     // while the item is dragged or turned.
-    if ((after.type === 'ink' || after.type === 'pen') && before.type === after.type && !('strokes' in patch)) after = { ...after, strokes: before.strokes };
+    if ((after.type === 'ink' || after.type === 'pen') && before.type === after.type) {
+      if (!('strokes' in patch)) after = { ...after, strokes: before.strokes };
+      else {
+        // A stroke the patch kept from the object as it was is kept as that very array (growing a group of
+        // strokes would otherwise copy every point of it again, and history would hold every copy).
+        const { strokes } = patch;
+        const kept = before.strokes;
+        if (strokes && kept) after = { ...after, strokes: after.strokes.map((s, i) => (strokes[i] === kept[i] ? kept[i] : s)) };
+      }
+    }
     if (!same(before, after)) this.#record([{ kind: 'update', before, after }], mergeKey);
     return true;
   }

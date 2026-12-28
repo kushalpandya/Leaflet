@@ -4,10 +4,11 @@
   import { onMount, tick } from 'svelte';
   import { startRouter } from './app/router';
   import { session } from './app/session.svelte';
-  import { addImageFile, deselect, endEditing, forgetMissing, nudge, objectById, redo, removeSelected, rotateBy, toggleUnderline, undo } from './edit/actions';
+  import { addImageFile, armTool, deselect, endEditing, forgetMissing, nudge, objectById, redo, removeSelected, rotateBy, toggleUnderline, undo } from './edit/actions';
   import { editor } from './edit/editor.svelte';
   import ObjectLayer from './edit/ObjectLayer.svelte';
-    import { isTypingTarget, matchShortcut } from './edit/shortcuts';
+  import ToolOptions from './edit/ToolOptions.svelte';
+  import { isTypingTarget, matchShortcut } from './edit/shortcuts';
   import { onDropFile, onLaunchFile, pickFile, PDF_ACCEPT } from './files/open';
   import Landing from './landing/Landing.svelte';
   import { isOpenShortcut } from './landing/shortcut';
@@ -93,6 +94,15 @@
         event.preventDefault();
         editor.setTool(editor.tool === 'text' ? 'select' : 'text');
         return;
+      case 'tool-pen':
+      case 'tool-highlighter': {
+        // Drawing modes toggle: arming one ends typing and clears the selection.
+        event.preventDefault();
+        const tool = action === 'tool-pen' ? 'pen' : 'highlighter';
+        if (editor.tool === tool) editor.setTool('select');
+        else armTool(tool);
+        return;
+      }
       case 'rotate-right':
       case 'rotate-left': {
         // Only for a picture, ink or shape; with a box, a line or nothing selected the key does nothing.
@@ -179,6 +189,10 @@
       tool={editor.tool}
       ontool={(tool, keep) => {
         if (session.readOnly) return;
+        if (tool === 'pen' || tool === 'highlighter') {
+          armTool(tool);
+          return;
+        }
         if (tool === 'text') endEditing();
         editor.setTool(tool, keep);
       }}
@@ -194,6 +208,10 @@
         editor.armShape(kind, keep);
       }}
     />
+    <!-- The armed Pen's or Highlighter's colour and weight; fixed, so it sits outside the page flow. -->
+    {#if (editor.tool === 'pen' || editor.tool === 'highlighter') && !session.readOnly}
+      <ToolOptions />
+    {/if}
     <main class="content">
       {#if notices.length > 0 || session.readOnly}
         <div class="notices">
