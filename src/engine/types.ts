@@ -172,8 +172,26 @@ export type CommentObject = {
   tailX: number;
   tailY: number;
 };
+/** What a box does to the page: `redact` is any colour, `whiteout` always white (for typing over). Both remove what is under them when saved. */
+export type RedactKind = 'redact' | 'whiteout';
+/**
+ * A redaction or whiteout: an axis-aligned box in page view space (no rotation: MuPDF's areas are
+ * page-aligned rectangles) that, when saved, removes everything under it from the file and is then
+ * filled with `fill` (`#RRGGBB`; a whiteout's is always `#FFFFFF`). Not an item.
+ */
+export type RedactObject = {
+  id: string;
+  type: 'redact';
+  page: number;
+  kind: RedactKind;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  fill: string;
+};
 /** Anything Leaflet draws into a page on save. */
-export type PageObject = TextObject | ItemObject | LineObject | MarkupObject | CommentObject;
+export type PageObject = TextObject | ItemObject | LineObject | MarkupObject | CommentObject | RedactObject;
 
 export function isItem(o: PageObject): o is ItemObject {
   return o.type === 'image' || o.type === 'ink' || o.type === 'shape' || o.type === 'pen';
@@ -185,6 +203,10 @@ export function isLine(o: PageObject): o is LineObject {
 
 export function isMarkup(o: PageObject): o is MarkupObject {
   return o.type === 'markup';
+}
+
+export function isRedact(o: PageObject): o is RedactObject {
+  return o.type === 'redact';
 }
 
 export function isComment(o: PageObject): o is CommentObject {

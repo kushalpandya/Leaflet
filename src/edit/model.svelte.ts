@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The open document's edits: the objects placed on its pages, with undo and redo. Lives in the
 // main thread; the engine only sees the objects when saving.
-import { isComment, isItem, isLine, isMarkup, type PageObject, type TextObject } from '../engine/types';
+import { isComment, isItem, isLine, isMarkup, isRedact, type PageObject, type TextObject } from '../engine/types';
 import { parseObject } from '../engine/objects';
 import { newDocId } from '../recents/address';
 import { FONT_MENU } from '../text/fonts';
@@ -33,7 +33,7 @@ export function newTextObject(page: number, x: number, y: number): TextObject {
  * rules (finite numbers, sizes, rotation in [0, 360), a comment's width), keeping its page; null when it breaks them.
  */
 function clean(o: PageObject): PageObject | null {
-  if (isItem(o) || isLine(o) || isMarkup(o) || isComment(o)) {
+  if (isItem(o) || isLine(o) || isMarkup(o) || isComment(o) || isRedact(o)) {
     const parsed = parseObject(o);
     return parsed && { ...parsed, page: o.page };
   }

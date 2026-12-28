@@ -21,7 +21,7 @@ function concat(one: Matrix, two: Matrix): Matrix {
   return [a * A + b * C, a * B + b * D, c * A + d * C, c * B + d * D, e * A + f * C + E, e * B + f * D + F];
 }
 
-function invert([a, b, c, d, e, f]: Matrix): Matrix {
+export function invert([a, b, c, d, e, f]: Matrix): Matrix {
   const det = a * d - b * c;
   if (det === 0) throw new Error('page transform is not invertible');
   const ia = d / det;
@@ -32,7 +32,7 @@ function invert([a, b, c, d, e, f]: Matrix): Matrix {
 }
 
 /** A number for a content stream: at most 4 decimals, no exponent, no negative zero. */
-function num(n: number): string {
+export function num(n: number): string {
   const r = Math.round(n * 10_000) / 10_000;
   return r === 0 ? '0' : String(r);
 }
@@ -53,7 +53,7 @@ function rgb(color: string): string {
 }
 
 /** `#RRGGBB` as an RGB fill operator. */
-const fill = (color: string): string => `${rgb(color)} rg`;
+export const fill = (color: string): string => `${rgb(color)} rg`;
 /** `#RRGGBB` as an RGB stroke operator. */
 const stroke = (color: string): string => `${rgb(color)} RG`;
 
@@ -167,8 +167,10 @@ function embedFonts(doc: PDFDocument, used: Map<string, { font: Font; gids: Set<
 }
 
 /** The page's own resources dictionary: a shallow copy of the inherited one, so adding to it never changes resources shared with (or inherited by) other pages. */
-function ownResources(doc: PDFDocument, page: PDFObject): PDFObject {
-  const inherited = page.getInheritable('Resources').resolve();
+export function ownResources(doc: PDFDocument, page: PDFObject): PDFObject {
+  // A page with no resources anywhere (a damaged file) gets an empty dictionary.
+  const entry = page.getInheritable('Resources');
+  const inherited = entry.isNull() ? entry : entry.resolve();
   const resources = doc.newDictionary();
   if (inherited.isDictionary()) inherited.forEach((v, k) => resources.put(k, v));
   page.put('Resources', resources);
@@ -453,15 +455,18 @@ function multiplyState(doc: PDFDocument): PDFObject {
  * added once as an image XObject, however often it is placed. Each page also gets a record of its
  * objects, of the XObject names it added and of the two added streams (see record.ts), so a later
  * open can take the drawing out again. `tag` false draws untagged even in a tagged PDF (see
- * saveWithObjects).
+ * saveWithObjects); `record` false writes no record on any page (the items are then ordinary content, as the
+ * ones a redaction cuts are). Redaction and whiteout boxes in `objects` are ignored: redact.ts applies them.
  */
 export function drawObjects(
   doc: PDFDocument,
-  objects: PageObject[],
+  all: PageObject[],
   fonts: Map<string, Font>,
   images: Map<string, Uint8Array>,
   tag = true,
+  record = true,
 ): void {
+  const objects = all.filter((o) => o.type !== 'redact');
   const byPage = new Map<number, Entry[]>();
   const used = new Map<string, { font: Font; gids: Set<number> }>();
   const hashes = new Set<string>();
@@ -492,11 +497,36 @@ export function drawObjects(
   const blend = objects.some(blends) ? multiplyState(doc) : null;
 
   try {
-    for (const [index, entries] of byPage) drawPage(doc, index, entries, docFonts, docImages, tagged, blend);
+    for (const [index, entries] of byPage) drawPage(doc, index, entries, docFonts, docImages, tagged, blend, record);
   } finally {
     for (const ref of docImages.values()) ref.destroy();
     blend?.destroy();
   }
+}
+
+/**
+ * Appends drawing to a page: its /Contents becomes `[q-stream, ...the original streams, Q-stream]`, where
+ * the first stream is `1 + excess` `q`s and the last restores the graphics state to the page's initial
+ * state (see `stackBalance`) and then holds `ops` (one operator line each, ending with an empty line).
+ * Returns the bytes of the two added streams, which the record fingerprints.
+ */
+export function appendContent(doc: PDFDocument, pageObj: PDFObject, ops: string[]): { before: Uint8Array; after: Uint8Array } {
+  const old = pageObj.get('Contents');
+  const streams: PDFObject[] = [];
+  if (old.isArray()) old.forEach((s) => streams.push(s));
+  else if (!old.isNull()) streams.push(old);
+  const bytes = contentBytes(streams);
+  const { excess, open } = bytes ? stackBalance(bytes) : { excess: 0, open: 0 };
+
+  const encoder = new TextEncoder();
+  const before = encoder.encode('q\n'.repeat(1 + excess));
+  const after = encoder.encode(`\n${'Q\n'.repeat(open + 1)}${ops.join('\n')}`);
+  const contents = doc.newArray();
+  contents.push(doc.addStream(before, {}));
+  for (const s of streams) contents.push(s);
+  contents.push(doc.addStream(after, {}));
+  pageObj.put('Contents', contents);
+  return { before, after };
 }
 
 function drawPage(
@@ -507,6 +537,7 @@ function drawPage(
   docImages: Map<string, PDFObject>,
   tagged: boolean,
   blend: PDFObject | null,
+  record: boolean,
 ): void {
   const page = doc.loadPage(index);
   try {
@@ -572,35 +603,22 @@ function drawPage(
     }
     ops.push('Q', '');
 
-    const old = pageObj.get('Contents');
-    const streams: PDFObject[] = [];
-    if (old.isArray()) old.forEach((s) => streams.push(s));
-    else if (!old.isNull()) streams.push(old);
-    const bytes = contentBytes(streams);
-    const { excess, open } = bytes ? stackBalance(bytes) : { excess: 0, open: 0 };
+    const { before, after } = appendContent(doc, pageObj, ops);
 
-    // The record fingerprints exactly the bytes the two streams are given.
-    const encoder = new TextEncoder();
-    const before = encoder.encode('q\n'.repeat(1 + excess));
-    const after = encoder.encode(`\n${'Q\n'.repeat(open + 1)}${ops.join('\n')}`);
-    const contents = doc.newArray();
-    contents.push(doc.addStream(before, {}));
-    for (const s of streams) contents.push(s);
-    contents.push(doc.addStream(after, {}));
-    pageObj.put('Contents', contents);
-
-    const { rotate, box } = pageGeometry(page);
-    writeRecord(doc, pageObj, {
-      v: 1,
-      objects: entries.map(({ obj: { page: _page, ...rest } }) => rest),
-      page: { rotate, box },
-      before: sha256Hex(before),
-      after: sha256Hex(after),
-      fonts: [...names.values()],
-      xobjects,
-      gstates: gs ? [gs] : [],
-      struct: tagged,
-    });
+    if (record) {
+      const { rotate, box } = pageGeometry(page);
+      writeRecord(doc, pageObj, {
+        v: 1,
+        objects: entries.map(({ obj: { page: _page, ...rest } }) => rest),
+        page: { rotate, box },
+        before: sha256Hex(before),
+        after: sha256Hex(after),
+        fonts: [...names.values()],
+        xobjects,
+        gstates: gs ? [gs] : [],
+        struct: tagged,
+      });
+    }
   } finally {
     page.destroy();
   }

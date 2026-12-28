@@ -129,7 +129,8 @@ function checked(value: unknown): { record: PageRecord; objects: PageObject[] } 
   const parsed: PageObject[] = [];
   for (const o of objects) {
     const p = parseObject(o);
-    if (!p) return null;
+    // Boxes are never recorded: after a save they are permanent content, so a record naming one isn't Leaflet's.
+    if (!p || p.type === 'redact') return null;
     if (p.type === 'image' && !Object.hasOwn(xobjects, p.id)) return null;
     parsed.push(p);
   }

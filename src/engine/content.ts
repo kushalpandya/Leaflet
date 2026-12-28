@@ -60,13 +60,15 @@ const REPLACEMENT_KEYS = new Set(['ActualText', 'Alt', 'E']);
 
 /**
  * Walks the content, calling `onOperator` for each operator with the (at most two) operands just
- * before it. Returns false when the input ends inside a string, hex string, dictionary or array.
+ * before it, and `from`, `to`: the bytes from the end of the operator before (so all of its operands)
+ * to the end of this one. Returns false when the input ends inside a string, hex string, dictionary or array.
  */
-function scan(b: Uint8Array, onOperator: (op: string, operands: Operand[]) => void): boolean {
+function scan(b: Uint8Array, onOperator: (op: string, operands: Operand[], from: number, to: number) => void): boolean {
   const n = b.length;
   const stack: Frame[] = [];
   let operands: Operand[] = [];
   let i = 0;
+  let from = 0;
 
   /** A finished value: an operand at the top level, else a dictionary's value (or an array's item). */
   const value = (v: Operand, token: string | null) => {
@@ -169,7 +171,7 @@ function scan(b: Uint8Array, onOperator: (op: string, operands: Operand[]) => vo
       } else if (NUMBER.test(token)) {
         value({ kind: 'other' }, token);
       } else {
-        onOperator(token, operands);
+        onOperator(token, operands, from, i);
         operands = [];
         if (token === 'ID') {
           // inline image data runs to an EI between white space (or the end)
@@ -177,6 +179,7 @@ function scan(b: Uint8Array, onOperator: (op: string, operands: Operand[]) => vo
           while (i < n && !(isSpace(b[i - 1]) && b[i] === 0x45 && b[i + 1] === 0x49 && (i + 2 >= n || isSpace(b[i + 2])))) i++;
           i += 2;
         }
+        from = Math.min(i, n);
       }
     }
   }
@@ -200,6 +203,11 @@ export function stripReplacementText(content: Uint8Array): Uint8Array | null {
     edits.push({ start: last.start, end: last.end, text: new TextEncoder().encode(text) });
   });
   if (!ok) throw new Error('unreadable-content: the content ends inside a string, dictionary or array');
+  return applyEdits(content, edits);
+}
+
+/** `content` with each edit's bytes replaced by its text (edits in order, not overlapping); null when there are none. */
+function applyEdits(content: Uint8Array, edits: { start: number; end: number; text: Uint8Array }[]): Uint8Array | null {
   if (edits.length === 0) return null;
   const size = edits.reduce((s, e) => s + e.text.length - (e.end - e.start), content.length);
   const out = new Uint8Array(size);
@@ -216,20 +224,82 @@ export function stripReplacementText(content: Uint8Array): Uint8Array | null {
   return out;
 }
 
+/** Operators that paint with the fill colour, the stroke colour, both (text, forms, images: taken as both), or neither but the graphics state (a shading). */
+const PAINT_FILL = new Set(['f', 'F', 'f*']);
+const PAINT_STROKE = new Set(['S', 's']);
+const PAINT_BOTH = new Set(['B', 'B*', 'b', 'b*', 'Tj', 'TJ', "'", '"', 'Do', 'ID']);
+const PAINT_STATE = new Set(['sh']);
+/** Operators that set the fill or the stroke colour (a pattern set before stops applying). */
+const SET_FILL = new Set(['sc', 'scn', 'rg', 'g', 'k', 'cs']);
+const SET_STROKE = new Set(['SC', 'SCN', 'RG', 'G', 'K', 'CS']);
+
+/**
+ * The content with every pattern colour (`/P scn`, `/P SCN`) and every named graphics state (`/GS gs`) that
+ * nothing paints with removed, with its operands: one set while no painting operator runs before it stops
+ * applying (a `Q` restoring past it, another colour of the same kind, or the content's end). What a box removed
+ * leaves these behind (MuPDF drops the painted path, not the state it was painted with), and dropping them
+ * lets the pattern or soft mask fall out of the resources. Painting is judged broadly (text, `Do` and inline
+ * images count as both fill and stroke; any painting keeps every graphics state set), so a set op is only dropped
+ * when it can't change a single pixel. Null when nothing changes. Throws `unreadable-content` when the content
+ * can't be tokenized to the end.
+ */
+export function dropUnpaintedState(content: Uint8Array): Uint8Array | null {
+  type Rec = { start: number; end: number; used: boolean };
+  type State = { fill: Rec | null; stroke: Rec | null; gs: Rec[] };
+  const recs: Rec[] = [];
+  let state: State = { fill: null, stroke: null, gs: [] };
+  const saved: State[] = [];
+  const ok = scan(content, (op, operands, from, to) => {
+    const last = operands[operands.length - 1];
+    const named = last !== undefined && last.kind === 'name';
+    if (op === 'q') saved.push({ fill: state.fill, stroke: state.stroke, gs: [...state.gs] });
+    else if (op === 'Q') state = saved.pop() ?? { fill: null, stroke: null, gs: [] };
+    else if (op === 'gs' && named) {
+      const rec = { start: from, end: to, used: false };
+      recs.push(rec);
+      state.gs.push(rec);
+    } else if ((op === 'scn' || op === 'SCN') && named) {
+      const rec = { start: from, end: to, used: false };
+      recs.push(rec);
+      if (op === 'scn') state.fill = rec;
+      else state.stroke = rec;
+    } else if (SET_FILL.has(op)) state.fill = null;
+    else if (SET_STROKE.has(op)) state.stroke = null;
+    else {
+      const fill = PAINT_FILL.has(op) || PAINT_BOTH.has(op);
+      const stroke = PAINT_STROKE.has(op) || PAINT_BOTH.has(op);
+      if (!fill && !stroke && !PAINT_STATE.has(op)) return;
+      if (fill && state.fill) state.fill.used = true;
+      if (stroke && state.stroke) state.stroke.used = true;
+      for (const g of state.gs) g.used = true;
+    }
+  });
+  if (!ok) throw new Error('unreadable-content: the content ends inside a string, dictionary or array');
+  const space = new Uint8Array([32]);
+  return applyEdits(content, recs.filter((r) => !r.used).map((r) => ({ start: r.start, end: r.end, text: space })));
+}
+
+export type ContentNames = { xobjects: Set<string>; properties: Set<string>; patterns: Set<string>; states: Set<string>; complete: boolean };
+
 /**
  * The resource names content uses: `xobjects` the operand of `Do`, `properties` the name that is
- * the second operand of `BDC` or `DP` (an inline dictionary names nothing). Names are decoded.
+ * the second operand of `BDC` or `DP` (an inline dictionary names nothing), `patterns` the name
+ * operand of `scn` or `SCN`, `states` the operand of `gs`. Names are decoded.
  * `complete` is false when the content ends inside a string, hex string, dictionary or array: the
  * sets then hold only what came before the cut, and must not be used to drop resources.
  */
-export function contentNames(content: Uint8Array): { xobjects: Set<string>; properties: Set<string>; complete: boolean } {
+export function contentNames(content: Uint8Array): ContentNames {
   const xobjects = new Set<string>();
   const properties = new Set<string>();
+  const patterns = new Set<string>();
+  const states = new Set<string>();
   const complete = scan(content, (op, operands) => {
     const last = operands[operands.length - 1];
     if (!last || last.kind !== 'name') return;
     if (op === 'Do') xobjects.add(last.value);
     else if (op === 'BDC' || op === 'DP') properties.add(last.value);
+    else if (op === 'scn' || op === 'SCN') patterns.add(last.value);
+    else if (op === 'gs') states.add(last.value);
   });
-  return { xobjects, properties, complete };
+  return { xobjects, properties, patterns, states, complete };
 }

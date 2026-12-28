@@ -172,6 +172,119 @@ function tagged(): PDFDocument {
   return doc;
 }
 
+/**
+ * redact.pdf: every way content under a redaction can hide, for the save tests. A4, two pages that
+ * both inherit one /Resources from the /Pages node (Helvetica F1; XObjects Fm1 and Im1; Properties
+ * MC9, a named /ActualText). Tagged (/StructTreeRoot, /MarkInfo). Helvetica 12 pt at x 72 unless
+ * stated; baselines in user space. Page 1:
+ * - line A (780) `Public heading stays`;
+ * - line B (720) `Account SECRETNUMBER4417 end`, in `/P <</MCID 0>> BDC`, whose structure element carries
+ *   /Alt (ALTREPLACEMENT) and /ActualText (STRUCTREPLACEMENT);
+ * - invisible text (`3 Tr`, 700) `HIDDENOCRWORD`;
+ * - `Covered` (680) inside an inline `/Span <</ActualText (ACTUALREPLACEMENT)>> BDC`;
+ * - `Named` (660) inside `/Span /MC9 BDC` (the named property's /ActualText);
+ * - form XObject Fm1 at (72, 640) drawing `FORMWORD`, inside an inline `/ActualText (FORMINLINEACT)` and followed by
+ *   `/Span /MC8 BDC` whose property list (the form's own /Properties) holds /ActualText (FORMNAMEDACT);
+ * - image Im1, 200 by 100 px RGB (left half red, right half blue), drawn 200 by 100 pt at (300, 450);
+ * - a green line (72 400 to 520 400, 2 pt) and a small blue filled square at (500, 100) far from the boxes;
+ * - widgets: field Secret (V FIELDSECRETVALUE, two widgets: page 1 at [72 560 250 590], page 2 at
+ *   [72 300 250 330], each with an appearance drawing the value) and field Keep (V FIELDKEEPVALUE,
+ *   a merged widget at [300 100 450 130]); /AcroForm lists both, /CO lists Secret, /XFA holds the value;
+ * - annotations: a Text note (NOTESECRET) at [260 565 280 585] with a Popup, a reply Text (IRT the
+ *   note, REPLYSECRET) at [520 700 540 720], a Link to https://secret.example at [72 600 200 615];
+ * - /Thumb, /PieceInfo (another application's PIECESECRET) and /Metadata (PAGEXMPSECRET);
+ * - structure: a /Figure element holding an /OBJR to Im1 and a /Link element holding an /OBJR to the link.
+ * Page 2 draws `Page two text` (720) only, and none of Fm1, Im1 or MC9.
+ */
+function redact(): PDFDocument {
+  const doc = new PDFDocument();
+  const font = new Font('Helvetica');
+  const helv = doc.addSimpleFont(font);
+  font.destroy();
+  const line = (text: string, y: number, extra = '') => `BT ${extra}/F1 12 Tf 72 ${y} Td (${text}) Tj ET`;
+  const formNamed = doc.addObject({ ActualText: '(FORMNAMEDACT)' });
+  const form = doc.addStream('/Span <</ActualText (FORMINLINEACT)>> BDC BT /F1 12 Tf 0 0 Td (FORMWORD) Tj ET EMC /Span /MC8 BDC EMC', {
+    Type: 'XObject', Subtype: 'Form', BBox: [-10, -10, 200, 50], Resources: { Font: { F1: helv }, Properties: { MC8: formNamed } },
+  });
+  const rgb = new Uint8Array(200 * 100 * 3);
+  for (let y = 0; y < 100; y++) {
+    for (let x = 0; x < 200; x++) rgb.set(x < 100 ? [255, 0, 0] : [0, 0, 255], (y * 200 + x) * 3);
+  }
+  const image = doc.addStream(rgb, { Type: 'XObject', Subtype: 'Image', Width: 200, Height: 100, ColorSpace: 'DeviceRGB', BitsPerComponent: 8 });
+  const named = doc.addObject({ ActualText: '(NAMEDREPLACEMENT)' });
+  const resources = doc.addObject({ Font: { F1: helv }, XObject: { Fm1: form, Im1: image }, Properties: { MC9: named } });
+  const content1 = [
+    line('Public heading stays', 780),
+    `/P <</MCID 0>> BDC ${line('Account SECRETNUMBER4417 end', 720)} EMC`,
+    line('HIDDENOCRWORD', 700, '3 Tr '),
+    `/Span <</ActualText (ACTUALREPLACEMENT)>> BDC ${line('Covered', 680)} EMC`,
+    `/Span /MC9 BDC ${line('Named', 660)} EMC`,
+    'q 1 0 0 1 72 640 cm /Fm1 Do Q',
+    'q 200 0 0 100 300 450 cm /Im1 Do Q',
+    '0 0.5 0 RG 2 w 72 400 m 520 400 l S',
+    '0 0 1 rg 500 100 20 20 re f',
+  ].join('\n');
+  doc.insertPage(-1, doc.addPage(A4, 0, resources, content1));
+  doc.insertPage(-1, doc.addPage(A4, 0, resources, line('Page two text', 720)));
+  const pages = [doc.findPage(0), doc.findPage(1)];
+  // Both pages inherit the resources from the /Pages node.
+  for (const page of pages) page.delete('Resources');
+  doc.getTrailer().get('Root', 'Pages').put('Resources', resources);
+
+  const appearance = (value: string, width: number, height: number) =>
+    doc.addStream(`BT /Helv 12 Tf 2 8 Td (${value}) Tj ET`, {
+      Type: 'XObject', Subtype: 'Form', BBox: [0, 0, width, height], Resources: { Font: { Helv: helv } },
+    });
+  const secret = doc.addObject({ FT: 'Tx', T: '(Secret)', V: '(FIELDSECRETVALUE)' });
+  const widget = (parent: PDFObject, page: PDFObject, rect: number[]) =>
+    doc.addObject({
+      Type: 'Annot', Subtype: 'Widget', Parent: parent, P: page, Rect: rect,
+      AP: { N: appearance('FIELDSECRETVALUE', rect[2] - rect[0], rect[3] - rect[1]) },
+    });
+  const secret1 = widget(secret, pages[0], [72, 560, 250, 590]);
+  const secret2 = widget(secret, pages[1], [72, 300, 250, 330]);
+  secret.put('Kids', [secret1, secret2]);
+  const keep = doc.addObject({
+    Type: 'Annot', Subtype: 'Widget', FT: 'Tx', T: '(Keep)', V: '(FIELDKEEPVALUE)', P: pages[0], Rect: [300, 100, 450, 130],
+    AP: { N: appearance('FIELDKEEPVALUE', 150, 30) },
+  });
+  const note = doc.addObject({ Type: 'Annot', Subtype: 'Text', Contents: '(NOTESECRET)', Rect: [260, 565, 280, 585], P: pages[0] });
+  const popup = doc.addObject({ Type: 'Annot', Subtype: 'Popup', Rect: [300, 500, 400, 560], Parent: note, P: pages[0] });
+  note.put('Popup', popup);
+  const reply = doc.addObject({
+    Type: 'Annot', Subtype: 'Text', Contents: '(REPLYSECRET)', Rect: [520, 700, 540, 720], IRT: note, RT: 'R', P: pages[0],
+  });
+  const link = doc.addObject({
+    Type: 'Annot', Subtype: 'Link', Rect: [72, 600, 200, 615], P: pages[0], StructParent: 1,
+    A: { S: 'URI', URI: '(https://secret.example)' },
+  });
+  pages[0].put('Annots', [secret1, keep, note, popup, reply, link]);
+  pages[1].put('Annots', [secret2]);
+  const root = doc.getTrailer().get('Root');
+  root.put('AcroForm', { Fields: [secret, keep], CO: [secret], XFA: '(<xdp>FIELDSECRETVALUE</xdp>)' });
+
+  const thumb = doc.addStream(new Uint8Array(8 * 8 * 3), { Type: 'XObject', Subtype: 'Image', Width: 8, Height: 8, ColorSpace: 'DeviceRGB', BitsPerComponent: 8 });
+  pages[0].put('Thumb', thumb);
+  pages[0].put('PieceInfo', { OtherApp: { Private: '(PIECESECRET)', LastModified: '(D:20260101)' } });
+  pages[0].put('Metadata', doc.addStream('<x:xmpmeta>PAGEXMPSECRET</x:xmpmeta>', { Type: 'Metadata', Subtype: 'XML' }));
+
+  const treeRoot = doc.addObject({ Type: 'StructTreeRoot' });
+  const document = doc.addObject({ Type: 'StructElem', S: 'Document', P: treeRoot });
+  const paragraph = doc.addObject({
+    Type: 'StructElem', S: 'P', P: document, Pg: pages[0], K: 0, Alt: '(ALTREPLACEMENT)', ActualText: '(STRUCTREPLACEMENT)',
+  });
+  const figure = doc.addObject({ Type: 'StructElem', S: 'Figure', P: document, Pg: pages[0], K: { Type: 'OBJR', Obj: image } });
+  const linkElem = doc.addObject({ Type: 'StructElem', S: 'Link', P: document, Pg: pages[0], K: { Type: 'OBJR', Obj: link, Pg: pages[0] } });
+  document.put('K', [paragraph, figure, linkElem]);
+  treeRoot.put('K', document);
+  treeRoot.put('ParentTree', { Nums: [0, [paragraph], 1, linkElem] });
+  treeRoot.put('ParentTreeNextKey', 2);
+  pages[0].put('StructParents', 0);
+  root.put('MarkInfo', { Marked: true });
+  root.put('StructTreeRoot', treeRoot);
+  return doc;
+}
+
 /** An RGB pixmap of `width` by `height` filled by `colour(x, y)`, encoded with `encode`. */
 function encodePixels(
   width: number,
@@ -346,6 +459,7 @@ export function makeFixtures(): void {
   write('embedded-fonts.pdf', save(embeddedFonts(), 'compress'));
   write('tagged.pdf', save(tagged(), 'compress'));
   write('markup.pdf', save(markup(), 'compress'));
+  write('redact.pdf', save(redact(), 'compress'));
   write('user-password.pdf', save(plain(), 'encrypt=aes-256,user-password=open1,owner-password=own1'));
   write('owner-restricted.pdf', save(plain(), 'encrypt=aes-128,owner-password=own2,permissions=-3904'));
   write('signed.pdf', save(signed(), 'compress'));

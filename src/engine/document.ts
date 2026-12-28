@@ -2,9 +2,11 @@
 // Opening, unlocking, describing and saving PDFs. Pure functions over MuPDF objects, tested in Node.
 import { Document, Font, PDFDocument, PDFObject } from 'mupdf';
 import { drawObjects } from './draw';
+import { applyRemovals } from './redact';
 import { findRestorable, pageGeometry, removeRecords, stripPages } from './record';
-import { TaggingError } from './structure';
-import type { DocInfo, OpenOutcome, PageObject, PageSize, XfaKind } from './types';
+import { cutIds } from './removal';
+import { isTagged, TaggingError } from './structure';
+import { isRedact, type DocInfo, type OpenOutcome, type PageObject, type PageSize, type XfaKind } from './types';
 
 /** Full rewrite: drops earlier revisions, unused objects and any encryption. Never incremental. */
 const SAVE_OPTIONS = 'garbage=compact,compress,encrypt=none';
@@ -82,7 +84,10 @@ export function savePdf(doc: PDFDocument): Uint8Array {
  * as it was. Only Leaflet's own fonts are subset (drawObjects does that); the document's are untouched.
  * The `restored` pages (which the open document shows without Leaflet's earlier drawing) are stripped
  * of it first; every other record is removed, so the old drawing on pages not restored stays as
- * ordinary content and no stale record is left behind. If adding the boxes to a tagged PDF's
+ * ordinary content and no stale record is left behind. Redaction and whiteout boxes are applied to the copy
+ * (see redact.ts) before the items are drawn: the items under a box (`cutIds`) are drawn first as ordinary,
+ * unrecorded content so the removal cuts them too, then `applyRemovals`, then the other items, recorded as
+ * always (a box is never recorded). If adding the boxes to a tagged PDF's
  * structure fails, the save is redone on a fresh copy without tagging: the boxes are drawn, record
  * `struct: false`. (Taking a restored page's old elements out never fails a save: `stripPages`
  * leaves elements it can't take out where they are.) `images` holds the encoded bytes of every
@@ -95,13 +100,22 @@ export function saveWithObjects(
   restored: number[],
   images: Map<string, Uint8Array>,
 ): Uint8Array {
+  const boxes = objects.filter(isRedact);
+  const cut = cutIds(objects);
+  const under = objects.filter((o) => cut.has(o.id));
+  const kept = objects.filter((o) => !isRedact(o) && !cut.has(o.id));
   const attempt = (tag: boolean) => {
     const copy = new PDFDocument(original);
     try {
       if (copy.needsPassword()) throw new Error('The original document is still locked');
       stripPages(copy, restored);
       removeRecords(copy);
-      drawObjects(copy, objects, fonts, images, tag);
+      if (boxes.length > 0) {
+        // The items under a box are drawn into the page as ordinary content first, so the redaction cuts them too.
+        drawObjects(copy, under, fonts, images, false, false);
+        applyRemovals(copy, boxes, tag && isTagged(copy));
+      }
+      drawObjects(copy, kept, fonts, images, tag);
       return savePdf(copy);
     } finally {
       copy.destroy();

@@ -2,7 +2,7 @@
 import { expect, test } from 'vitest';
 import { EditModel, inputText, newTextObject } from '../../src/edit/model.svelte';
 import type { InkObject } from '../../src/engine/types';
-import { commentObject, lineObject, markupObject, penObject, shapeObject } from './helpers';
+import { commentObject, lineObject, markupObject, penObject, redactObject, shapeObject } from './helpers';
 
 test('a new text box has the default style', () => {
   const box = newTextObject(2, 30, 40);
@@ -224,4 +224,23 @@ test('load drops annotations that break the rules', () => {
   const model = new EditModel();
   model.load([penObject(), penObject({ id: 'bad', strokes: [] }), markupObject(), markupObject({ id: 'badm', quads: [] }), commentObject(), commentObject({ id: 'badc', width: 5 })]);
   expect(model.objects.map((o) => o.id)).toEqual(['pen1', 'mk1', 'cm1']);
+});
+
+test('a box goes through the same rules as other objects', () => {
+  const model = new EditModel();
+  expect(model.add(redactObject({ width: 2 }))).toBe(false);
+  expect(model.objects).toEqual([]);
+  expect(model.add(redactObject({ id: 'ok', width: 4 }))).toBe(true);
+  expect(model.objects).toHaveLength(1);
+  // An update that breaks the rules is refused and changes nothing.
+  expect(model.update('ok', { width: 3 })).toBe(false);
+  expect(model.objects[0]).toMatchObject({ width: 4 });
+  expect(model.update('ok', { x: 30, width: 50 })).toBe(true);
+  expect(model.objects[0]).toMatchObject({ x: 30, width: 50 });
+});
+
+test('loading drops a stored box that breaks the rules and keeps its page', () => {
+  const model = new EditModel();
+  model.load([redactObject({ id: 'a', page: 2 }), redactObject({ id: 'b', height: 1 })]);
+  expect(model.objects).toEqual([redactObject({ id: 'a', page: 2 })]);
 });

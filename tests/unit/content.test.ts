@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Document, type PDFDocument } from 'mupdf';
 import { describe, expect, it } from 'vitest';
-import { contentNames, stripReplacementText } from '../../src/engine/content';
+import { contentNames, dropUnpaintedState, stripReplacementText } from '../../src/engine/content';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder('latin1');
@@ -173,5 +173,53 @@ describe('contentNames', () => {
     } finally {
       doc.destroy();
     }
+  });
+});
+
+describe('contentNames: patterns and graphics states', () => {
+  it('lists the pattern names of scn and SCN and the names of gs', () => {
+    const n = contentNames(enc.encode('/Pattern cs /P1 scn 0.5 /P2 SCN 1 0 0 scn /GS1 gs'));
+    expect([...n.patterns].sort()).toEqual(['P1', 'P2']);
+    expect([...n.states]).toEqual(['GS1']);
+  });
+});
+
+describe('dropUnpaintedState', () => {
+  const drop = (s: string): string | null => {
+    const out = dropUnpaintedState(enc.encode(s));
+    return out === null ? null : dec.decode(out).replace(/\s+/g, ' ').trim();
+  };
+
+  it('drops a pattern colour nothing paints with, as MuPDF leaves it after removing the path', () => {
+    expect(drop('q /Pattern cs /P1 scn Q')).toBe('q /Pattern cs Q');
+    expect(drop('q /Pattern cs 0.5 0.2 /P1 scn Q 0 0 1 rg 0 0 5 5 re f')).toBe('q /Pattern cs Q 0 0 1 rg 0 0 5 5 re f');
+  });
+
+  it('keeps a pattern something paints with, also through a form, text or an inline image', () => {
+    for (const s of ['/Pattern cs /P1 scn 0 0 5 5 re f', '/Pattern cs /P1 scn /Fm1 Do', '/Pattern cs /P1 scn BT (a) Tj ET', '/Pattern cs /P1 scn BI /W 1 ID x EI', '/Pattern CS /P1 SCN 0 0 5 5 re S'])
+      expect(drop(s), s).toBeNull();
+  });
+
+  it('drops a pattern replaced by another colour before any painting, or painting of the other kind', () => {
+    expect(drop('/Pattern cs /P1 scn 1 0 0 rg 0 0 5 5 re f')).toBe('/Pattern cs 1 0 0 rg 0 0 5 5 re f');
+    expect(drop('/Pattern cs /P1 scn 0 0 5 5 re S')).toBe('/Pattern cs 0 0 5 5 re S');
+    expect(drop('/Pattern CS /P1 SCN 0 0 5 5 re f')).toBe('/Pattern CS 0 0 5 5 re f');
+  });
+
+  it('drops a graphics state nothing paints under, and keeps one anything paints under', () => {
+    expect(drop('q /GS1 gs 0 0 1 rg Q 0 0 5 5 re f')).toBe('q 0 0 1 rg Q 0 0 5 5 re f');
+    expect(drop('/GS1 gs')).toBe('');
+    expect(drop('q /GS1 gs q Q /Sh1 sh Q')).toBeNull();
+    expect(drop('/GS1 gs /GS2 gs 0 0 5 5 re S')).toBeNull();
+  });
+
+  it('restores what q saved, and a Q with nothing saved resets', () => {
+    expect(drop('/Pattern cs /P1 scn q 1 0 0 rg Q 0 0 5 5 re f')).toBeNull();
+    expect(drop('/Pattern cs /P1 scn Q 0 0 5 5 re f')).toBe('/Pattern cs Q 0 0 5 5 re f');
+  });
+
+  it('ignores names in strings and inline image data, and throws on content cut off', () => {
+    expect(drop('(/P1 scn) Tj BI /W 1 ID /P1 scn EI')).toBeNull();
+    expect(() => dropUnpaintedState(enc.encode('/GS1 gs (open'))).toThrow(/unreadable-content/);
   });
 });

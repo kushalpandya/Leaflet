@@ -1065,3 +1065,12 @@ test('a comment, pen or markup that breaks the rules leaves the page as it is', 
     expect(open(bad).info.restorable).toEqual([]);
   }
 });
+
+test('a record that holds a box is not restorable', () => {
+  const saved = save(open(fixture('plain.pdf')).handle, [box({ page: 0, x: 40, y: 50, text: 'Kept' })]);
+  expect(open(saved).info.restorable).toHaveLength(1);
+  const withBox = patchRecord(saved, 0, (r) => r.objects.push({ id: 'rd1', type: 'redact', kind: 'redact', x: 10, y: 10, width: 50, height: 20, fill: '#000000' }));
+  expect(open(withBox).info.restorable).toEqual([]);
+  const whiteout = patchRecord(saved, 0, (r) => r.objects.unshift({ id: 'rd2', type: 'redact', kind: 'whiteout', x: 10, y: 10, width: 50, height: 20, fill: '#FFFFFF' }));
+  expect(open(whiteout).info.restorable).toEqual([]);
+});

@@ -12,6 +12,14 @@ export type Corner = 'nw' | 'ne' | 'sw' | 'se';
 
 /** The least length of an item's shorter side, in points. */
 export const ITEM_MIN = 12;
+/** The smallest side of a redaction or whiteout box, in points. */
+export const REDACT_MIN = 4;
+/** What a Redact is filled with unless the user chooses another colour. */
+export const REDACT_FILL = '#000000';
+/** What a Whiteout is always filled with. */
+export const WHITEOUT_FILL = '#FFFFFF';
+/** The size of a box placed with a click or tap, in points: about one line of body text. */
+export const REDACT_PLACED = { width: 96, height: 16 };
 /** The longest side, in pixels, of a picture the editor stores (a full page at 300 dpi), and of one read back from a saved file. */
 export const IMAGE_MAX_SIDE = 2400;
 
@@ -137,7 +145,7 @@ const within = (v: number, max: number) => Math.max(0, Math.min(v, max));
 /**
  * The box a drag from `(x1, y1)` to `(x2, y2)` draws, kept on the page (the pointer past an edge stops
  * there), square when `square` (as large as the longer side, still from the press point). Null when a side
- * would be under `ITEM_MIN`: such a drag counts as a click.
+ * would be under `min` (`ITEM_MIN` unless given): such a drag counts as a click.
  */
 export function dragBox(
   x1: number,
@@ -146,6 +154,7 @@ export function dragBox(
   y2: number,
   square: boolean,
   page: Page,
+  min = ITEM_MIN,
 ): Pick<ItemObject, 'x' | 'y' | 'width' | 'height'> | null {
   const ax = within(x1, page.width);
   const ay = within(y1, page.height);
@@ -158,7 +167,7 @@ export function dragBox(
     const side = Math.min(Math.max(Math.abs(x2 - ax), Math.abs(y2 - ay)), room);
     w = h = side;
   }
-  if (w < ITEM_MIN || h < ITEM_MIN) return null;
+  if (w < min || h < min) return null;
   return { x: sx < 0 ? ax - w : ax, y: sy < 0 ? ay - h : ay, width: w, height: h };
 }
 

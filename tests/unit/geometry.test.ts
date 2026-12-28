@@ -280,3 +280,19 @@ describe('dragBox', () => {
     expect(dragBox(100, 100, 112, 112, false, page)).not.toBeNull();
   });
 });
+
+describe('dragBox min', () => {
+  it('accepts a 5 by 5 drag with min 4 that the default refuses', () => {
+    expect(dragBox(100, 100, 105, 105, false, PAGE)).toBeNull();
+    expect(dragBox(100, 100, 105, 105, false, PAGE, 4)).toEqual({ x: 100, y: 100, width: 5, height: 5 });
+  });
+
+  it('still refuses a drag under min', () => {
+    expect(dragBox(100, 100, 103, 150, false, PAGE, 4)).toBeNull();
+    expect(dragBox(100, 100, 150, 103, false, PAGE, 4)).toBeNull();
+  });
+
+  it('squares with a min too', () => {
+    expect(dragBox(100, 100, 105, 120, true, PAGE, 4)).toEqual({ x: 100, y: 100, width: 20, height: 20 });
+  });
+});

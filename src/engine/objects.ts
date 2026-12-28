@@ -3,7 +3,7 @@
 // before a save, and draw.ts to lay the objects out.
 import { FONT_MENU, fontFileUrl, fontKey } from '../text/fonts';
 import { drawableText, inputText, layoutText, type Layout, type TextStyle } from '../text/layout';
-import { ITEM_MIN, normalizeRotation } from './geometry';
+import { ITEM_MIN, normalizeRotation, REDACT_MIN } from './geometry';
 import { MARKUP_QUADS_MAX } from './markup';
 import { BUBBLE_PAD, LINE_MIN, THICKNESS_MAX, THICKNESS_MIN } from './shapes';
 import type { CommentObject, MarkupKind, PageObject, Quad, ShapeKind, Stroke, TextObject } from './types';
@@ -120,6 +120,17 @@ function parseMarkup(value: Record<string, unknown>, id: string): PageObject | n
   return { id, type: 'markup', page: 0, kind: kind as MarkupKind, color, quads: out };
 }
 
+/** A redaction or whiteout: both sides from `REDACT_MIN` to `ITEM_LIMIT`, `x, y` within it, a colour, and a whiteout is always white (normalised to upper case). */
+function parseRedact(value: Record<string, unknown>, id: string, x: number, y: number): PageObject | null {
+  const { kind, width, height, fill } = value;
+  if (kind !== 'redact' && kind !== 'whiteout') return null;
+  if (!isFiniteNumber(width) || !isFiniteNumber(height) || width < REDACT_MIN || height < REDACT_MIN) return null;
+  if ([x, y, width, height].some((n) => Math.abs(n) > ITEM_LIMIT)) return null;
+  if (!isColour(fill)) return null;
+  if (kind === 'whiteout' && fill.toUpperCase() !== '#FFFFFF') return null;
+  return { id, type: 'redact', page: 0, kind, x, y, width, height, fill: kind === 'whiteout' ? '#FFFFFF' : fill };
+}
+
 /** An image, ink, shape or pen object: finite geometry, both sides at least `ITEM_MIN`, rotation normalised. */
 function parseItem(value: Record<string, unknown>, id: string, x: number, y: number): PageObject | null {
   const { width, height, rotation } = value;
@@ -166,6 +177,7 @@ export function parseObject(value: unknown): PageObject | null {
   // So has a markup: its quads are its place.
   if (value.type === 'markup') return parseMarkup(value, id);
   if (!isFiniteNumber(x) || !isFiniteNumber(y)) return null;
+  if (value.type === 'redact') return parseRedact(value, id, x, y);
   if (value.type === 'image' || value.type === 'ink' || value.type === 'shape' || value.type === 'pen') return parseItem(value, id, x, y);
   if (value.type !== 'text' && value.type !== 'comment') return null;
   const comment = value.type === 'comment';

@@ -6,7 +6,7 @@ import { ColorSpace, Image, PDFDocument, Pixmap } from 'mupdf';
 import type { Dispatcher } from '../../src/engine/dispatch';
 import { openPdf } from '../../src/engine/document';
 import { sha256Hex } from '../../src/engine/sha256';
-import type { CommentObject, DocInfo, ImageObject, InkObject, LineObject, MarkupObject, OpenOutcome, PenObject, RenderedPage, ShapeObject } from '../../src/engine/types';
+import type { CommentObject, DocInfo, ImageObject, InkObject, LineObject, MarkupObject, OpenOutcome, PenObject, RedactObject, RenderedPage, ShapeObject } from '../../src/engine/types';
 
 const OUT = fileURLToPath(new URL('../fixtures/out/', import.meta.url));
 
@@ -246,4 +246,8 @@ export function decodedPixels(bytes: Uint8Array): { width: number; height: numbe
     pixmap.destroy();
     image.destroy();
   }
+}
+
+export function redactObject(o: Partial<RedactObject> = {}): RedactObject {
+  return { id: 'rd1', type: 'redact', page: 0, kind: 'redact', x: 100, y: 120, width: 96, height: 16, fill: '#000000', ...o };
 }

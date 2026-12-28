@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
 import { commentHeight, fontsFor, layoutOf, parseObject, textOrigin } from '../../src/engine/objects';
-import { isComment, isItem, isLine, isMarkup, isTextual } from '../../src/engine/types';
+import { isComment, isItem, isLine, isMarkup, isRedact, isTextual } from '../../src/engine/types';
 
 const good = () => ({
   id: 'abc123',
@@ -513,5 +513,58 @@ describe('comments', () => {
     const a = parseObject(comment())!;
     const b = parseObject({ ...comment(), id: 'cm2' })!;
     expect(fontsFor([a, b, parseObject(pen())!, parseObject(markup())!]).map((f) => f.key)).toEqual(['arimo-italic']);
+  });
+});
+
+describe('parseObject: redact and whiteout', () => {
+  const redact = (patch: Record<string, unknown> = {}) => ({ id: 'rd1', type: 'redact', page: 3, kind: 'redact', x: 10, y: 20, width: 96, height: 16, fill: '#112233', ...patch });
+
+  it('round-trips a redact, dropping unknown fields and keeping its own colour', () => {
+    expect(parseObject({ ...redact(), extra: 1, rotation: 90 })).toEqual({ id: 'rd1', type: 'redact', page: 0, kind: 'redact', x: 10, y: 20, width: 96, height: 16, fill: '#112233' });
+  });
+
+  it('round-trips a whiteout and normalises its fill to upper case', () => {
+    expect(parseObject(redact({ kind: 'whiteout', fill: '#ffffff' }))).toEqual({ id: 'rd1', type: 'redact', page: 0, kind: 'whiteout', x: 10, y: 20, width: 96, height: 16, fill: '#FFFFFF' });
+  });
+
+  it('is a box, not an item, line, mark or text', () => {
+    const o = parseObject(redact())!;
+    expect(isRedact(o)).toBe(true);
+    expect(isItem(o) || isLine(o) || isMarkup(o) || isTextual(o) || isComment(o)).toBe(false);
+  });
+
+  it('accepts the smallest side and the limit', () => {
+    expect(parseObject(redact({ width: 4, height: 4 }))).not.toBeNull();
+    expect(parseObject(redact({ width: 100_000, height: 100_000, x: -100_000, y: 100_000 }))).not.toBeNull();
+  });
+
+  it('rejects a side under 4 pt, or past the limit', () => {
+    expect(parseObject(redact({ width: 3.9 }))).toBeNull();
+    expect(parseObject(redact({ height: 2 }))).toBeNull();
+    expect(parseObject(redact({ width: 100_001 }))).toBeNull();
+    expect(parseObject(redact({ x: 100_001 }))).toBeNull();
+    expect(parseObject(redact({ y: -100_001 }))).toBeNull();
+  });
+
+  it('rejects non-finite numbers and missing ones', () => {
+    for (const k of ['x', 'y', 'width', 'height']) {
+      expect(parseObject(redact({ [k]: Number.NaN })), k).toBeNull();
+      expect(parseObject(redact({ [k]: Infinity })), k).toBeNull();
+      expect(parseObject(redact({ [k]: undefined })), k).toBeNull();
+      expect(parseObject(redact({ [k]: '5' })), k).toBeNull();
+    }
+  });
+
+  it('rejects an unknown kind and a bad colour', () => {
+    expect(parseObject(redact({ kind: 'blur' }))).toBeNull();
+    expect(parseObject(redact({ kind: undefined }))).toBeNull();
+    expect(parseObject(redact({ fill: 'red' }))).toBeNull();
+    expect(parseObject(redact({ fill: '#12345' }))).toBeNull();
+    expect(parseObject(redact({ fill: undefined }))).toBeNull();
+  });
+
+  it('rejects a whiteout that is not white', () => {
+    expect(parseObject(redact({ kind: 'whiteout', fill: '#000000' }))).toBeNull();
+    expect(parseObject(redact({ kind: 'whiteout', fill: '#FFFFFE' }))).toBeNull();
   });
 });
