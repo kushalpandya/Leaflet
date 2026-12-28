@@ -854,3 +854,17 @@ export function forgetMissing(): void {
     editor.editing = null;
   }
 }
+
+/**
+ * Sets form field `name` to `value`, undoable: consecutive calls with one `mergeKey` (typing) are one step.
+ * False when nothing was set: another tab edits the document, or the model refuses the value (too long).
+ */
+export function setFieldValue(name: string, value: string, mergeKey?: string): boolean {
+  if (session.readOnly) return false;
+  return session.edits.setField(name, value, mergeKey);
+}
+
+/** Ends the stretch of typing in a field, so the next change is a step of its own. */
+export function sealFieldTyping(): void {
+  session.edits.seal();
+}

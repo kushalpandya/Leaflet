@@ -92,8 +92,15 @@
     if (!action) return;
     const target = event.target as Element | null;
     const inBox = target instanceof Element && target.closest('[data-text-editor]') !== null;
-    // Fields keep their own keys, undo included; the box being typed in only gives up undo, redo and underline.
-    if (isTypingTarget(target) && !(inBox && (action === 'undo' || action === 'redo' || action === 'underline'))) return;
+    const inField = target instanceof Element && target.closest('[data-form-field]') !== null;
+    const documentKey = action === 'undo' || action === 'redo';
+    if (inField) {
+      // A form field keeps its own keys (arrows between radio buttons, Space, Delete) but gives up undo and redo to the document.
+      if (!documentKey) return;
+    } else if (isTypingTarget(target) && !(inBox && (documentKey || action === 'underline'))) {
+      // Other fields keep their own keys, undo included; the box being typed in only gives up undo, redo and underline.
+      return;
+    }
     // Text an input method is still composing belongs to it.
     if (event.isComposing) return;
     switch (action) {

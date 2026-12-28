@@ -71,6 +71,8 @@ const copy = {
   noticeRestricted: "This PDF restricts editing. The copy you save won't have those restrictions.",
   noticeNotRemembered: 'This PDF is too large to remember after you close the tab.',
   noticeUnlocked: "The copy you save won't need a password.",
+  noticeXfaHybrid:
+    'This form also has an Adobe-only version (XFA). Leaflet fills the standard form; saving your answers removes the Adobe-only version.',
   offlineReady: 'Ready to work offline',
   updateAvailable: 'Update available',
   updateReload: 'Reload',
@@ -174,6 +176,8 @@ const copy = {
   deleteShape: 'Delete shape',
   lineColour: 'Line colour',
   lineThickness: 'Line thickness',
+  /** A radio button's or a shared checkbox's name: its field's label and the state it turns the field to. */
+  fieldOption: (label: string, option: string) => `${label}: ${option}`,
   lineThicknessValue: (pt: number) => `Line thickness, ${pt} pt`,
   thicknessOption: (pt: number) => `${pt} pt`,
   fillColour: 'Fill',

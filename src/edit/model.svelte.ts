@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The open document's edits: the objects placed on its pages, with undo and redo. Lives in the
-// main thread; the engine only sees the objects when saving.
+// The open document's edits: the objects placed on its pages and the form values typed into its
+// fields, with undo and redo (one history for both). Lives in the main thread; the engine only sees
+// them when saving.
 import { isComment, isItem, isLine, isMarkup, isRedact, type FormValue, type PageObject, type TextObject } from '../engine/types';
 import { parseFormValue, parseObject } from '../engine/objects';
 import { newDocId } from '../recents/address';
@@ -56,7 +57,7 @@ export class EditModel {
   #history = new History();
   #onChange: (model: EditModel) => void;
 
-  /** `onChange` runs after every change to the objects (not after `load`). */
+  /** `onChange` runs after every change to the objects or the form values (not after `load`). */
   constructor(onChange: (model: EditModel) => void = () => {}) {
     this.#onChange = onChange;
     this.#sync();

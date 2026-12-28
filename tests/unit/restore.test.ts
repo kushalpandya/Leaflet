@@ -121,10 +121,10 @@ describe('asEdits fields', () => {
   });
 });
 
-describe('stashed fields', () => {
+describe('fields in a stash', () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it('reads fields from a stash and hands them to storage with the stash', async () => {
+  it('reads the form values a stash holds', async () => {
     vi.stubGlobal('localStorage', {
       getItem: (key: string) =>
         key === 'leaflet.edits.abc' ? '{"v":2,"objects":[],"dirty":true,"at":1,"fields":[{"id":"field:a","type":"field","name":"a","value":"x"}]}' : null,

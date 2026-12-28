@@ -7,6 +7,7 @@
   import { selectQuads } from '../engine/markup';
   import { isItem, isLine, isRedact, type MarkupKind, type PageSize, type PageText } from '../engine/types';
   import { addStroke, deselect, drawRedaction, drawShape, markPage, markText, markupColorOf, placeComment, placeRedaction, placeShape, placeText } from './actions';
+  import FieldLayer from '../forms/FieldLayer.svelte';
   import { editor } from './editor.svelte';
   import FormatBar from './FormatBar.svelte';
   import ItemBox from './ItemBox.svelte';
@@ -257,6 +258,7 @@
   onpointercancel={ondrawcancel}
   onlostpointercapture={ondrawcancel}
 >
+  <FieldLayer {index} {scale} />
   {#each objects as obj (obj.id)}
     {#if obj.type === 'text' || obj.type === 'comment'}
       <TextBox {obj} {scale} pageWidth={page.width} pageHeight={page.height} bind:box={elements[obj.id]} />

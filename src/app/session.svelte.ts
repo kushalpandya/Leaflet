@@ -783,6 +783,7 @@ class Session {
     if (info.signed) all.push(copy.noticeSigned);
     if (info.restricted) all.push(copy.noticeRestricted);
     if (info.wasEncrypted) all.push(copy.noticeUnlocked);
+    if (info.xfa === 'hybrid' && info.fields.length > 0) all.push(copy.noticeXfaHybrid);
     if (this.#notRemembered === state.docId) all.push(copy.noticeNotRemembered);
     all.push(...textNotices(this.#edits.objects));
     if (this.#imageUnreadable) all.push(copy.errorImageUnreadable);
