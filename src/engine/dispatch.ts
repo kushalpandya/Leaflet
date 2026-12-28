@@ -84,7 +84,7 @@ export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDoc
         current();
         if (notSavable !== null) throw new Error(`This document can't be saved: ${notSavable}`);
         if (!original) throw new Error('No document is open');
-        const bytes = saveWithObjects(original, request.objects, fonts, restored, images);
+        const bytes = saveWithObjects(original, request.objects, fonts, restored, images, { fields: request.fields, flatten: request.flatten });
         return { value: bytes, transfer: [bytes.buffer] };
       }
       case 'restore': {

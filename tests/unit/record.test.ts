@@ -1074,3 +1074,18 @@ test('a record that holds a box is not restorable', () => {
   const whiteout = patchRecord(saved, 0, (r) => r.objects.unshift({ id: 'rd2', type: 'redact', kind: 'whiteout', x: 10, y: 10, width: 50, height: 20, fill: '#FFFFFF' }));
   expect(open(whiteout).info.restorable).toEqual([]);
 });
+
+test('a flattened form saved with a text box reopens with the text box restorable', () => {
+  const { handle } = open(fixture('form.pdf'));
+  const fields = [{ id: 'field:name', type: 'field' as const, name: 'name', value: 'Flat' }];
+  const objects = [box({ page: 0, x: 72, y: 300, text: 'Typed over the form' })];
+  loadFonts(handle, objects);
+  const bytes = value<Uint8Array>(handle({ id: 95, op: 'save', objects, fields, flatten: true }));
+  const doc = new PDFDocument(bytes);
+  try {
+    expect(doc.getTrailer().get('Root', 'AcroForm').isNull()).toBe(true);
+    expect(findRestorable(doc)).toEqual([{ page: 0, objects: [expect.objectContaining({ id: 'b1', text: 'Typed over the form' })] }]);
+  } finally {
+    doc.destroy();
+  }
+});

@@ -2,12 +2,12 @@
 // Opening, unlocking, describing and saving PDFs. Pure functions over MuPDF objects, tested in Node.
 import { Document, Font, PDFDocument, PDFObject } from 'mupdf';
 import { drawObjects } from './draw';
-import { readFormWidgets } from './forms';
+import { applyFormValues, flattenForm, readFormWidgets } from './forms';
 import { applyRemovals } from './redact';
 import { findRestorable, pageGeometry, removeRecords, stripPages } from './record';
 import { cutIds } from './removal';
 import { isTagged, TaggingError } from './structure';
-import { isRedact, type DocInfo, type OpenOutcome, type PageObject, type PageSize, type XfaKind } from './types';
+import { isRedact, type DocInfo, type FormValue, type OpenOutcome, type PageObject, type PageSize, type XfaKind } from './types';
 
 /** Full rewrite: drops earlier revisions, unused objects and any encryption. Never incremental. */
 const SAVE_OPTIONS = 'garbage=compact,compress,encrypt=none';
@@ -110,6 +110,9 @@ export function savePdf(doc: PDFDocument): Uint8Array {
  * `struct: false`. (Taking a restored page's old elements out never fails a save: `stripPages`
  * leaves elements it can't take out where they are.) `images` holds the encoded bytes of every
  * picture by hash; one the objects need that is missing fails the save with `missing-image:<hash>`.
+ * `form.fields` are written into the copy's fields after the redaction (so a field a box removed never
+ * gets its value) and before Leaflet's items are drawn; `form.flatten` then bakes the form into the pages
+ * (see forms.ts), so the record's wrapping streams stay outermost and the items still restore.
  */
 export function saveWithObjects(
   original: Uint8Array,
@@ -117,6 +120,7 @@ export function saveWithObjects(
   fonts: Map<string, Font>,
   restored: number[],
   images: Map<string, Uint8Array>,
+  form: { fields?: FormValue[]; flatten?: boolean } = {},
 ): Uint8Array {
   const boxes = objects.filter(isRedact);
   const cut = cutIds(objects);
@@ -133,6 +137,8 @@ export function saveWithObjects(
         drawObjects(copy, under, fonts, images, false, false);
         applyRemovals(copy, boxes, tag && isTagged(copy));
       }
+      if (form.fields && form.fields.length > 0) applyFormValues(copy, form.fields);
+      if (form.flatten) flattenForm(copy);
       drawObjects(copy, kept, fonts, images, tag);
       return savePdf(copy);
     } finally {

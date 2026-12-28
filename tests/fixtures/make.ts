@@ -298,6 +298,8 @@ function redact(): PDFDocument {
  * - color: combo (Ff 131072) [72 450 200 470], Opt (Red) (Green) [(b) (Blue)];
  * - fruit: list box [300 400 400 470], Opt (Apple) (Pear) (Plum);
  * - shared: text field with two widget kids, [72 400 200 420] here and on page 2 at the same place;
+ * - ticked: checkbox [72 350 86 364] with /AS /Yes and no /V (shown on by its appearance state only);
+ * - preset: radio group (Ff 49152, no /V) with kids A [72 320 86 334] (AS Off) and B [100 320 114 334] (AS B, on);
  * - left as the page draws them: sig (signature) [300 300 400 330], push (push button, Ff 65536) [300 250 400 280],
  *   hidden (text, annotation F 2) [300 200 400 220], multi (multi-select list box, Ff 2097152) [420 400 520 470].
  */
@@ -349,17 +351,24 @@ function form(only = false): PDFDocument {
   const shared1 = widget({ Parent: shared, Rect: [72, 400, 200, 420] });
   const shared2 = doc.addObject({ Type: 'Annot', Subtype: 'Widget', P: page2, Parent: shared, Rect: [72, 400, 200, 420] });
   shared.put('Kids', [shared1, shared2]);
+  const ticked = widget({ FT: 'Btn', T: '(ticked)', AS: 'Yes', Rect: [72, 350, 86, 364], AP: { N: box([72, 350, 86, 364]) } });
+  const preset = doc.addObject({ FT: 'Btn', T: '(preset)', Ff: 49152 });
+  const presetRadio = (on: string, state: string, rect: number[]) =>
+    widget({ Parent: preset, AS: state, Rect: rect, AP: { N: { [on]: stream('0 g 2 2 10 10 re f', rect), Off: stream('', rect) } } });
+  const presetA = presetRadio('A', 'Off', [72, 320, 86, 334]);
+  const presetB = presetRadio('B', 'B', [100, 320, 114, 334]);
+  preset.put('Kids', [presetA, presetB]);
   const sig = widget({ FT: 'Sig', T: '(sig)', Rect: [300, 300, 400, 330] });
   const push = widget({ FT: 'Btn', T: '(push)', Ff: 65536, Rect: [300, 250, 400, 280] });
   const hidden = widget({ FT: 'Tx', T: '(hidden)', F: 2, DA: da('Helv', 12), Rect: [300, 200, 400, 220] });
   const multi = widget({ FT: 'Ch', T: '(multi)', Ff: 2097152, Opt: ['(One)', '(Two)'], DA: da('Helv', 12), Rect: [420, 400, 520, 470] });
-  page1.put('Annots', [name, notes, fixed, zip, agree, small, large, color, fruit, shared1, sig, push, hidden, multi]);
+  page1.put('Annots', [name, notes, fixed, zip, agree, small, large, color, fruit, shared1, ticked, presetA, presetB, sig, push, hidden, multi]);
   page2?.put('Annots', [shared2]);
   const courier = new Font('Courier');
   const cour = doc.addSimpleFont(courier);
   courier.destroy();
   doc.getTrailer().get('Root').put('AcroForm', {
-    Fields: [name, notes, fixed, zip, agree, size, color, fruit, shared, sig, push, hidden, multi],
+    Fields: [name, notes, fixed, zip, agree, size, color, fruit, shared, ticked, preset, sig, push, hidden, multi],
     DA: '(/Helv 0 Tf 0 g)',
     DR: { Font: { Helv: helv, Cour: cour } },
   });

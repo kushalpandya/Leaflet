@@ -6,7 +6,7 @@ import { drawableText, inputText, layoutText, type Layout, type TextStyle } from
 import { ITEM_MIN, normalizeRotation, REDACT_MIN } from './geometry';
 import { MARKUP_QUADS_MAX } from './markup';
 import { BUBBLE_PAD, LINE_MIN, THICKNESS_MAX, THICKNESS_MIN } from './shapes';
-import type { CommentObject, MarkupKind, PageObject, Quad, ShapeKind, Stroke, TextObject } from './types';
+import type { CommentObject, FormValue, MarkupKind, PageObject, Quad, ShapeKind, Stroke, TextObject } from './types';
 
 /** The smallest and largest text sizes, in points. */
 export const SIZE_MIN = 6;
@@ -15,6 +15,8 @@ export const SIZE_MAX = 144;
 /** The longest id and text `parseObject` accepts, in UTF-16 units. */
 const ID_MAX = 64;
 const TEXT_MAX = 100_000;
+const FIELD_NAME_MAX = 1000;
+const FIELD_VALUE_MAX = 100_000;
 
 /** The largest magnitude of an item's `x`, `y`, `width` and `height`, in points: a guard against overflow. */
 export const ITEM_LIMIT = 100_000;
@@ -206,4 +208,17 @@ export function parseObject(value: unknown): PageObject | null {
   // The editor never makes a fixed width narrower than the size.
   if (width !== null && width < size) return null;
   return { id, type: 'text', page: 0, x, y, width, text: inputText(text), style: cleaned, color };
+}
+
+/**
+ * A form field's value as the edits hold it: `name` a non-empty string of at most 1,000 characters,
+ * `value` a string of at most 100,000 (CR LF and CR read as LF). The id is derived (`field:<name>`),
+ * unknown fields are dropped; anything else is null.
+ */
+export function parseFormValue(raw: unknown): FormValue | null {
+  if (!isRecord(raw)) return null;
+  const { name, value } = raw;
+  if (typeof name !== 'string' || name.length < 1 || name.length > FIELD_NAME_MAX) return null;
+  if (typeof value !== 'string' || value.length > FIELD_VALUE_MAX) return null;
+  return { id: `field:${name}`, type: 'field', name, value: value.replace(/\r\n?/g, '\n') };
 }

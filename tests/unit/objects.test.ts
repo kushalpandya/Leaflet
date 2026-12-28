@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
-import { commentHeight, fontsFor, layoutOf, parseObject, textOrigin } from '../../src/engine/objects';
+import { commentHeight, fontsFor, layoutOf, parseFormValue, parseObject, textOrigin } from '../../src/engine/objects';
 import { isComment, isItem, isLine, isMarkup, isRedact, isTextual } from '../../src/engine/types';
 
 const good = () => ({
@@ -566,5 +566,29 @@ describe('parseObject: redact and whiteout', () => {
   it('rejects a whiteout that is not white', () => {
     expect(parseObject(redact({ kind: 'whiteout', fill: '#000000' }))).toBeNull();
     expect(parseObject(redact({ kind: 'whiteout', fill: '#FFFFFE' }))).toBeNull();
+  });
+});
+
+describe('parseFormValue', () => {
+  it('derives the id and keeps name and value', () => {
+    expect(parseFormValue({ name: 'a.b', value: 'x', extra: 1, id: 'other', type: 'text' })).toEqual({ id: 'field:a.b', type: 'field', name: 'a.b', value: 'x' });
+    expect(parseFormValue({ name: 'a', value: '' })).toEqual({ id: 'field:a', type: 'field', name: 'a', value: '' });
+  });
+
+  it('turns CR LF and CR into LF', () => {
+    expect(parseFormValue({ name: 'a', value: 'one\r\ntwo\rthree\nfour' })?.value).toBe('one\ntwo\nthree\nfour');
+  });
+
+  it('rejects what is not a name with a value', () => {
+    for (const bad of [null, 'x', 3, [], {}, { name: 'a' }, { value: 'x' }, { name: '', value: 'x' }, { name: 3, value: 'x' }, { name: 'a', value: 3 }]) {
+      expect(parseFormValue(bad)).toBeNull();
+    }
+  });
+
+  it('limits the name to 1,000 characters and the value to 100,000', () => {
+    expect(parseFormValue({ name: 'n'.repeat(1000), value: '' })).not.toBeNull();
+    expect(parseFormValue({ name: 'n'.repeat(1001), value: '' })).toBeNull();
+    expect(parseFormValue({ name: 'a', value: 'v'.repeat(100_000) })).not.toBeNull();
+    expect(parseFormValue({ name: 'a', value: 'v'.repeat(100_001) })).toBeNull();
   });
 });

@@ -7,7 +7,7 @@
 import { PDFDocument, PDFPage, type Matrix, type PDFObject } from 'mupdf';
 import { dropUnpaintedState, stripReplacementText } from './content';
 import { appendContent, fill, invert, num, ownResources } from './draw';
-import { arrayOf, contentStreams, copyOf, direct, items, kidsOf, MAX_DEPTH, numberOf, readAll, REPLACEMENT_KEYS, subtypeOf } from './pdfobj';
+import { arrayOf, contentStreams, copyOf, direct, items, kidsOf, MAX_DEPTH, numberOf, readAll, REPLACEMENT_KEYS, subtypeOf, terminalField } from './pdfobj';
 import { pruneResources } from './prune';
 import { overlaps, type Bounds } from './removal';
 import type { RedactObject } from './types';
@@ -53,21 +53,6 @@ function annotationsOf(page: PDFObject, transform: Matrix): Annot[] {
     }
     return { entry, dict, num: numberOf(entry), bounds };
   });
-}
-
-/**
- * The field a widget belongs to: the widget itself when it has a /T (a merged widget), else the first
- * ancestor, by /Parent, that does (or the topmost one reached).
- */
-function terminalField(widget: PDFObject): PDFObject {
-  let node = widget;
-  for (let depth = 0; depth < MAX_DEPTH; depth++) {
-    if (!direct(node).get('T').isNull()) return node;
-    const parent = direct(node).get('Parent');
-    if (parent.isNull() || !direct(parent).isDictionary()) return node;
-    node = parent;
-  }
-  return node;
 }
 
 /** Every node of a field's tree (the field and, through /Kids, all below it): their object numbers, and the widgets among them. */

@@ -203,3 +203,28 @@ test('the widgets to hide belong to the open document: another one, or a form wi
   handle({ id: 3, op: 'open', bytes: filledForm('compress', (d) => d.getTrailer().get('Root', 'AcroForm').put('Fields', [])) });
   expect(hasDarkPixelIn(value<RenderedPage>(handle({ id: 4, op: 'render', index: 0, scale: 1 })), name)).toBe(true);
 });
+
+test('save carries form values and the flatten flag to the saved file', () => {
+  const handle = createDispatcher();
+  value(handle({ id: 1, op: 'open', bytes: fixture('form.pdf') }));
+  const fields = [{ id: 'field:name', type: 'field' as const, name: 'name', value: 'Dispatched' }];
+  const filled = value<Uint8Array>(handle({ id: 2, op: 'save', objects: [], fields }));
+  const text = (bytes: Uint8Array) => {
+    const doc = new PDFDocument(bytes);
+    try {
+      const buf = doc.saveToBuffer('decompress');
+      try {
+        return { content: Buffer.from(buf.asUint8Array()).toString('latin1'), form: !doc.getTrailer().get('Root', 'AcroForm').isNull() };
+      } finally {
+        buf.destroy();
+      }
+    } finally {
+      doc.destroy();
+    }
+  };
+  expect(text(filled)).toMatchObject({ form: true });
+  expect(text(filled).content).toContain('(Dispatched) Tj');
+  const flat = value<Uint8Array>(handle({ id: 3, op: 'save', objects: [], fields, flatten: true }));
+  expect(text(flat).form).toBe(false);
+  expect(text(flat).content).toContain('Dispatched');
+});

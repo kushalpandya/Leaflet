@@ -14,7 +14,7 @@ import { findRestorable } from '../../src/engine/record';
 import type { PageObject, PageText, RedactObject, TextObject } from '../../src/engine/types';
 import { FONT_MENU } from '../../src/text/fonts';
 import type { TextStyle } from '../../src/text/layout';
-import { decompressed, fixture, imageObject, JPEG, JPEG_HASH, pageText, redactObject } from './helpers';
+import { decompressed, fixture, imageObject, leaks, JPEG, JPEG_HASH, pageText, redactObject } from './helpers';
 
 const PUBLIC = fileURLToPath(new URL('../../public/', import.meta.url));
 const STYLE: TextStyle = { font: FONT_MENU[0].id, bold: false, italic: false, size: 12, align: 'left', underline: false };
@@ -38,15 +38,6 @@ const IMAGES = (): Map<string, Uint8Array> => new Map([[JPEG_HASH, JPEG.slice()]
 
 function saved(name: string, objects: PageObject[]): Uint8Array {
   return saveWithObjects(fixture(name), objects, fontMap(objects), [], IMAGES());
-}
-
-/** True when `word` is in the file's bytes as Latin-1, as UTF-16BE, or as the body of a hex string (either case, either encoding). */
-function leaks(bytes: Uint8Array, word: string, content = decompressed(bytes)): boolean {
-  const latin = word;
-  const wide = [...word].map((c) => `\0${c}`).join('');
-  const hex = Buffer.from(word, 'latin1').toString('hex');
-  const wideHex = Buffer.from(wide, 'latin1').toString('hex');
-  return [latin, wide, hex, hex.toUpperCase(), wideHex, wideHex.toUpperCase()].some((w) => content.includes(w));
 }
 
 /** Runs `fn` with `bytes` open, destroying the document after. */

@@ -212,6 +212,8 @@ export type RedactObject = {
   height: number;
   fill: string;
 };
+/** A form field's value, kept beside the page objects (not one of them): one per changed field, `id` always `field:<name>`. */
+export type FormValue = { id: string; type: 'field'; name: string; value: string };
 /** Anything Leaflet draws into a page on save. */
 export type PageObject = TextObject | ItemObject | LineObject | MarkupObject | CommentObject | RedactObject;
 

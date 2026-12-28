@@ -379,3 +379,13 @@ test('opening or closing a document makes the next save send its images again', 
     expect(worker.posted.map((p) => p.message.op).filter((op) => op === 'images')).toHaveLength(2);
   }
 });
+
+test('save sends form values and the flatten flag, and sends neither when not given', () => {
+  const worker = new FakeWorker();
+  const client = new EngineClient(worker);
+  const fields = [{ id: 'field:a', type: 'field' as const, name: 'a', value: 'x' }];
+  void client.save([], async () => null, { fields, flatten: true });
+  void client.save([]);
+  expect(worker.posted[0].message).toMatchObject({ op: 'save', objects: [], fields, flatten: true });
+  expect(worker.posted[1].message).toEqual({ id: worker.posted[1].message.id, op: 'save', objects: [] });
+});

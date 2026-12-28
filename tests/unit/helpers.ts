@@ -71,6 +71,15 @@ export function decompressed(bytes: Uint8Array): string {
   }
 }
 
+/** True when `word` is in the file's bytes as Latin-1, as UTF-16BE, or as the body of a hex string (either case, either encoding). */
+export function leaks(bytes: Uint8Array, word: string, content = decompressed(bytes)): boolean {
+  const latin = word;
+  const wide = [...word].map((c) => `\0${c}`).join('');
+  const hex = Buffer.from(word, 'latin1').toString('hex');
+  const wideHex = Buffer.from(wide, 'latin1').toString('hex');
+  return [latin, wide, hex, hex.toUpperCase(), wideHex, wideHex.toUpperCase()].some((w) => content.includes(w));
+}
+
 /** A 40 by 20 PNG: the left half opaque blue, the right half fully transparent. */
 export function pngFixture(): Uint8Array {
   const pixmap = new Pixmap(ColorSpace.DeviceRGB, [0, 0, 40, 20], true);

@@ -2,7 +2,7 @@
 // Promise-based RPC from the UI thread to the engine worker.
 import { fontsFor, imagesFor } from './objects';
 import type { Request, Response } from './protocol';
-import type { DocInfo, OpenOutcome, PageObject, PageText, RenderedPage, RestoreResult } from './types';
+import type { DocInfo, FormValue, OpenOutcome, PageObject, PageText, RenderedPage, RestoreResult } from './types';
 
 export type WorkerLike = Pick<Worker, 'postMessage' | 'addEventListener' | 'terminate'>;
 
@@ -104,9 +104,14 @@ export class EngineClient {
    * Saves the document with `objects` drawn in, always starting from the original document. Font
    * files and pictures the objects need are fetched and handed to the worker first, once each per
    * worker (`imageBytes` reads a picture by hash). A picture `imageBytes` can't find fails the save
-   * with an `EngineError` coded `'missing-image'`, without saving.
+   * with an `EngineError` coded `'missing-image'`, without saving. `options.fields` are form values to
+   * write into the saved file's fields, `options.flatten` bakes the form into the pages (see `saveWithObjects`).
    */
-  save(objects: PageObject[] = [], imageBytes: ImageBytes = async () => null): Promise<Uint8Array> {
+  save(
+    objects: PageObject[] = [],
+    imageBytes: ImageBytes = async () => null,
+    options: { fields?: FormValue[]; flatten?: boolean } = {},
+  ): Promise<Uint8Array> {
     const needed = fontsFor(objects);
     const missing = needed.filter((f) => !this.fontLoads.has(f.key));
     if (missing.length > 0) {
@@ -134,7 +139,10 @@ export class EngineClient {
         if (this.imageLoads.get(hash) === load) this.imageLoads.delete(hash);
       });
     }
-    const save = () => this.call<Uint8Array>({ op: 'save', objects });
+    const call: Call = { op: 'save', objects };
+    if (options.fields) call.fields = options.fields;
+    if (options.flatten) call.flatten = true;
+    const save = () => this.call<Uint8Array>(call);
     const waits = [...needed.map((f) => this.fontLoads.get(f.key)!), ...hashes.map((h) => this.imageLoads.get(h)!)];
     if (waits.length === 0) return save();
     // Every save waits for each font and picture it needs, including loads another save started.

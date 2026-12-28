@@ -78,3 +78,18 @@ export const subtypeOf = (dict: PDFObject): string => {
   const s = dict.get('Subtype');
   return s.isName() ? s.asName() : '';
 };
+
+/**
+ * The field a widget belongs to: the widget itself when it has a /T (a merged widget), else the first
+ * ancestor, by /Parent, that does (or the topmost one reached).
+ */
+export function terminalField(widget: PDFObject): PDFObject {
+  let node = widget;
+  for (let depth = 0; depth < MAX_DEPTH; depth++) {
+    if (!direct(node).get('T').isNull()) return node;
+    const parent = direct(node).get('Parent');
+    if (parent.isNull() || !direct(parent).isDictionary()) return node;
+    node = parent;
+  }
+  return node;
+}
