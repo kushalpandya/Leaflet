@@ -102,7 +102,7 @@ const near = (actual: number, expected: number, eps = 1) => expect(Math.abs(actu
 test('the Markup menu lists Highlight, Underline and Strike out, and a pick arms it with its options bar', async ({ page }) => {
   await openDoc(page);
   const names = await topBar(page).getByRole('group', { name: 'Tools' }).getByRole('button').evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')));
-  expect(names.slice(-3, -1)).toEqual(['Highlighter', 'Markup']);
+  expect(names.slice(-4, -2)).toEqual(['Highlighter', 'Markup']);
   const box = (await markupButton(page).boundingBox())!;
   expect(box.width).toBeGreaterThanOrEqual(43.9);
   expect(box.height).toBeGreaterThanOrEqual(43.9);

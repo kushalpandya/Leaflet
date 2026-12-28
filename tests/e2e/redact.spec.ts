@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { test, expect, type Locator, type Page, type TestInfo } from '@playwright/test';
+import { test, expect, type Browser, type Locator, type Page, type TestInfo } from '@playwright/test';
+import { PDFDocument } from 'mupdf';
 import type { PageObject, RedactObject, TextObject } from '../../src/engine/types';
-import { captureSaves, openFixture } from './helpers';
+import { captureSaves, openBytes, openFixture, savedBytes } from './helpers';
 
 // Drawing and editing redaction and whiteout boxes on a page. The model is read through the test hook
 // (positions in points); every change goes through the UI. markup.pdf's page 1 has three Helvetica lines
@@ -611,4 +612,207 @@ test('the viewer scrolls normally with Redact armed', async ({ page }, info) => 
   await page.mouse.wheel(0, 300);
   await expect.poll(() => viewer.evaluate((el) => el.scrollTop)).toBeGreaterThan(before);
   expect(await objects(page)).toHaveLength(0);
+});
+
+// Saving with boxes: the warning, and what the saved file holds.
+
+const saveButton = (page: Page) => topBar(page).getByRole('button', { name: 'Save', exact: true });
+const warning = (page: Page) => page.getByRole('dialog', { name: 'Save with redactions?' });
+const savedCount = (page: Page) => page.evaluate(() => (window as unknown as { __saved: Blob[] }).__saved.length);
+
+/** Presses Save, then Save in the warning, and returns the saved file's bytes. */
+async function saveThroughWarning(page: Page): Promise<Uint8Array> {
+  const count = await savedCount(page);
+  await saveButton(page).click();
+  await warning(page).getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(warning(page)).toHaveCount(0);
+  await expect.poll(() => savedCount(page)).toBe(count + 1);
+  const bytes = await page.evaluate(async () => {
+    const saved = (window as unknown as { __saved: Blob[] }).__saved;
+    return [...new Uint8Array(await saved[saved.length - 1].arrayBuffer())];
+  });
+  return new Uint8Array(bytes);
+}
+
+/** The text of every page of a saved file, as extracted. */
+function textOf(bytes: Uint8Array): string {
+  const doc = new PDFDocument(bytes);
+  let out = '';
+  try {
+    for (let i = 0; i < doc.countPages(); i++) {
+      const page = doc.loadPage(i);
+      const stext = page.toStructuredText('preserve-whitespace');
+      try {
+        stext.walk({ onChar: (c) => (out += c) });
+      } finally {
+        stext.destroy();
+        page.destroy();
+      }
+    }
+  } finally {
+    doc.destroy();
+  }
+  return out;
+}
+
+/** A browser with nothing stored, set up like the project's own. */
+async function freshPage(browser: Browser, info: TestInfo): Promise<Page> {
+  const { defaultBrowserType: _, ...options } = info.project.use;
+  const context = await browser.newContext(options);
+  const page = await context.newPage();
+  await captureSaves(page);
+  return page;
+}
+
+/** Places a text box with the Text tool at view-space `at` and types `text` into it, then ends typing. */
+async function addText(page: Page, at: { x: number; y: number }, text: string, info: TestInfo): Promise<void> {
+  await topBar(page).getByRole('button', { name: 'Text', exact: true }).click();
+  await clickPage(page, at, info);
+  await expect(page.getByRole('textbox', { name: 'Text box' })).toBeFocused();
+  await page.keyboard.type(text);
+  // Once to end typing, once more to deselect, so no format bar floats over what is drawn next.
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('textbox', { name: 'Text box' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('toolbar', { name: 'Text format' })).toHaveCount(0);
+}
+
+/** Arms `kind` and drags a box from view-space `from` to `to` with the mouse. */
+async function drawBox(page: Page, kind: 'Redact' | 'Whiteout', from: { x: number; y: number }, to: { x: number; y: number }): Promise<void> {
+  await arm(page, kind);
+  await dragOnPage(page, from, to);
+}
+
+test('Save with a box asks first, names no items when nothing is under it, and Cancel saves nothing', async ({ page }, info) => {
+  await openDoc(page);
+  await arm(page, 'Redact');
+  await clickPage(page, { x: 300, y: 300 }, info);
+  await expect(boxes(page)).toHaveCount(1);
+  await saveButton(page).click();
+  const dialog = warning(page);
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText('Redact and Whiteout remove what is under them from the saved file for good');
+  await expect(dialog).not.toContainText('you added under them');
+  await expect(dialog).toHaveAccessibleDescription(/can't be undone in the saved file/);
+  await expect(dialog.getByRole('button')).toHaveText(['Cancel', 'Save']);
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  for (const b of await dialog.getByRole('button').all()) expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(43.9);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(saveButton(page)).toBeFocused();
+  await page.waitForTimeout(300);
+  expect(await savedCount(page)).toBe(0);
+  // The box is still there, and Save asks again; its own button saves once.
+  await expect(boxes(page)).toHaveCount(1);
+  const bytes = await saveThroughWarning(page);
+  expect(bytes.length).toBeGreaterThan(0);
+  expect(await savedCount(page)).toBe(1);
+  await expect(saveButton(page)).toBeFocused();
+});
+
+test('Escape and a press on the backdrop close the warning without saving; keys typed in it never reach the page', async ({ page }, info) => {
+  test.skip(isTouch(info), 'keyboard and backdrop presses');
+  await openDoc(page);
+  await arm(page, 'Redact');
+  await clickPage(page, { x: 300, y: 300 }, info);
+  await expect(boxes(page)).toBeFocused();
+  await saveButton(page).click();
+  await expect(warning(page)).toBeVisible();
+  // Delete would remove the selected box if it reached the page.
+  await page.keyboard.press('Delete');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('r');
+  await expect(warning(page)).toBeVisible();
+  expect(await boxesOf(page)).toHaveLength(1);
+  await page.keyboard.press('Escape');
+  await expect(warning(page)).toHaveCount(0);
+  await expect(saveButton(page)).toBeFocused();
+  await saveButton(page).click();
+  await expect(warning(page)).toBeVisible();
+  await page.mouse.click(3, 3);
+  await expect(warning(page)).toHaveCount(0);
+  await page.waitForTimeout(300);
+  expect(await savedCount(page)).toBe(0);
+  expect(await boxesOf(page)).toHaveLength(1);
+});
+
+test('the warning names the added items a box cuts', async ({ page }, info) => {
+  test.skip(isTouch(info), 'mouse drags');
+  await openDoc(page);
+  await addText(page, { x: 100, y: 250 }, 'hello', info);
+  await drawBox(page, 'Redact', { x: 90, y: 240 }, { x: 220, y: 280 });
+  await saveButton(page).click();
+  await expect(warning(page)).toContainText("1 item you added under them will become part of the page and can't be edited again.");
+});
+
+test('the warning counts several cut items', async ({ page }, info) => {
+  test.skip(isTouch(info), 'mouse drags');
+  await openDoc(page);
+  await addText(page, { x: 100, y: 250 }, 'one', info);
+  await addText(page, { x: 100, y: 330 }, 'two', info);
+  await drawBox(page, 'Redact', { x: 90, y: 240 }, { x: 220, y: 370 });
+  await saveButton(page).click();
+  await expect(warning(page)).toContainText("2 items you added under them will become part of the page and can't be edited again.");
+});
+
+test('a document without boxes saves at once, with no dialog', async ({ page }) => {
+  await openDoc(page);
+  const bytes = await savedBytes(page);
+  expect(bytes.length).toBeGreaterThan(0);
+  await expect(warning(page)).toHaveCount(0);
+});
+
+test('a Redact over "quick brown" removes it from the saved file, keeps the rest, and the box does not reopen', async ({ page, browser }, info) => {
+  test.skip(isTouch(info), 'mouse drags');
+  await openDoc(page);
+  await drawBox(page, 'Redact', { x: 94, y: 108 }, { x: 162, y: 128 });
+  const bytes = await saveThroughWarning(page);
+  const text = textOf(bytes);
+  expect(text).not.toContain('quick');
+  expect(text).not.toContain('brown');
+  expect(text).not.toContain('quic');
+  expect(text).toContain('The');
+  expect(text).toContain('fox jumps');
+  expect(text).toContain('over the lazy dog again');
+  expect(text).toContain('Third line of text here');
+
+  const other = await freshPage(browser, info);
+  try {
+    await openBytes(other, 'saved.pdf', bytes);
+    await expect(other.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
+    expect(await objects(other)).toEqual([]);
+    await expect(boxes(other)).toHaveCount(0);
+  } finally {
+    await other.context().close();
+  }
+});
+
+test('text typed over a Whiteout is kept and reopens live; the text under it is gone', async ({ page, browser }, info) => {
+  test.skip(isTouch(info), 'mouse drags');
+  await openDoc(page);
+  await drawBox(page, 'Whiteout', { x: 116, y: 130 }, { x: 142, y: 149 });
+  await addText(page, { x: 118, y: 133 }, 'busy', info);
+  await saveButton(page).click();
+  // The text box came after the whiteout, so nothing is cut.
+  await expect(warning(page)).not.toContainText('you added under them');
+  await warning(page).getByRole('button', { name: 'Cancel' }).click();
+  const bytes = await saveThroughWarning(page);
+  const text = textOf(bytes);
+  expect(text).toContain('busy');
+  expect(text).not.toContain('lazy');
+  expect(text).not.toContain('laz');
+  expect(text).toContain('over the');
+  expect(text).toContain('dog again');
+
+  const other = await freshPage(browser, info);
+  try {
+    await openBytes(other, 'saved.pdf', bytes);
+    await expect(other.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
+    const after = await objects(other);
+    expect(after.map((o) => o.type)).toEqual(['text']);
+    expect((after[0] as TextObject).text).toBe('busy');
+    await expect(boxes(other)).toHaveCount(0);
+  } finally {
+    await other.context().close();
+  }
 });

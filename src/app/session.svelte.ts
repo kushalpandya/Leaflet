@@ -8,7 +8,8 @@ import { editor, layoutFor, typingKey } from '../edit/editor.svelte';
 import { EditModel } from '../edit/model.svelte';
 import { createEngine, EngineError, type EngineClient } from '../engine/client';
 import { imagesFor } from '../engine/objects';
-import type { DocInfo, OpenOutcome, PageObject, PageText, RestoredImage } from '../engine/types';
+import { cutIds } from '../engine/removal';
+import { isRedact, type DocInfo, type OpenOutcome, type PageObject, type PageText, type RestoredImage } from '../engine/types';
 import type { PreparedImage } from '../images/prepare';
 import {
   canShareFiles,
@@ -218,6 +219,12 @@ class Session {
   /** True when the open document has edits since it was last saved (or opened). */
   get dirty(): boolean {
     return this.#state.kind === 'ready' && this.#edits.revision !== this.#savedRevision;
+  }
+
+  /** How many Redact and Whiteout boxes the edits hold, and how many added items they cut when saved. */
+  removals(): { boxes: number; cut: number } {
+    const objects = this.#edits.objects;
+    return { boxes: objects.filter(isRedact).length, cut: cutIds(objects).size };
   }
 
   /** The open document's edits: the objects on its pages, with undo and redo. */

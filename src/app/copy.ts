@@ -28,9 +28,6 @@ const copy = {
     'Signatures you place are remembered in this browser so you can reuse them. Remove them from the Image menu.',
   soonTitle: 'Coming soon',
   soonTools: [
-    'Shapes',
-    'Highlight and draw',
-    'Whiteout and Redact',
     'Fill forms',
     'Edit existing text',
   ],
@@ -214,6 +211,15 @@ const copy = {
   whiteoutFormat: 'Whiteout format',
   deleteRedaction: 'Delete redaction',
   deleteWhiteout: 'Delete whiteout',
+  saveWarningTitle: 'Save with redactions?',
+  saveWarningBody:
+    "Redact and Whiteout remove what is under them from the saved file for good, including whole drawings and lines that cross them. This can't be undone in the saved file.",
+  saveWarningCut: (n: number) =>
+    n === 1
+      ? "1 item you added under them will become part of the page and can't be edited again."
+      : `${n} items you added under them will become part of the page and can't be edited again.`,
+  saveWarningSave: 'Save',
+  saveWarningCancel: 'Cancel',
   noTextToMark: 'This page has no text to mark. Try the highlighter instead.',
   colour: 'Colour',
   thickness: 'Thickness',

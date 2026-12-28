@@ -98,7 +98,7 @@ const centreOf = async (page: Page, selector: string): Promise<Pt> => {
 test('the Comment button follows Markup, is a full target, and arms the tool', async ({ page }) => {
   await openDoc(page);
   const names = await topBar(page).getByRole('group', { name: 'Tools' }).getByRole('button').evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')));
-  expect(names.slice(-2)).toEqual(['Markup', 'Comment']);
+  expect(names.slice(-3)).toEqual(['Markup', 'Comment', 'Redact']);
   const box = (await commentButton(page).boundingBox())!;
   expect(box.width).toBeGreaterThanOrEqual(43.9);
   expect(box.height).toBeGreaterThanOrEqual(43.9);

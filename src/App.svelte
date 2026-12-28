@@ -16,6 +16,7 @@
   import Notice from './ui/Notice.svelte';
   import PasswordDialog from './ui/PasswordDialog.svelte';
   import PwaStatus from './ui/PwaStatus.svelte';
+  import SaveWarning from './ui/SaveWarning.svelte';
   import Viewer from './viewer/Viewer.svelte';
 
   let root = $state<HTMLDivElement | null>(null);
@@ -30,6 +31,27 @@
   const notices = $derived(session.notices());
 
   let fileInput = $state<HTMLInputElement | null>(null);
+
+  /** The warning before a save that applies redactions is open, with how many added items the boxes cut. */
+  let warning = $state<{ cut: number } | null>(null);
+
+  // Saving applies every Redact and Whiteout to the saved file for good, so each such save asks first.
+  function save() {
+    const { boxes, cut } = session.removals();
+    if (boxes > 0) warning = { cut };
+    else void session.save();
+  }
+
+  // Leaving the document (Back, Forward) closes the warning.
+  $effect(() => {
+    if (!viewing) warning = null;
+  });
+
+  async function closeWarning() {
+    warning = null;
+    await tick();
+    document.querySelector<HTMLElement>('.editor-bar .save')?.focus();
+  }
 
   async function open() {
     let picked;
@@ -183,7 +205,7 @@
       name={current.name}
       saving={session.saving}
       bind:zoom
-      onsave={() => void session.save()}
+      onsave={save}
       onfit={() => viewer?.fitWidth()}
       onclose={() => void leave()}
       tool={editor.tool}
@@ -267,6 +289,17 @@
   {/if}
   <div class={['pwa-slot', { floating: !viewing }]} bind:clientHeight={floatHeight}><PwaStatus /></div>
   <input class="file-input" type="file" accept={PDF_ACCEPT} hidden onchange={inputChanged} bind:this={fileInput} />
+  {#if warning}
+    <SaveWarning
+      cut={warning.cut}
+      onconfirm={() => {
+        // From the Save button's own click, so the file picker and share sheet still have their gesture.
+        void session.save();
+        void closeWarning();
+      }}
+      oncancel={() => void closeWarning()}
+    />
+  {/if}
   {#if current.kind === 'password'}
     <PasswordDialog
       wrong={current.wrong}

@@ -23,6 +23,9 @@ test('landing shows the hero, drop zone, chips and footer', async ({ page }) => 
   const soon = page.locator('.soon');
   await expect(soon.getByRole('listitem')).not.toHaveText([/Add text/]);
   await expect(soon.getByText('Add text')).toHaveCount(0);
+  // So are Whiteout and Redact, shapes, highlighting and drawing.
+  await expect(soon.getByText(/Whiteout|Redact|Shapes|Highlight|draw/)).toHaveCount(0);
+  await expect(soon.getByRole('listitem')).toHaveText(['Fill forms', 'Edit existing text']);
   await expect(page.getByRole('link', { name: 'Host your own copy' })).toHaveAttribute(
     'href',
     'https://github.com/kushalpandya/Leaflet#hosting-your-own-copy',
