@@ -1,15 +1,19 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script lang="ts">
   import copy from '../app/copy';
+  import Notice from './Notice.svelte';
 
   type Props = {
     /** The last password tried was wrong. */
     wrong: boolean;
+    /** The engine checking the password has stopped answering: say so, and offer a restart (the page behind is inert). */
+    stalled?: boolean;
+    onrestart?: () => void;
     onsubmit: (password: string) => Promise<void>;
     oncancel: () => void;
   };
 
-  let { wrong, onsubmit, oncancel }: Props = $props();
+  let { wrong, stalled = false, onrestart, onsubmit, oncancel }: Props = $props();
 
   let dialog = $state<HTMLDialogElement | null>(null);
   let input = $state<HTMLInputElement | null>(null);
@@ -92,6 +96,11 @@
         <p id="password-wrong" class="wrong" role="alert">{copy.passwordWrong}</p>
       {/key}
     {/if}
+    {#if stalled}
+      <div class="stalled">
+        <Notice urgent message={copy.engineStalled} action={{ label: copy.engineRestart, onclick: () => onrestart?.() }} />
+      </div>
+    {/if}
     <div class="buttons">
       <button type="button" onclick={() => oncancel()}>{copy.passwordCancel}</button>
       <button type="submit" class="primary" disabled={busy}>{copy.passwordSubmit}</button>
@@ -112,6 +121,10 @@
 
   dialog::backdrop {
     background: rgba(0, 0, 0, 0.4);
+  }
+
+  .stalled {
+    margin: 0 0 1rem;
   }
 
   h2 {

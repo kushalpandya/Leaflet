@@ -11,7 +11,7 @@ import { EditModel } from '../edit/model.svelte';
 import { createEngine, EngineError, type EngineClient } from '../engine/client';
 import { imagesFor } from '../engine/objects';
 import { cutIds } from '../engine/removal';
-import { isRedact, type DocInfo, type FormField, type OpenOutcome, type PageObject, type PageRuns, type PageText, type RestoredImage, type Rule } from '../engine/types';
+import { isRedact, type DocInfo, type FormField, type FormValue, type OpenOutcome, type PageObject, type PageRuns, type PageText, type RestoredImage, type Rule } from '../engine/types';
 import type { PreparedImage } from '../images/prepare';
 import {
   canShareFiles,
@@ -98,6 +98,12 @@ type Pending = {
   /** The pictures of the restored pages, read by the engine when it took the drawing out. */
   pictures: RestoredImage[];
 };
+
+/** What a restart keeps in memory for the document `recentId`: its objects, values, unsaved flag and the pictures they name. */
+type Carried = { recentId: string; objects: readonly PageObject[]; fields: readonly FormValue[]; dirty: boolean; pictures: Map<string, Blob> };
+
+/** Why a restart stops the old engine (never shown: its requests are dropped). */
+const STOPPED = 'The PDF engine was restarted';
 
 /** Where the reader is in a document; written to the address and the stored entry. */
 type Position = { id: string; page: number; zoom: number | null; dirty: boolean };
@@ -217,6 +223,19 @@ class Session {
   #restored: number[] = [];
   /** The pictures the last write of the edits (or the objects loaded) named. */
   #namedImages = new Set<string>();
+  /** The current engine has a request waiting and has been silent for its stall threshold (see EngineClient.stalled). */
+  #stalled = $state(false);
+  /**
+   * Edits a restart took out of the stuck document because storage didn't hold them, waiting for that document
+   * (`recentId`) to be shown again; see `restartEngine`. Kept across a second restart and while a reopen ended
+   * read-only or in an error, so they are not lost silently; cleared when applied, on leaving, cancelling the
+   * password, removing the document, and by any open the user starts.
+   */
+  #carried: Carried | null = null;
+  /** True only while `restartEngine` calls openFile or openRecent (read synchronously at their start): that open keeps `#carried`. */
+  #restarting = false;
+  /** The file chosen this session whose open is in progress (not yet shown), so a restart can open it again. */
+  #opened: { file: File; handle: FileSystemFileHandle | null } | null = null;
 
   constructor() {
     this.#edits = this.#newEdits();
@@ -296,6 +315,16 @@ class Session {
     return this.#unreadable;
   }
 
+  /**
+   * True while the current engine has stopped answering (a request waiting for its stall threshold with nothing
+   * coming back) and a document is loading, asking for its password or shown: the user can restart it
+   * (`restartEngine`). Nothing is ever restarted automatically: a big file's save may just be slow.
+   */
+  get engineStalled(): boolean {
+    const kind = this.#state.kind;
+    return this.#stalled && (kind === 'loading' || kind === 'password' || kind === 'ready');
+  }
+
   /** True while editHere is taking the document over. */
   get takingOver(): boolean {
     return this.#takingOver;
@@ -329,7 +358,10 @@ class Session {
    * address, its last page and its edits.
    */
   async openFile(file: File, handle?: FileSystemFileHandle): Promise<void> {
+    // An open the user starts is not the restart's: what it carried is forgotten.
+    if (!this.#restarting) this.#carried = null;
     const docId = this.#begin(file.name, null);
+    this.#opened = { file, handle: handle ?? null };
     const name = file.name;
 
     let bytes: Uint8Array;
@@ -457,6 +489,8 @@ class Session {
    * already name it: this doesn't add a history entry.
    */
   async openRecent(id: string, page?: number): Promise<void> {
+    // Another document than the one a restart carried edits for: the user moved on.
+    if (!this.#restarting && this.#carried?.recentId !== id) this.#carried = null;
     const docId = this.#begin('', id);
     // A document still being stored (opened a moment ago) is read once it is written.
     await this.#writes.get(id);
@@ -504,6 +538,7 @@ class Session {
    * history entry as opening a file does, so Back returns to the landing page.
    */
   openFromList(id: string, page: number): Promise<void> {
+    this.#carried = null;
     this.#showAddress({ id, page });
     return this.openRecent(id, page - 1);
   }
@@ -511,12 +546,14 @@ class Session {
   /** Forgets a remembered document and its stored bytes, after any write still queued for it. */
   removeRecent(id: string): Promise<void> {
     this.#passwords.delete(id);
+    if (this.#carried?.recentId === id) this.#carried = null;
     return this.#queue(id, () => removeRecent(id));
   }
 
   /** Forgets every remembered document, after every write still queued. */
   async clearRecents(): Promise<void> {
     this.#passwords.clear();
+    this.#carried = null;
     await this.settled();
     await clearRecents();
   }
@@ -730,6 +767,7 @@ class Session {
     if (this.#state.kind !== 'password') return;
     const pending = this.#pending;
     this.#pending = null;
+    this.#carried = null;
     this.#state = { kind: 'empty' };
     const id = pending?.recentId;
     if (id) {
@@ -753,6 +791,7 @@ class Session {
   leave({ push = true }: { push?: boolean } = {}): void {
     const kind = this.#state.kind;
     if (kind === 'empty') return;
+    this.#carried = null;
     this.flush();
     this.#reset();
     this.#state = { kind: 'empty' };
@@ -1121,6 +1160,7 @@ class Session {
   #reset(): void {
     ++this.#docCounter;
     this.#pending = null;
+    this.#opened = null;
     // A cancelled or failed open must not leave the previous file's handle behind.
     this.#fileHandle = null;
     this.#dismissed = [];
@@ -1329,6 +1369,7 @@ class Session {
     const { docId, name, handle, recentId, initialZoom } = pending;
     const initialPage = Math.max(0, Math.min(pending.initialPage, info.pages.length - 1));
     this.#pending = null;
+    this.#opened = null;
     this.#fileHandle = handle;
     this.#restored = pending.restore.pages;
     // The boxes the pages held (restored, none stored for them), else the stored edits.
@@ -1352,7 +1393,9 @@ class Session {
     this.#editsTarget = storable && !this.#readOnly ? { id: recentId, docId } : null;
     this.#position = recentId ? { id: recentId, page: initialPage + 1, zoom: initialZoom, dirty: false } : null;
     this.#restoreImages(pending);
+    const carried = this.#applyCarried(recentId);
     this.#state = { kind: 'ready', name, info, docId, recentId, initialPage, initialZoom };
+    carried?.();
     // Not for a document that needed a password: its first page is content of a protected file.
     if (recentId && pending.needsThumbnail && !info.wasEncrypted) this.#storeThumbnail(recentId, docId, info);
   }
@@ -1368,6 +1411,122 @@ class Session {
     const page = position && position.id === state.recentId ? position.page - 1 : state.initialPage;
     this.flush();
     return this.openRecent(state.recentId, page);
+  }
+
+  /**
+   * Restarts the engine after it stopped answering (`engineStalled`): the old worker is stopped and the
+   * document is opened again from where it came from, so nothing is lost that could be kept. Edits stored
+   * with the entry come back through storage as on any reopen; edits the session couldn't store (a password
+   * document's, or after a failed write) are carried over in memory with their pictures and shown again,
+   * still unsaved if they were. A file chosen this session whose open was in progress is opened again from
+   * the `File`; a remembered document is reopened at the page it was on. A document that isn't remembered
+   * has its bytes only in the stuck worker: after a confirmation when it has unsaved changes, it becomes the
+   * engine error. A save in flight is lost (the worker is gone) and shows the failed save notice.
+   */
+  async restartEngine(): Promise<void> {
+    const state = this.#state;
+    const old = this.#engine;
+    if (!old || !this.engineStalled) return;
+    if (state.kind !== 'loading' && state.kind !== 'password' && state.kind !== 'ready') return;
+    const { name, recentId } = state;
+    const ready = state.kind === 'ready' ? state : null;
+    const opened = this.#opened;
+    // Not stored (too large, storage off: the address was dropped) or storage unusable: there is no entry to reopen.
+    const remembered =
+      recentId !== null && !this.#stale && (ready === null || (this.#notRemembered !== ready.docId && parseAddress(location.hash)?.id === recentId));
+    let page: number | undefined;
+    if (ready) {
+      const position = this.#position;
+      page = position && position.id === recentId ? position.page - 1 : ready.initialPage;
+    }
+    let reopen: (() => Promise<void>) | null = null;
+    if (state.kind === 'loading' && opened) reopen = () => this.openFile(opened.file, opened.handle ?? undefined);
+    else if (remembered) reopen = () => this.openRecent(recentId, page);
+    else if (opened) reopen = () => this.openFile(opened.file, opened.handle ?? undefined);
+
+    if (!reopen) {
+      if (ready && this.dirty && !window.confirm(copy.confirmRestartUnsaved)) return;
+      this.#carried = null;
+      this.flush();
+      this.#engine = null;
+      this.#stalled = false;
+      old.stop(STOPPED);
+      this.#reset();
+      this.#crashed();
+      return;
+    }
+
+    // Kept as it is while an earlier restart's snapshot is still waiting (a second restart during the reopen).
+    const carry = ready && recentId !== null ? this.#carryOver(recentId) : null;
+    if (carry && !this.#carried) this.#carried = carry;
+    const savedInFlight = ready !== null && this.saving;
+    // Forgets the document first (this also writes the edits, and drops what requests still in flight
+    // answer), then stops the engine: the old engine's own failures are then nobody's business.
+    const docId = this.#begin(name, ready || state.kind === 'password' ? recentId : null);
+    this.#engine = null;
+    this.#stalled = false;
+    old.stop(STOPPED);
+    // Stopping also lets queued writes that waited on the engine (a thumbnail's render) finish.
+    await this.settled();
+    if (docId !== this.#docCounter) return;
+    // openFile and openRecent clear what a restart carried unless they know it is the restart opening: read synchronously.
+    this.#restarting = true;
+    const reopening = reopen();
+    this.#restarting = false;
+    const reopenedDoc = this.#docCounter;
+    await reopening;
+    // Still the open this restart started, and showing the document.
+    const after = this.#state;
+    if (savedInFlight && this.#docCounter === reopenedDoc && after.kind === 'ready' && after.recentId === recentId) this.#saveError = copy.saveFailed;
+  }
+
+  /**
+   * Puts what a restart carried back into the document being shown, when it is that document (`recentId`) and
+   * this tab edits it: the pictures into the cache, the objects and values into the model, unsaved if they were.
+   * Returns what to do once the state is ready (store the pictures and the edits where the document stores them).
+   * Otherwise the snapshot stays, for a later open of the same document in this tab.
+   */
+  #applyCarried(recentId: string | null): (() => void) | null {
+    const carried = this.#carried;
+    if (!carried || carried.recentId !== recentId || this.#readOnly) return null;
+    this.#carried = null;
+    for (const [hash, blob] of carried.pictures) images.addBlob(hash, blob);
+    this.#edits.load([...carried.objects], [...carried.fields]);
+    this.#namedImages = new Set(imagesFor([...this.#edits.objects]));
+    // The restore read the stored objects' pictures; the carried ones may name others.
+    this.#loadImages();
+    this.#savedRevision = carried.dirty ? UNSAVED : this.#edits.revision;
+    return () => {
+      if (this.#editsTarget === null) return;
+      // The document stores its edits: the carried pictures first, then the edits that name them.
+      for (const [hash, blob] of carried.pictures) this.#storeBlob(hash, blob);
+      void this.#writeEditsNow();
+    };
+  }
+
+  /**
+   * What a restart has to keep in memory: the open document's objects, values and unsaved flag, with the
+   * bytes of the pictures they name, when storage doesn't hold them (not stored at all, a failed write,
+   * stale storage) and this tab is the one editing. Null when storage has it all (it comes back with the
+   * reopen) or there is nothing.
+   */
+  #carryOver(recentId: string): Carried | null {
+    if (this.#readOnly) return null;
+    const model = this.#edits;
+    // Edits still waiting for the throttle aren't in storage yet either: their write could still fail.
+    const stored = this.#editsTarget !== null && !this.#editsFailed && !this.#editsPending && !this.#stale && this.#failedImages.size === 0;
+    if (stored || !(this.dirty || model.objects.length > 0 || model.fields.length > 0)) return null;
+    const pictures = new Map<string, Blob>();
+    for (const hash of imagesFor([...model.objects])) {
+      const blob = images.blob(hash);
+      if (blob) pictures.set(hash, blob);
+    }
+    return { recentId, objects: model.objects, fields: model.fields, dirty: this.dirty, pictures };
+  }
+
+  /** Test hook: marks the current engine stalled, since a test can't hang a real worker. */
+  simulateEngineStall(): void {
+    this.#engine?.simulateStall();
   }
 
   /**
@@ -1699,9 +1858,15 @@ class Session {
   /** A new engine that, if it dies while it is the current one, takes the open document with it. */
   #startEngine(): EngineClient {
     const engine = createEngine();
+    this.#stalled = false;
+    // An engine that was stopped or replaced (restartEngine) is no longer this.#engine: what it says is ignored.
+    engine.onStall((stalled) => {
+      if (this.#engine === engine) this.#stalled = stalled;
+    });
     engine.onCrash(() => {
       if (this.#engine !== engine) return;
       this.#engine = null;
+      this.#stalled = false;
       // Whatever it held (a document, or one waiting for a password or still opening) is gone.
       const kind = this.#state.kind;
       if (kind === 'loading' || kind === 'password' || kind === 'ready') this.#crashed();

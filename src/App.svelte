@@ -256,8 +256,12 @@
       <ToolOptions />
     {/if}
     <main class="content">
-      {#if notices.length > 0 || session.readOnly}
+      {#if notices.length > 0 || session.readOnly || session.engineStalled}
         <div class="notices">
+          {#if session.engineStalled}
+            <!-- Not dismissable, and only offered: nothing restarts by itself, since a big file's save may just be slow. -->
+            <Notice urgent message={copy.engineStalled} action={{ label: copy.engineRestart, onclick: () => void session.restartEngine() }} />
+          {/if}
           {#if session.newerEdits}
             <!-- Not dismissable, and no way to take the document over: its edits are from a newer Leaflet, which this tab can't write. -->
             <Notice message={copy.readOnlyNewerVersion} />
@@ -304,6 +308,8 @@
       error={current.kind === 'error' ? current.message : undefined}
       {dragging}
       busy={current.kind === 'loading'}
+      stalled={current.kind === 'loading' && session.engineStalled}
+      onrestart={() => void session.restartEngine()}
       onopen={open}
       onopenrecent={(id, page) => void session.openFromList(id, page)}
     />
@@ -324,6 +330,8 @@
   {#if current.kind === 'password'}
     <PasswordDialog
       wrong={current.wrong}
+      stalled={session.engineStalled}
+      onrestart={() => void session.restartEngine()}
       onsubmit={(password) => session.submitPassword(password)}
       oncancel={() => session.cancelPassword()}
     />

@@ -41,6 +41,21 @@ async function fetchFontFile(url: string): Promise<Uint8Array> {
   return new Uint8Array(await response.arrayBuffer());
 }
 
+/** How long nothing may come back, with a request waiting, before the engine counts as stalled (see `EngineClient.stalled`). */
+const STALL_BASE_MS = 20_000;
+/** Added to it per megabyte of the open document: a big file's legitimate work takes longer, most of all on a phone. */
+const STALL_PER_MB_MS = 4_000;
+
+/** The default stall threshold for a document of `bytes`: 20 seconds plus 4 per megabyte. */
+function defaultStallMs(bytes: number): number {
+  return STALL_BASE_MS + (bytes / (1024 * 1024)) * STALL_PER_MB_MS;
+}
+
+export type EngineClientOptions = {
+  /** The stall threshold in milliseconds for a document of this many bytes (0 before any open). For tests. */
+  stallMs?: (documentBytes: number) => number;
+};
+
 export class EngineClient {
   private nextId = 1;
   private pending = new Map<number, Pending>();
@@ -50,11 +65,23 @@ export class EngineClient {
   private fontLoads = new Map<string, Promise<void>>();
   /** Image loads by hash: settled once the worker has the picture, or being read and sent. */
   private imageLoads = new Map<string, Promise<void>>();
+  private readonly stallMs: (documentBytes: number) => number;
+  /** The byte length of the last document sent with `open` (the stall threshold scales with it). */
+  private documentBytes = 0;
+  /** When the last response came back, or when the oldest waiting request was posted if that is later. */
+  private lastActivity = 0;
+  private stallTimer: ReturnType<typeof setTimeout> | null = null;
+  private isStalled = false;
+  /** A response to a request with an id below this doesn't clear a stall (see `simulateStall`). */
+  private stallFloor = 0;
+  private stallListeners: ((stalled: boolean) => void)[] = [];
 
   constructor(
     private readonly worker: WorkerLike,
     private readonly fetchFont: FontFetcher = fetchFontFile,
+    options: EngineClientOptions = {},
   ) {
+    this.stallMs = options.stallMs ?? defaultStallMs;
     worker.addEventListener('message', (event: MessageEvent<Response>) => this.receive(event.data));
     worker.addEventListener('error', (event: ErrorEvent | Event) => {
       const detail = 'message' in event && event.message ? `: ${event.message}` : '';
@@ -77,8 +104,35 @@ export class EngineClient {
     else this.crashListeners.push(listener);
   }
 
+  /**
+   * True while the engine has a request waiting and nothing has come back for the stall threshold
+   * (`stallMs`: 20 seconds plus 4 per megabyte of the open document): a MuPDF call that never returns, or
+   * just a very slow one. Never acted on here: the next response clears it, and a restart is the user's choice.
+   */
+  get stalled(): boolean {
+    return this.isStalled;
+  }
+
+  /** Calls `listener` whenever the engine becomes stalled or recovers (a response arrived, or it was stopped). */
+  onStall(listener: (stalled: boolean) => void): void {
+    this.stallListeners.push(listener);
+  }
+
+  /** Terminates the worker and rejects every waiting and future request with `message`. */
+  stop(message: string): void {
+    this.fail(message);
+  }
+
+  /** Marks the engine stalled until a request sent from now on is answered. For tests, which can't hang a real worker. */
+  simulateStall(): void {
+    if (this.crashed !== null) return;
+    this.stallFloor = this.nextId;
+    this.setStalled(true);
+  }
+
   /** Opens a PDF. `bytes` is transferred to the worker and unusable afterwards. */
   open(bytes: Uint8Array): Promise<OpenOutcome> {
+    this.documentBytes = bytes.byteLength;
     // The worker drops the last document's pictures when another opens.
     this.imageLoads.clear();
     return this.call<OpenOutcome>({ op: 'open', bytes }, [bytes.buffer as ArrayBuffer]);
@@ -223,14 +277,50 @@ export class EngineClient {
       } catch (err) {
         this.pending.delete(id);
         reject(new EngineError(err instanceof Error ? err.message : String(err)));
+        return;
       }
+      // A request that joins others already waiting doesn't restart the clock.
+      if (this.pending.size === 1) this.lastActivity = Date.now();
+      this.watchForStall();
     });
+  }
+
+  /** Makes sure a check is scheduled while a request waits. The check measures from `lastActivity` when it runs. */
+  private watchForStall(): void {
+    if (this.stallTimer !== null || this.crashed !== null || this.pending.size === 0 || this.isStalled) return;
+    const wait = this.stallMs(this.documentBytes) - (Date.now() - this.lastActivity);
+    this.stallTimer = setTimeout(() => {
+      this.stallTimer = null;
+      if (this.crashed !== null || this.pending.size === 0) return;
+      const idle = Date.now() - this.lastActivity;
+      if (idle >= this.stallMs(this.documentBytes)) {
+        this.stallFloor = 0;
+        this.setStalled(true);
+      } else {
+        this.watchForStall();
+      }
+    }, Math.max(0, wait));
+  }
+
+  private setStalled(stalled: boolean): void {
+    if (this.isStalled === stalled) return;
+    this.isStalled = stalled;
+    for (const listener of this.stallListeners) listener(stalled);
+  }
+
+  private clearStallTimer(): void {
+    if (this.stallTimer !== null) clearTimeout(this.stallTimer);
+    this.stallTimer = null;
   }
 
   private receive(response: Response): void {
     const pending = this.pending.get(response.id);
     if (!pending) return;
     this.pending.delete(response.id);
+    this.lastActivity = Date.now();
+    if (response.id >= this.stallFloor) this.setStalled(false);
+    if (this.pending.size === 0) this.clearStallTimer();
+    else this.watchForStall();
     if (response.ok) pending.resolve(response.value);
     else pending.reject(engineError(response.error));
     if (!response.ok && response.fatal) this.fail(response.error);
@@ -240,10 +330,12 @@ export class EngineClient {
   private fail(message: string): void {
     if (this.crashed !== null) return;
     this.crashed = message;
+    this.clearStallTimer();
     this.worker.terminate();
     const waiting = [...this.pending.values()];
     this.pending.clear();
     for (const p of waiting) p.reject(new EngineError(message));
+    this.setStalled(false);
     const listeners = this.crashListeners;
     this.crashListeners = [];
     for (const listener of listeners) listener(message);

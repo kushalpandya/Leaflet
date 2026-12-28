@@ -8,12 +8,14 @@
     ondismiss?: () => void;
     /** A button that does something about the notice. `busy` while it is doing it. */
     action?: { label: string; onclick: () => void; busy?: boolean };
+    /** Announced at once (`role="alert"`) instead of politely (`role="status"`): something is stuck. */
+    urgent?: boolean;
   };
 
-  let { message, ondismiss, action }: Props = $props();
+  let { message, ondismiss, action, urgent = false }: Props = $props();
 </script>
 
-<div class="notice" role="status">
+<div class="notice" role={urgent ? 'alert' : 'status'}>
   <p>{message}</p>
   {#if action}
     <button

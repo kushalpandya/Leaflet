@@ -3,6 +3,7 @@
   import copy from '../app/copy';
   import DropZone from './DropZone.svelte';
   import RecentList from './RecentList.svelte';
+  import Notice from '../ui/Notice.svelte';
 
   type Props = {
     /** Why the last file didn't open, shown above the drop zone. */
@@ -11,12 +12,15 @@
     dragging: boolean;
     /** A file is opening. */
     busy?: boolean;
+    /** The engine opening the file has stopped answering: say so, and offer a restart. */
+    stalled?: boolean;
+    onrestart?: () => void;
     onopen: () => void;
     /** Opens a remembered document from the list at its 1-based `page`. */
     onopenrecent: (id: string, page: number) => void;
   };
 
-  let { error, dragging, busy = false, onopen, onopenrecent }: Props = $props();
+  let { error, dragging, busy = false, stalled = false, onrestart, onopen, onopenrecent }: Props = $props();
 
   let drop = $state<HTMLDivElement | null>(null);
 
@@ -79,6 +83,12 @@
     <div class="drop" bind:this={drop}>
       <DropZone active={dragging} {busy} {onopen} />
     </div>
+
+    {#if stalled}
+      <div class="stalled">
+        <Notice urgent message={copy.engineStalled} action={{ label: copy.engineRestart, onclick: () => onrestart?.() }} />
+      </div>
+    {/if}
 
     <RecentList disabled={busy} onopen={onopenrecent} onempty={() => drop?.querySelector('button')?.focus()} />
     <p class="visually-hidden" role="status">{busy ? copy.opening : ''}</p>
@@ -329,6 +339,13 @@
 
   .drop {
     margin-top: 2rem;
+  }
+
+  .stalled {
+    box-sizing: border-box;
+    max-width: 28rem;
+    margin: 1rem auto 0;
+    text-align: left;
   }
 
   @media (min-width: 768px) {

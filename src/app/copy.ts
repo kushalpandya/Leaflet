@@ -64,6 +64,9 @@ const copy = {
   passwordCancel: 'Cancel',
   errorNotPdf: "This file isn't a PDF Leaflet can open.",
   errorEngine: "Leaflet's PDF engine stopped. Open the file again.",
+  engineStalled: "The PDF engine isn't responding. You can keep waiting, or restart it.",
+  engineRestart: 'Restart engine',
+  confirmRestartUnsaved: "Restarting the engine closes this document, and changes that couldn't be kept on this device will be lost. Restart anyway?",
   errorNotOnDevice: "That document isn't on this device anymore. Open it again.",
   errorStorageBusy: 'Another Leaflet tab is holding up storage. Close other Leaflet tabs, then reload.',
   errorXfa:

@@ -25,6 +25,11 @@ class ImageCache {
     this.#put(p.hash, new Blob([p.bytes.slice()], { type: p.type }));
   }
 
+  /** Keeps a picture's Blob itself in memory (a picture carried over from the last open of the same document). */
+  addBlob(hash: string, blob: Blob): void {
+    if (!this.#blobs.has(hash)) this.#put(hash, blob);
+  }
+
   #put(hash: string, blob: Blob): void {
     this.#blobs.set(hash, blob);
     this.#urls.set(hash, URL.createObjectURL(blob));

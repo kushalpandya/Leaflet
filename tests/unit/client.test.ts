@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { EngineClient, EngineError, type WorkerLike } from '../../src/engine/client';
 import type { Request, Response } from '../../src/engine/protocol';
 import type { ImageObject, RenderedPage, TextObject } from '../../src/engine/types';
@@ -425,4 +425,146 @@ test('save sends form values and the flatten flag, and sends neither when not gi
   void client.save([]);
   expect(worker.posted[0].message).toMatchObject({ op: 'save', objects: [], fields, flatten: true });
   expect(worker.posted[1].message).toEqual({ id: worker.posted[1].message.id, op: 'save', objects: [] });
+});
+
+describe('stall watch', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  /** A client that reports every change of its stalled state. */
+  function watched(options?: ConstructorParameters<typeof EngineClient>[2]) {
+    const worker = new FakeWorker();
+    const client = new EngineClient(worker, undefined, options);
+    const changes: boolean[] = [];
+    client.onStall((stalled) => changes.push(stalled));
+    return { worker, client, changes };
+  }
+
+  test('stalls after stallMs of silence while a request is waiting', () => {
+    const { client, changes } = watched({ stallMs: () => 1000 });
+    void client.render(0, 1).catch(() => {});
+    vi.advanceTimersByTime(999);
+    expect(client.stalled).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(client.stalled).toBe(true);
+    expect(changes).toEqual([true]);
+  });
+
+  test('is not stalled while idle, however long', () => {
+    const { client, changes } = watched({ stallMs: () => 1000 });
+    vi.advanceTimersByTime(60_000);
+    expect(client.stalled).toBe(false);
+    expect(changes).toEqual([]);
+  });
+
+  test('a response clears the stall and the clock restarts for what still waits', async () => {
+    const { worker, client, changes } = watched({ stallMs: () => 1000 });
+    const first = client.render(0, 1);
+    void client.render(1, 1).catch(() => {});
+    vi.advanceTimersByTime(1000);
+    expect(client.stalled).toBe(true);
+    worker.reply({ id: worker.posted[0].message.id, ok: true, value: page(0) });
+    await first;
+    expect(client.stalled).toBe(false);
+    // The second request still waits: silence from the response on counts again.
+    vi.advanceTimersByTime(999);
+    expect(client.stalled).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(client.stalled).toBe(true);
+    expect(changes).toEqual([true, false, true]);
+  });
+
+  test('a response before the threshold keeps it from stalling, and idle afterwards never stalls', async () => {
+    const { worker, client, changes } = watched({ stallMs: () => 1000 });
+    const result = client.render(0, 1);
+    vi.advanceTimersByTime(900);
+    worker.reply({ id: worker.posted[0].message.id, ok: true, value: page(0) });
+    await result;
+    vi.advanceTimersByTime(60_000);
+    expect(client.stalled).toBe(false);
+    expect(changes).toEqual([]);
+  });
+
+  test('a request sent while others wait does not restart the clock', () => {
+    const { client } = watched({ stallMs: () => 1000 });
+    void client.render(0, 1).catch(() => {});
+    vi.advanceTimersByTime(600);
+    void client.render(1, 1).catch(() => {});
+    vi.advanceTimersByTime(400);
+    expect(client.stalled).toBe(true);
+  });
+
+  test('the threshold scales with the size of the open document', () => {
+    const sizes: number[] = [];
+    const { client } = watched({
+      stallMs: (bytes) => {
+        sizes.push(bytes);
+        return 1000 + bytes;
+      },
+    });
+    void client.open(new Uint8Array(5000)).catch(() => {});
+    vi.advanceTimersByTime(5999);
+    expect(client.stalled).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(client.stalled).toBe(true);
+    expect(sizes).toContain(5000);
+  });
+
+  test('the default threshold is 20 seconds plus 4 per megabyte', () => {
+    const { client } = watched();
+    void client.open(new Uint8Array(10 * 1024 * 1024)).catch(() => {});
+    vi.advanceTimersByTime(60_000 - 1);
+    expect(client.stalled).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(client.stalled).toBe(true);
+    const fresh = watched();
+    void fresh.client.render(0, 1).catch(() => {});
+    vi.advanceTimersByTime(19_999);
+    expect(fresh.client.stalled).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(fresh.client.stalled).toBe(true);
+  });
+
+  test('stop terminates the worker, rejects everything waiting and ends the watch', async () => {
+    const { worker, client, changes } = watched({ stallMs: () => 1000 });
+    const crashes: string[] = [];
+    client.onCrash((m) => crashes.push(m));
+    const waiting = client.render(0, 1);
+    vi.advanceTimersByTime(1000);
+    expect(client.stalled).toBe(true);
+    client.stop('restarted');
+    await expect(waiting).rejects.toThrow('restarted');
+    expect(worker.terminated).toBe(true);
+    expect(client.alive).toBe(false);
+    expect(client.stalled).toBe(false);
+    expect(changes).toEqual([true, false]);
+    expect(crashes).toEqual(['restarted']);
+    await expect(client.render(1, 1)).rejects.toBeInstanceOf(EngineError);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  test('a crash while waiting clears the timer', async () => {
+    const { worker, client } = watched({ stallMs: () => 1000 });
+    const waiting = client.render(0, 1);
+    worker.emit('error', new Event('error'));
+    await expect(waiting).rejects.toBeInstanceOf(EngineError);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(client.stalled).toBe(false);
+  });
+
+  test('simulateStall holds until a request sent afterwards is answered', async () => {
+    const { worker, client, changes } = watched({ stallMs: () => 1000 });
+    const before = client.render(0, 1);
+    client.simulateStall();
+    expect(client.stalled).toBe(true);
+    // A reply to something asked before doesn't clear a simulated stall.
+    worker.reply({ id: worker.posted[0].message.id, ok: true, value: page(0) });
+    await before;
+    expect(client.stalled).toBe(true);
+    const after = client.render(1, 1);
+    worker.reply({ id: worker.posted[1].message.id, ok: true, value: page(1) });
+    await after;
+    expect(client.stalled).toBe(false);
+    expect(changes).toEqual([true, false]);
+  });
 });

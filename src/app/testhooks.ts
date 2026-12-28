@@ -29,6 +29,8 @@ export type LeafletTestHooks = {
   editsUnreadable(): boolean;
   /** Another tab is holding up storage (an open blocked past its wait): every storage call fails at once. */
   storageBusy(): boolean;
+  /** Marks the current engine stalled, as if a request had gone unanswered for its threshold (until a later request is answered). */
+  stallEngine(): void;
   /** What the update prompt's Reload does before reloading: stores the edits; false when it can't. */
   prepareForUpdate(): Promise<boolean>;
   /** Prepares an image as placing one does (orientation applied, metadata gone, 2400 px at most). */
@@ -82,6 +84,7 @@ export function installTestHooks(): void {
     storageStale: () => session.storageStale,
     editsUnreadable: () => session.editsUnreadable,
     storageBusy,
+    stallEngine: () => session.simulateEngineStall(),
     prepareForUpdate: () => session.prepareForUpdate(),
     prepare: async (file) => forTest(await prepareImage(file)),
     prepareSignaturePhoto: async (file) => {
