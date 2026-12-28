@@ -336,6 +336,175 @@ test('a document with only form values saves them', async ({ page }) => {
   }
 });
 
+// Save and flatten form: a separate copy with the answers locked in.
+
+const bar = (page: Page) => page.getByRole('toolbar', { name: 'Document toolbar' });
+const saveOptions = (page: Page) => bar(page).getByRole('button', { name: 'Save options', exact: true });
+const flattenItem = (page: Page) => page.getByRole('menuitem', { name: 'Save and flatten form', exact: true });
+const savedCount = (page: Page) => page.evaluate(() => (window as unknown as { __saved: Blob[] }).__saved.length);
+const dirty = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __leafletTest: { dirty(): boolean } }).__leafletTest.dirty());
+
+/** The name and bytes of the newest captured save. */
+async function lastSaved(page: Page): Promise<{ name: string; bytes: Uint8Array }> {
+  const saved = await page.evaluate(async () => {
+    const all = (window as unknown as { __saved: File[] }).__saved;
+    const file = all[all.length - 1];
+    return { name: file.name, bytes: [...new Uint8Array(await file.arrayBuffer())] };
+  });
+  return { name: saved.name, bytes: new Uint8Array(saved.bytes) };
+}
+
+/** Picks Save and flatten form and waits for the copy `count + 1`. */
+async function flatten(page: Page, count: number): Promise<{ name: string; bytes: Uint8Array }> {
+  await saveOptions(page).click();
+  await flattenItem(page).click();
+  await expect.poll(() => savedCount(page)).toBe(count + 1);
+  return lastSaved(page);
+}
+
+function textOf(bytes: Uint8Array): string {
+  const doc = new PDFDocument(bytes);
+  let out = '';
+  try {
+    for (let i = 0; i < doc.countPages(); i++) {
+      const p = doc.loadPage(i);
+      const stext = p.toStructuredText('preserve-whitespace');
+      try {
+        stext.walk({ onChar: (c) => (out += c) });
+      } finally {
+        stext.destroy();
+        p.destroy();
+      }
+    }
+  } finally {
+    doc.destroy();
+  }
+  return out;
+}
+
+test('Save and flatten form saves a copy with the answers locked in and changes nothing else', async ({ page }) => {
+  await openForm(page);
+  await control(page, 'name').fill('Ada Lovelace');
+  const before = await dirty(page);
+  expect(before).toBe(true);
+  const { name, bytes } = await flatten(page, 0);
+  expect(name).toBe('form (flattened).pdf');
+  const doc = PDFDocument.openDocument(Buffer.from(bytes), 'application/pdf') as PDFDocument;
+  try {
+    expect(doc.getTrailer().get('Root').get('AcroForm').isNull()).toBe(true);
+  } finally {
+    doc.destroy();
+  }
+  expect(textOf(bytes)).toContain('Ada Lovelace');
+  // The open document is as it was: still dirty, named as before, fields still fillable with their values.
+  expect(await dirty(page)).toBe(true);
+  await expect(bar(page).getByText('form.pdf', { exact: true })).toBeVisible();
+  await expect(control(page, 'name')).toHaveValue('Ada Lovelace');
+  await expect(bar(page).getByRole('button', { name: 'Save', exact: true })).not.toHaveAttribute('aria-busy', 'true');
+  // A normal save afterwards still writes the fillable file under the open name.
+  const saved = await savedBytes(page);
+  expect((await lastSaved(page)).name).toBe('form.pdf');
+  const fillable = PDFDocument.openDocument(Buffer.from(saved), 'application/pdf') as PDFDocument;
+  try {
+    expect(fillable.getTrailer().get('Root').get('AcroForm').isDictionary()).toBe(true);
+  } finally {
+    fillable.destroy();
+  }
+});
+
+test('flattening after a save leaves the document saved', async ({ page }) => {
+  await openForm(page);
+  await control(page, 'name').fill('Ada Lovelace');
+  await savedBytes(page);
+  await expect.poll(() => dirty(page)).toBe(false);
+  await flatten(page, 1);
+  expect(await dirty(page)).toBe(false);
+});
+
+test('the Save options menu opens from the keyboard, closes with Escape and keeps keys to itself', async ({ page }, info) => {
+  test.skip(isTouch(info), 'keyboard');
+  await openForm(page);
+  await saveOptions(page).focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('menu', { name: 'Save options' })).toBeVisible();
+  await expect(flattenItem(page)).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('menu', { name: 'Save options' })).toHaveCount(0);
+  await expect(saveOptions(page)).toBeFocused();
+  await expect(saveOptions(page)).toHaveAttribute('aria-expanded', 'false');
+  // Enter on the item saves the copy.
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => savedCount(page)).toBe(1);
+  expect((await lastSaved(page)).name).toBe('form (flattened).pdf');
+});
+
+test('the Save options button is a 44 px square joined to Save', async ({ page }) => {
+  await openForm(page);
+  const options = (await saveOptions(page).boundingBox())!;
+  const save = (await bar(page).getByRole('button', { name: 'Save', exact: true }).boundingBox())!;
+  expect(options.width).toBeGreaterThanOrEqual(43.9);
+  expect(options.height).toBeGreaterThanOrEqual(43.9);
+  expect(Math.abs(options.x - (save.x + save.width))).toBeLessThanOrEqual(1);
+});
+
+test('a document without fields has no Save options button', async ({ page }) => {
+  await openFixture(page, 'plain.pdf');
+  await expect(bar(page).getByRole('button', { name: 'Save', exact: true })).toBeVisible();
+  await expect(saveOptions(page)).toHaveCount(0);
+});
+
+test('a flattened copy with a redaction box asks first, and Cancel saves nothing', async ({ page }, info) => {
+  await openForm(page);
+  await control(page, 'name').fill('Ada Lovelace');
+  await bar(page).getByRole('button', { name: 'Redact', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Redact', exact: true }).click();
+  const rect = (await page.locator('[data-page="0"]').boundingBox())!;
+  const scale = Number(await page.locator('[data-page="0"] [data-scale]').getAttribute('data-scale'));
+  const at = { x: rect.x + 500 * scale, y: rect.y + 190 * scale };
+  if (isTouch(info)) await page.touchscreen.tap(at.x, at.y);
+  else await page.mouse.click(at.x, at.y);
+  await expect(page.locator('[data-item-type="redact"]')).toHaveCount(1);
+  const dialog = page.getByRole('dialog', { name: 'Save with redactions?' });
+
+  await saveOptions(page).click();
+  await flattenItem(page).click();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await savedCount(page)).toBe(0);
+
+  await saveOptions(page).click();
+  await flattenItem(page).click();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect.poll(() => savedCount(page)).toBe(1);
+  const { name, bytes } = await lastSaved(page);
+  expect(name).toBe('form (flattened).pdf');
+  const doc = PDFDocument.openDocument(Buffer.from(bytes), 'application/pdf') as PDFDocument;
+  try {
+    expect(doc.getTrailer().get('Root').get('AcroForm').isNull()).toBe(true);
+  } finally {
+    doc.destroy();
+  }
+  expect(textOf(bytes)).toContain('Ada Lovelace');
+});
+
+test('on a narrow phone the file name keeps room beside Save options', async ({ page }, info) => {
+  test.skip(!isTouch(info) || page.viewportSize()!.width >= 768, 'phones');
+  await page.setViewportSize({ width: 360, height: 740 });
+  await openForm(page);
+  await expect(saveOptions(page)).toBeVisible();
+  const name = (await bar(page).locator('.name').boundingBox())!;
+  expect(name.width).toBeGreaterThanOrEqual(40);
+  const options = (await saveOptions(page).boundingBox())!;
+  expect(options.x + options.width).toBeLessThanOrEqual(360);
+  const noScroll = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+  expect(noScroll).toBe(true);
+});
+
 test('the notice for a hybrid form shows', async ({ page }) => {
   await openForm(page, 'form-hybrid.pdf');
   await expect(page.getByText('This form also has an Adobe-only version (XFA).')).toBeVisible();

@@ -16,6 +16,7 @@ export type SaveStrategy = 'overwrite' | 'share' | 'download';
 
 const UNLOCKED_SUFFIX = ' (unlocked)';
 const COPY_SUFFIX = ' (copy)';
+const FLATTENED_SUFFIX = ' (flattened)';
 
 /** How long a download's object URL is kept; some browsers start reading it after the click returns. */
 const REVOKE_DELAY_MS = 10_000;
@@ -35,6 +36,11 @@ export function unlockedName(name: string): string {
 /** The name for a copy saved beside a signed or repaired original: `report.pdf` becomes `report (copy).pdf`. */
 export function copyName(name: string): string {
   return withSuffix(name, COPY_SUFFIX);
+}
+
+/** The name for a copy of a form with its answers locked in: `report.pdf` becomes `report (flattened).pdf`. */
+export function flattenedName(name: string): string {
+  return withSuffix(name, FLATTENED_SUFFIX);
 }
 
 function withSuffix(name: string, suffix: string): string {

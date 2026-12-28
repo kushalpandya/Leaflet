@@ -7,6 +7,7 @@
   import RedactMenu from '../edit/RedactMenu.svelte';
   import ShapesMenu from '../edit/ShapesMenu.svelte';
   import type { MarkupKind, RedactKind } from '../engine/types';
+  import SaveMenu from './SaveMenu.svelte';
   import { ZOOM_MAX, ZOOM_MIN, zoomInStep, zoomOutStep } from '../viewer/layout';
 
   type Props = {
@@ -16,6 +17,10 @@
     saving: boolean;
     zoom: number;
     onsave: () => void;
+    /** The open document has fillable fields: Save options offers a flattened copy. */
+    hasFields?: boolean;
+    /** Save and flatten form was picked. */
+    onsaveflattened?: () => void;
     onfit: () => void;
     /** Returns to the landing page; the document stays in recent documents. */
     onclose: () => void;
@@ -43,6 +48,8 @@
     saving,
     zoom = $bindable(1),
     onsave,
+    hasFields = false,
+    onsaveflattened = () => {},
     onfit,
     onclose,
     tool,
@@ -78,7 +85,7 @@
   screens: the close button, file name, zoom group and Save stay on top, and the tools move to a bar
   fixed to the bottom of the window.
 -->
-<div class="editor-bar" role="toolbar" aria-label={copy.editorBarLabel}>
+<div class={['editor-bar', { 'has-fields': hasFields }]} role="toolbar" aria-label={copy.editorBarLabel}>
   <button type="button" class="icon close" aria-label={copy.backToStart} title={copy.backToStart} onclick={onclose}>
     <svg class="mark" viewBox="0 0 512 512" width="30" height="30" aria-hidden="true" focusable="false">
       <rect class="tile" width="512" height="512" rx="112" />
@@ -237,9 +244,18 @@
     </button>
   </div>
 
-  <button type="button" class="save" aria-disabled={saving} aria-busy={saving} onclick={() => !saving && onsave()}>
-    {copy.saveButton}
-  </button>
+  <div class="save-group">
+    <button
+      type="button"
+      class={['save', { joined: hasFields }]}
+      aria-disabled={saving}
+      aria-busy={saving}
+      onclick={() => !saving && onsave()}
+    >
+      {copy.saveButton}
+    </button>
+    {#if hasFields}<SaveMenu {saving} onsaveflattened={onsaveflattened} />{/if}
+  </div>
 </div>
 
 <style>
@@ -439,6 +455,17 @@
     color: var(--muted);
   }
 
+  /* Save, and when the document has fields the Save options button joined to it. */
+  .save-group {
+    flex: none;
+    display: flex;
+    align-items: center;
+  }
+
+  .save.joined {
+    border-radius: 999px 0 0 999px;
+  }
+
   .save {
     flex: none;
     min-width: 44px;
@@ -480,6 +507,15 @@
 
     .save {
       padding: 0 1rem;
+    }
+
+    /* Save options takes 44 px more: tighter gaps and a narrower Save keep the name's room (about 47 px at 360). */
+    .has-fields {
+      gap: 0.25rem;
+    }
+
+    .has-fields .save {
+      padding: 0 0.75rem;
     }
   }
 

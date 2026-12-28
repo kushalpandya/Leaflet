@@ -33,13 +33,14 @@
   let fileInput = $state<HTMLInputElement | null>(null);
 
   /** The warning before a save that applies redactions is open, with how many added items the boxes cut. */
-  let warning = $state<{ cut: number } | null>(null);
+  let warning = $state<{ cut: number; flatten: boolean } | null>(null);
 
-  // Saving applies every Redact and Whiteout to the saved file for good, so each such save asks first.
-  function save() {
+  // Saving applies every Redact and Whiteout to the saved file for good, so each such save asks first,
+  // a flattened copy too. The warning's Save runs the save that asked.
+  function save(flatten = false) {
     const { boxes, cut } = session.removals();
-    if (boxes > 0) warning = { cut };
-    else void session.save();
+    if (boxes > 0) warning = { cut, flatten };
+    else void (flatten ? session.saveFlattened() : session.save());
   }
 
   // Leaving the document (Back, Forward) closes the warning.
@@ -212,7 +213,9 @@
       name={current.name}
       saving={session.saving}
       bind:zoom
-      onsave={save}
+      onsave={() => save()}
+      hasFields={session.fields.length > 0}
+      onsaveflattened={() => save(true)}
       onfit={() => viewer?.fitWidth()}
       onclose={() => void leave()}
       tool={editor.tool}
@@ -301,7 +304,7 @@
       cut={warning.cut}
       onconfirm={() => {
         // From the Save button's own click, so the file picker and share sheet still have their gesture.
-        void session.save();
+        void (warning?.flatten ? session.saveFlattened() : session.save());
         void closeWarning();
       }}
       oncancel={() => void closeWarning()}

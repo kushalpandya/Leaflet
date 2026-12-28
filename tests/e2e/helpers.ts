@@ -80,7 +80,7 @@ export async function captureSaves(page: Page): Promise<void> {
 /** Presses Save and returns the saved file's bytes (needs captureSaves). */
 export async function savedBytes(page: Page): Promise<Uint8Array> {
   const count = await page.evaluate(() => (window as unknown as { __saved: Blob[] }).__saved.length);
-  await page.getByRole('button', { name: 'Save' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as unknown as { __saved: Blob[] }).__saved.length)).toBe(count + 1);
   const bytes = await page.evaluate(async () => {
     const saved = (window as unknown as { __saved: Blob[] }).__saved;

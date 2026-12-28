@@ -53,6 +53,8 @@ const copy = {
     'Edit PDFs in your browser for free. Your files never leave your device: no uploads, no account, no limits. Works offline.',
   openButton: 'Open PDF',
   saveButton: 'Save',
+  saveOptions: 'Save options',
+  saveFlattened: 'Save and flatten form',
   sourceLink: 'Source code',
   passwordTitle: 'This PDF is password protected',
   passwordBody: 'Enter the password to open it. The password never leaves this device.',

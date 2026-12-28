@@ -16,6 +16,7 @@ import {
   canWriteHandle,
   chooseSaveStrategy,
   copyName,
+  flattenedName,
   isTouchApple,
   saveFile,
   unlockedName,
@@ -514,6 +515,38 @@ class Session {
       });
     }
     return done;
+  }
+
+  /**
+   * Saves a copy of the form with its answers locked in (`report (flattened).pdf`): the fields are
+   * baked into the pages. Always a new file, never over the open one, and nothing else changes: no
+   * stored entry, no saved revision, no file handle, no name. The document stays fillable.
+   */
+  async saveFlattened(): Promise<void> {
+    const state = this.#state;
+    const engine = this.#engine;
+    if (state.kind !== 'ready' || !engine || this.#savingDocId === state.docId) return;
+    const { docId } = state;
+    const isCurrent = () => this.#state.kind === 'ready' && this.#state.docId === docId;
+    const model = this.#edits;
+    this.#savingDocId = docId;
+    this.#saveError = null;
+    try {
+      const strategy = chooseSaveStrategy({
+        hasFileHandle: false,
+        canWriteHandle: false,
+        canShareFiles: canShareFiles(),
+        isTouchApple: isTouchApple(),
+      });
+      const bytes = await engine.save([...model.objects], (hash) => images.bytes(hash), { fields: [...model.fields], flatten: true });
+      // Another file was opened meanwhile; these bytes may belong to either, so drop them.
+      if (!isCurrent()) return;
+      await saveFile(bytes, flattenedName(state.name), strategy);
+    } catch (err) {
+      if (isCurrent()) this.#saveError = err instanceof EngineError && err.code === 'missing-image' ? copy.errorImageMissing : copy.saveFailed;
+    } finally {
+      if (this.#savingDocId === docId) this.#savingDocId = null;
+    }
   }
 
   async #saveNow(): Promise<void> {
