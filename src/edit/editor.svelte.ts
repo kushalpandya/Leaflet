@@ -2,11 +2,13 @@
 // What the user is doing with the open document's objects: the active tool, the selected object,
 // the text box being typed in and the style of the last styled box. One per tab; reset whenever another
 // document opens.
-import type { MarkupKind, PenObject, ShapeKind, TextObject } from '../engine/types';
-import { layoutText, type Layout, type TextStyle } from '../text/layout';
+import { commentHeight } from '../engine/objects';
+import { BUBBLE_FILL, BUBBLE_PAD } from '../engine/shapes';
+import type { CommentObject, MarkupKind, PenObject, ShapeKind, TextObject } from '../engine/types';
+import { drawableText, layoutText, type Layout, type TextStyle } from '../text/layout';
 import { DEFAULT_TEXT } from './model.svelte';
 
-export type Tool = 'select' | 'text' | 'shape' | 'pen' | 'highlighter' | 'markup';
+export type Tool = 'select' | 'text' | 'shape' | 'pen' | 'highlighter' | 'markup' | 'comment';
 
 /** What the Shapes tool draws: a box shape, or a line with or without an arrow head. */
 export type ShapeTool = ShapeKind | 'line' | 'arrow';
@@ -61,6 +63,8 @@ class Editor {
   lastHighlightColor = $state('#FFE45C');
   /** The colour of the next underline or strike-out, kept the same way. */
   lastLineMarkColor = $state('#B3261E');
+  /** The fill of the next comment's bubble: set by recolouring a bubble; kept in memory for the open document only. */
+  lastBubbleFill = $state(BUBBLE_FILL);
   /**
    * The pen or highlighter object the next stroke may join: the one the last stroke made or grew. It
    * only counts while the model still holds this very object (identity), so moving, resizing, restyling
@@ -101,6 +105,7 @@ class Editor {
     this.markupKind = 'highlight';
     this.lastHighlightColor = '#FFE45C';
     this.lastLineMarkColor = '#B3261E';
+    this.lastBubbleFill = BUBBLE_FILL;
     this.penGroup = null;
     this.#commit = null;
   }
@@ -121,17 +126,27 @@ class Editor {
 
 export const editor = new Editor();
 
-const layouts = new WeakMap<TextObject, Layout>();
+const layouts = new WeakMap<TextObject | CommentObject, Layout>();
 
 /**
- * The layout of a text box, shared by the overlay and the notices. Objects are never mutated (a
- * change replaces them), so the layout is kept per object.
+ * The layout of a text box or a comment's text, shared by the overlay and the notices. A comment's text
+ * wraps inside its bubble's padding. Objects are never mutated (a change replaces them), so the layout is
+ * kept per object.
  */
-export function layoutFor(obj: TextObject): Layout {
+export function layoutFor(obj: TextObject | CommentObject): Layout {
   let layout = layouts.get(obj);
   if (!layout) {
-    layout = layoutText(obj.text, obj.style, obj.width);
+    layout = layoutText(obj.text, obj.style, obj.type === 'comment' ? obj.width - 2 * BUBBLE_PAD : obj.width);
     layouts.set(obj, layout);
   }
   return layout;
+}
+
+/** The size a text box or a comment's bubble takes on its page, in points: what must stay on the page. */
+export function outerSize(obj: TextObject | CommentObject): { width: number; height: number } {
+  const layout = layoutFor(obj);
+  if (obj.type !== 'comment') return { width: layout.width, height: layout.height };
+  // As the save sees it: text with nothing to draw (white space only) is a single empty line.
+  const blank = drawableText(obj.text).replace(/[\r\n]/g, '') === '';
+  return { width: obj.width, height: commentHeight(obj, blank ? null : layout) };
 }

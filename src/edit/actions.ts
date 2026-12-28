@@ -2,14 +2,16 @@
 // What the Text tool, the boxes, the format row and the keyboard do to the open document's
 // objects. Every change goes through the session's edit model, so it can be undone and is stored.
 import { session } from '../app/session.svelte';
-import { clampItem, clampLine, dragBox, dragLine, fitItemSize, normalizeRotation, resizeFromCorner, type Corner } from '../engine/geometry';
+import { clampItem, clampLine, dragBox, dragLine, fitItemSize, normalizeRotation, placeBubble, resizeFromCorner, type Corner } from '../engine/geometry';
 import { INK_COLOURS } from '../engine/ink';
 import { MARKUP_QUADS_MAX, selectQuads, wordQuads } from '../engine/markup';
 import { POINTS_MAX, SIZE_MAX, SIZE_MIN } from '../engine/objects';
 import { canJoin, growPen, limitPoints, penGeometry, thinStroke, type ViewStroke } from '../engine/pen';
+import { BUBBLE_PAD, COMMENT_WIDTH } from '../engine/shapes';
 import {
   isItem,
   isLine,
+  type CommentObject,
   type ItemObject,
   type LineObject,
   type MarkupKind,
@@ -27,7 +29,7 @@ import { prepareImage, prepareSignaturePhoto, type PreparedImage } from '../imag
 import { newDocId } from '../recents/address';
 import { getImage, putImage, rememberSignature, forgetSignature, type RememberedSignature } from '../recents/store';
 import { inputText, layoutText, type TextStyle } from '../text/layout';
-import { editor, layoutFor, typingKey, type Tool } from './editor.svelte';
+import { editor, outerSize, typingKey, type Tool } from './editor.svelte';
 import { newTextObject } from './model.svelte';
 
 // Defined in engine/objects.ts, which the worker can import; the format row imports them from here.
@@ -38,10 +40,10 @@ export function objectById(id: string | null): PageObject | undefined {
   return id === null ? undefined : session.edits.objects.find((o) => o.id === id);
 }
 
-/** The text box with `id` in the open document, or undefined (also for an object of another type). */
-function textById(id: string | null): TextObject | undefined {
+/** The text box or comment with `id` in the open document, or undefined. Both are typed in and styled alike. */
+function textualById(id: string | null): TextObject | CommentObject | undefined {
   const obj = objectById(id);
-  return obj?.type === 'text' ? obj : undefined;
+  return obj && (obj.type === 'text' || obj.type === 'comment') ? obj : undefined;
 }
 
 /** The item with `id` in the open document (an image or ink), or undefined. */
@@ -61,11 +63,11 @@ function pageOf(obj: PageObject): { width: number; height: number } {
   return pageSize(obj.page) ?? { width: Infinity, height: Infinity };
 }
 
-/** `x, y` moved as little as possible to keep the box on its page (top-left first when it is larger). */
-export function clampToPage(obj: TextObject, x: number, y: number, width = layoutFor(obj).width): { x: number; y: number } {
+/** `x, y` moved as little as possible to keep the box (or a comment's bubble) on its page (top-left first when it is larger). */
+export function clampToPage(obj: TextObject | CommentObject, x: number, y: number, width = outerSize(obj).width): { x: number; y: number } {
   const page = pageSize(obj.page);
   if (!page) return { x, y };
-  const height = layoutFor(obj).height;
+  const { height } = outerSize(obj);
   return {
     x: Math.max(0, Math.min(x, page.width - width)),
     y: Math.max(0, Math.min(y, page.height - height)),
@@ -77,9 +79,19 @@ export function clampToPage(obj: TextObject, x: number, y: number, width = layou
  * the page's right edge gets a fixed width up to that edge, so its text wraps; one wider than the page
  * moves left; one running past the bottom moves up as far as the top allows.
  */
-export function fitOnPage(obj: TextObject): Pick<TextObject, 'x' | 'y' | 'width'> {
+export function fitOnPage(obj: CommentObject): Pick<CommentObject, 'x' | 'y' | 'width'>;
+export function fitOnPage(obj: TextObject): Pick<TextObject, 'x' | 'y' | 'width'>;
+export function fitOnPage(obj: TextObject | CommentObject): Pick<TextObject, 'x' | 'y' | 'width'>;
+export function fitOnPage(obj: TextObject | CommentObject): Pick<TextObject, 'x' | 'y' | 'width'> {
   const page = pageSize(obj.page);
   if (!page) return { x: obj.x, y: obj.y, width: obj.width };
+  if (obj.type === 'comment') {
+    // A bubble keeps its width (a bigger size may need more: the text must fit inside the padding) and moves
+    // back onto the page instead; its height follows its text and a taller bubble moves up as far as the top allows.
+    const width = Math.max(obj.style.size + 2 * BUBBLE_PAD, Math.min(obj.width, page.width));
+    const height = outerSize({ ...obj, width }).height;
+    return { x: Math.max(0, Math.min(obj.x, page.width - width)), y: Math.max(0, Math.min(obj.y, page.height - height)), width };
+  }
   const x = Math.max(0, Math.min(obj.x, page.width));
   const room = page.width - x;
   let width = obj.width === null ? null : Math.min(obj.width, page.width);
@@ -104,6 +116,60 @@ export function placeText(page: number, x: number, y: number): string {
   editor.editing = placed.id;
   if (!editor.keepTool) editor.setTool('select');
   return placed.id;
+}
+
+/**
+ * Places a new empty comment on `page` with its tail pointing at `x, y` (kept on the page): the bubble above and
+ * right of the tip, or below and left where the page has no room (`placeBubble`), `COMMENT_WIDTH` wide (the page's
+ * width if narrower), in the style and colour of the last styled box and the last bubble fill. It is selected and
+ * typed in, and the tool returns to Select unless it was kept. Returns its id, or null with no such page.
+ */
+export function placeComment(page: number, x: number, y: number): string | null {
+  const size = pageSize(page);
+  if (!size) return null;
+  endEditing();
+  const { style, color } = editor.lastStyle;
+  const tip = { x: Math.max(0, Math.min(x, size.width)), y: Math.max(0, Math.min(y, size.height)) };
+  const base: CommentObject = {
+    id: newDocId(),
+    type: 'comment',
+    page,
+    x: 0,
+    y: 0,
+    width: Math.max(style.size + 2 * BUBBLE_PAD, Math.min(COMMENT_WIDTH, size.width)),
+    text: '',
+    style: { ...style },
+    color,
+    fill: editor.lastBubbleFill,
+    tailX: tip.x,
+    tailY: tip.y,
+  };
+  const placed = { ...base, ...placeBubble(tip, outerSize(base), size) };
+  session.edits.add(placed, typingKey(placed.id));
+  editor.selected = placed.id;
+  editor.editing = placed.id;
+  if (!editor.keepTool) editor.setTool('select');
+  return placed.id;
+}
+
+/** Moves comment `id`'s tail tip to `x, y` (kept on its page). The bubble stays. `mergeKey` names one drag. */
+export function moveTail(id: string, x: number, y: number, mergeKey: string): void {
+  const obj = objectById(id);
+  if (!obj || obj.type !== 'comment') return;
+  const size = pageOf(obj);
+  session.edits.update(id, { tailX: Math.max(0, Math.min(x, size.width)), tailY: Math.max(0, Math.min(y, size.height)) }, mergeKey);
+}
+
+/**
+ * Sets the selected comment's bubble colour: one step to undo per call (a run with the same `mergeKey`, a drag in
+ * the custom colour picker, is one). What changed becomes the fill new comments take; a pick that leaves it as it
+ * was changes nothing, that fill included. Anything else selected: nothing happens.
+ */
+export function setBubbleFill(color: string, mergeKey?: string): void {
+  const obj = objectById(editor.selected);
+  if (!obj || obj.type !== 'comment' || color === obj.fill) return;
+  if (!session.edits.update(obj.id, { fill: color }, mergeKey && `${mergeKey}:${obj.id}`)) return;
+  editor.lastBubbleFill = color;
 }
 
 /** `item`'s `x, y` moved the least that keeps its rotated bounds on its page (see `clampItem`). */
@@ -561,7 +627,7 @@ export function endEditing(): void {
   if (id === null) return;
   editor.commit();
   editor.editing = null;
-  const obj = textById(id);
+  const obj = textualById(id);
   if (obj && obj.text.trim() === '') {
     session.edits.remove(id, typingKey(id));
     if (editor.selected === id) editor.selected = null;
@@ -571,7 +637,7 @@ export function endEditing(): void {
 
 /** Replaces the typed text of `id` (one step per editing session). */
 export function setText(id: string, text: string): void {
-  const obj = textById(id);
+  const obj = textualById(id);
   if (!obj) return;
   session.edits.update(id, { text, ...fitOnPage({ ...obj, text: inputText(text) }) }, typingKey(id));
 }
@@ -581,7 +647,7 @@ export function setText(id: string, text: string): void {
  * from then on. `mergeKey` groups a run of changes (typing a size, dragging the colour picker).
  */
 export function setStyle(patch: Partial<TextStyle>, mergeKey?: string): void {
-  const obj = textById(editor.selected);
+  const obj = textualById(editor.selected);
   if (!obj) return;
   const style = { ...obj.style, ...patch };
   if (style.size < SIZE_MIN || style.size > SIZE_MAX || !Number.isFinite(style.size)) return;
@@ -591,7 +657,7 @@ export function setStyle(patch: Partial<TextStyle>, mergeKey?: string): void {
 
 /** Underlines the selected box, or stops underlining it (Cmd+U or Ctrl+U, also while typing). */
 export function toggleUnderline(): boolean {
-  const obj = textById(editor.selected);
+  const obj = textualById(editor.selected);
   if (!obj) return false;
   setStyle({ underline: !obj.style.underline });
   return true;
@@ -599,7 +665,7 @@ export function toggleUnderline(): boolean {
 
 /** Colours the selected box (nothing selected: nothing happens), and new boxes take that colour. */
 export function setColor(color: string, mergeKey?: string): void {
-  const obj = textById(editor.selected);
+  const obj = textualById(editor.selected);
   if (!obj) return;
   session.edits.update(obj.id, { color }, mergeKey && `${mergeKey}:${obj.id}`);
   editor.lastStyle = { style: { ...obj.style }, color };
@@ -618,8 +684,8 @@ export function nudge(dx: number, dy: number): void {
     session.edits.update(obj.id, ends, `nudge:${obj.id}`);
     return;
   }
-  // Marks belong to their text and never move; comments are not editable yet.
-  if (obj.type !== 'text') return;
+  // Marks belong to their text and never move. A comment's bubble moves; its tail tip stays where it points.
+  if (obj.type !== 'text' && obj.type !== 'comment') return;
   session.edits.update(obj.id, clampToPage(obj, obj.x + dx, obj.y + dy), `nudge:${obj.id}`);
 }
 
@@ -641,7 +707,7 @@ export function moveTo(id: string, x: number, y: number, mergeKey: string): void
     session.edits.update(id, ends, mergeKey);
     return;
   }
-  if (obj.type !== 'text') return;
+  if (obj.type !== 'text' && obj.type !== 'comment') return;
   session.edits.update(id, clampToPage(obj, x, y), mergeKey);
 }
 
@@ -662,7 +728,7 @@ export function moveLineEnd(id: string, end: 1 | 2, x: number, y: number, shift:
 
 /** Sets `id`'s left edge and fixed width (both in points), kept on its page. `mergeKey` names one drag. */
 export function resize(id: string, x: number, width: number, mergeKey: string): void {
-  const obj = textById(id);
+  const obj = textualById(id);
   if (!obj) return;
   session.edits.update(id, fitOnPage({ ...obj, x, width }), mergeKey);
 }

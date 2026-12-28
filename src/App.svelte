@@ -193,7 +193,7 @@
           armTool(tool);
           return;
         }
-        if (tool === 'text') endEditing();
+        if (tool === 'text' || tool === 'comment') endEditing();
         editor.setTool(tool, keep);
       }}
       canUndo={session.edits.canUndo}

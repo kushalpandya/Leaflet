@@ -6,8 +6,8 @@
   import type { PageObject } from '../engine/types';
   import { fontInfo } from '../text/fonts';
   import type { TextStyle } from '../text/layout';
-  import { nudge, removeSelected, rotateBy, sealHistory, setColor, setInkColor, setMarkupColor, setPenStyle, setShapeStyle, setStyle, SIZE_MAX, SIZE_MIN } from './actions';
-  import ColourPicker, { HIGHLIGHT_SWATCHES, TEXT_SWATCHES } from './ColourPicker.svelte';
+  import { nudge, removeSelected, rotateBy, sealHistory, setColor, setBubbleFill, setInkColor, setMarkupColor, setPenStyle, setShapeStyle, setStyle, SIZE_MAX, SIZE_MIN } from './actions';
+  import ColourPicker, { BUBBLE_SWATCHES, HIGHLIGHT_SWATCHES, TEXT_SWATCHES } from './ColourPicker.svelte';
   import { editor } from './editor.svelte';
   import FontMenu from './FontMenu.svelte';
   import ThicknessMenu from './ThicknessMenu.svelte';
@@ -44,8 +44,10 @@
     { key: 'right', label: copy.nudgeRight, dx: 1, dy: 0, path: 'M6 12h12M13 7l5 5-5 5' },
   ];
 
-  /** The box's text style; null for a picture or ink, whose bar has other controls. */
-  const text = $derived(obj.type === 'text' ? obj : null);
+  /** The box's or comment's text style; null for a picture or ink, whose bar has other controls. */
+  const text = $derived(obj.type === 'text' || obj.type === 'comment' ? obj : null);
+  /** The selected comment, whose bar adds the bubble's colour (its tail's tip has a handle, which the bar keeps clear of). */
+  const comment = $derived(obj.type === 'comment' ? obj : null);
   const style = $derived(text?.style ?? null);
   const italicAvailable = $derived(style ? fontInfo(style.font).hasItalic : false);
   /** A line or arrow has no rotation (its ends are the rotation). */
@@ -61,7 +63,7 @@
   const bare = $derived(!!style || !!mark);
   /** The control the roving tab stop starts on: the font menu for text, the line colour for a shape or line, the colour for a drawing or a mark, Rotate left for the rest. */
   const first = $derived(style ? 'font' : shape ? 'stroke' : pen || mark ? 'colour' : 'rotate-left');
-  const deleteLabel = $derived(style ? copy.deleteText : shape ? copy.deleteShape : pen ? copy.deleteDrawing : mark ? copy.deleteMarkup : copy.deleteImage);
+  const deleteLabel = $derived(comment ? copy.deleteComment : style ? copy.deleteText : shape ? copy.deleteShape : pen ? copy.deleteDrawing : mark ? copy.deleteMarkup : copy.deleteImage);
   const INK_NAMES = [copy.inkRoast, copy.inkBlack, copy.inkBlue];
 
   // Roving tab stop: one control in the Tab order, the last one focused; arrow keys move between them.
@@ -84,6 +86,15 @@
     observer.observe(row);
     return () => observer.disconnect();
   });
+
+  /**
+   * The vertical extent the bar keeps clear of: the box's, and for a comment also its tail handle (44 px on the
+   * tip, which may be well above or below the bubble, and would otherwise sit under the bar).
+   */
+  function reach(box: DOMRect): { top: number; bottom: number } {
+    const tail = comment ? anchor?.querySelector('[data-handle="tail"]')?.getBoundingClientRect() : undefined;
+    return { top: tail ? Math.min(box.top, tail.top) : box.top, bottom: tail ? Math.max(box.bottom, tail.bottom) : box.bottom };
+  }
 
   /** The viewer's scroll region the box lives in. */
   const viewerOf = (el: HTMLElement) => el.closest<HTMLElement>('[data-doc-id]');
@@ -109,6 +120,7 @@
     }
     const area = view.getBoundingClientRect();
     const box = anchor.getBoundingClientRect();
+    const { top: reachTop, bottom: reachBottom } = reach(box);
     const inView = box.bottom > area.top && box.top < area.bottom && box.right > area.left && box.left < area.left + view.clientWidth;
     const hide = gesturing || editor.dragging || !inView;
     // Hidden elements can't hold focus: it goes back to the box (or the text being typed in) first.
@@ -118,8 +130,8 @@
     const height = el.offsetHeight;
     const above = bare ? 0 : line ? HANDLES_BELOW : HANDLES_ABOVE;
     const below = bare ? 0 : HANDLES_BELOW;
-    let top = box.top - GAP - above - height;
-    if (top < area.top) top = box.bottom + GAP + below;
+    let top = reachTop - GAP - above - height;
+    if (top < area.top) top = reachBottom + GAP + below;
     // Neither side has room (a box as tall as the viewer): stay inside the viewer.
     top = Math.max(area.top, Math.min(top, area.bottom - height));
     const right = area.left + view.clientWidth;
@@ -134,7 +146,7 @@
     if (wide || !el || !anchor) return;
     const view = viewerOf(el);
     if (!view) return;
-    const over = anchor.getBoundingClientRect().bottom + GAP + (bare ? 0 : HANDLES_BELOW) - el.getBoundingClientRect().top;
+    const over = reach(anchor.getBoundingClientRect()).bottom + GAP + (bare ? 0 : HANDLES_BELOW) - el.getBoundingClientRect().top;
     if (over <= 0) return;
     // Never so far that the box's own top leaves the viewer.
     const room = anchor.getBoundingClientRect().top - view.getBoundingClientRect().top;
@@ -293,7 +305,7 @@
   bind:this={row}
   class="format-bar"
   role="toolbar"
-  aria-label={style ? copy.formatBarLabel : shape ? copy.shapeBarLabel : pen ? copy.drawingFormat : mark ? copy.markupFormat : copy.itemBarLabel}
+  aria-label={comment ? copy.commentFormat : style ? copy.formatBarLabel : shape ? copy.shapeBarLabel : pen ? copy.drawingFormat : mark ? copy.markupFormat : copy.itemBarLabel}
   data-keeps-editing
   onfocusin={focusin}
   onfocusout={focusout}
@@ -417,6 +429,22 @@
     <div class="group">
       <ColourPicker color={text?.color ?? ''} tabindex={tab('colour')} onsettle={sealHistory} onpick={(c, key) => c && setColor(c, key)} />
     </div>
+
+    {#if comment}
+      <span class="sep" aria-hidden="true"></span>
+
+      <div class="group">
+        <ColourPicker
+          color={comment.fill}
+          tabindex={tab('bubble')}
+          label={copy.bubbleColour}
+          item="bubble"
+          swatches={BUBBLE_SWATCHES}
+          onsettle={sealHistory}
+          onpick={(c, key) => c && setBubbleFill(c, key)}
+        />
+      </div>
+    {/if}
   {:else if marked}
     <div class="group">
       <ColourPicker

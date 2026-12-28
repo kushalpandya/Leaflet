@@ -2,16 +2,18 @@
 <script lang="ts">
   import { flushSync, untrack } from 'svelte';
   import copy from '../app/copy';
-  import type { TextObject } from '../engine/types';
+  import { BUBBLE_LINE, BUBBLE_PAD, bubbleSegments, segmentsToSvg } from '../engine/shapes';
+  import type { CommentObject, TextObject } from '../engine/types';
   import { fontKey } from '../text/fonts';
   import { ensureFont } from '../text/fontface';
   import { advance, drawableText, hasGlyphs, type LaidLine } from '../text/layout';
-  import { moveTo, resize, select, setText, startEditing, endEditing } from './actions';
-  import { editor, layoutFor } from './editor.svelte';
+  import { moveTail, moveTo, resize, select, setText, startEditing, endEditing } from './actions';
+  import { editor, layoutFor, outerSize } from './editor.svelte';
   import { inputText } from './model.svelte';
 
   type Props = {
-    obj: TextObject;
+    /** A text box, or a comment: a text box with a bubble around it and a tail. */
+    obj: TextObject | CommentObject;
     /** CSS pixels per point. */
     scale: number;
     /** The page's shown size in points: boxes stay on it, and nothing is drawn outside it. */
@@ -25,9 +27,20 @@
 
 
   const layout = $derived(layoutFor(obj));
-  /** The page's edges relative to the box, as a clip: the PDF clips anything past them, so the screen does too. */
+  /** A comment: the box is the bubble, its text inset by the padding, and a tail handle sits on its tip. */
+  const comment = $derived(obj.type === 'comment' ? obj : null);
+  /** What the box takes on the page: a text box's text, a comment's whole bubble. */
+  const outer = $derived(outerSize(obj));
+  /** The inset of a comment's text inside its bubble, in points. */
+  const pad = $derived(comment ? BUBBLE_PAD : 0);
+  /** The bubble's outline: its rounded rectangle and the tail wedge, in page points (the same path the PDF draws). */
+  const bubble = $derived(comment ? segmentsToSvg(bubbleSegments({ x: comment.x, y: comment.y, width: outer.width, height: outer.height }, { x: comment.tailX, y: comment.tailY })) : '');
+  /**
+   * The page's edges relative to the text's area, as a clip: the PDF clips anything past them, so the screen
+   * does too. (A comment's text area is its bubble less the padding; its bubble is clipped by its own page-sized SVG.)
+   */
   const pageClip = $derived(
-    `inset(${-obj.y * scale}px ${(layout.width - (pageWidth - obj.x)) * scale}px ${(layout.height - (pageHeight - obj.y)) * scale}px ${-obj.x * scale}px)`,
+    `inset(${-(obj.y + pad) * scale}px ${(outer.width - pad - (pageWidth - obj.x)) * scale}px ${(outer.height - pad - (pageHeight - obj.y)) * scale}px ${-(obj.x + pad) * scale}px)`,
   );
   const selected = $derived(editor.selected === obj.id);
   /** A shape or text tool is armed: presses go to the page, so the handles take none. */
@@ -303,7 +316,7 @@
   }
 
   // Selecting, dragging and resizing.
-  type Drag = { pointer: number; startX: number; startY: number; x: number; y: number; width: number; moved: boolean; key: string; mode: 'move' | 'left' | 'right' };
+  type Drag = { pointer: number; startX: number; startY: number; x: number; y: number; width: number; tailX: number; tailY: number; moved: boolean; key: string; mode: 'move' | 'left' | 'right' | 'tail' };
   let drag: Drag | null = null;
   let dragSerial = 0;
   /** A drag just ended on this box: the click that follows isn't a tap. */
@@ -317,7 +330,8 @@
 
   function beginDrag(e: PointerEvent, mode: Drag['mode']) {
     const width = obj.width ?? layout.width;
-    drag = { pointer: e.pointerId, startX: e.clientX, startY: e.clientY, x: obj.x, y: obj.y, width, moved: false, key: `${mode}:${obj.id}:${++dragSerial}`, mode };
+    const tail = obj.type === 'comment' ? { x: obj.tailX, y: obj.tailY } : { x: 0, y: 0 };
+    drag = { pointer: e.pointerId, startX: e.clientX, startY: e.clientY, x: obj.x, y: obj.y, width, tailX: tail.x, tailY: tail.y, moved: false, key: `${mode}:${obj.id}:${++dragSerial}`, mode };
     (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
   }
 
@@ -328,6 +342,8 @@
     if (editing || e.button !== 0) return;
     // With a shape or drawing tool armed the page under the box takes the press: a shape or stroke is drawn there.
     if (editor.draws) return;
+    // So does it with the Comment tool armed: a click there places a comment.
+    if (editor.tool === 'comment') return;
     // The page under the box mustn't place or deselect.
     e.stopPropagation();
     if (editor.tool === 'text') return;
@@ -343,7 +359,7 @@
     beginDrag(e, 'move');
   }
 
-  function onhandledown(e: PointerEvent, mode: 'left' | 'right') {
+  function onhandledown(e: PointerEvent, mode: 'left' | 'right' | 'tail') {
     if (e.button !== 0) return;
     e.stopPropagation();
     // Keeps focus (and the caret) in the box being typed in.
@@ -361,9 +377,11 @@
     editor.dragging = true;
     const dx = dxPx / scale;
     const dy = dyPx / scale;
-    const min = Math.min(obj.style.size, pageWidth);
+    const min = Math.min(obj.style.size + 2 * pad, pageWidth);
     if (d.mode === 'move') {
       moveTo(obj.id, d.x + dx, d.y + dy, d.key);
+    } else if (d.mode === 'tail') {
+      moveTail(obj.id, d.tailX + dx, d.tailY + dy, d.key);
     } else if (d.mode === 'right') {
       const width = Math.max(min, Math.min(d.width + dx, pageWidth - d.x));
       resize(obj.id, d.x, width, d.key);
@@ -389,6 +407,8 @@
 
   function onclick(e: MouseEvent) {
     if (editor.draws) return;
+    // With the Comment tool armed a click on a box is a click on the page (typing in this box is not).
+    if (editor.tool === 'comment' && !editing) return;
     e.stopPropagation();
     if (editing) return;
     if (dragged) {
@@ -405,7 +425,7 @@
   }
 
   function ondblclick(e: MouseEvent) {
-    if (editor.draws) return;
+    if (editor.draws || (editor.tool === 'comment' && !editing)) return;
     e.stopPropagation();
     if (!editing) editAt(e.clientX, e.clientY);
   }
@@ -423,13 +443,15 @@
 <div
   class={['text-box', { selected, editing, composing, moving: selected && !editing }]}
   data-object-id={obj.id}
+  data-item-type={comment ? 'comment' : undefined}
   role={editing ? undefined : 'button'}
+  aria-label={comment && !editing ? copy.itemLabelComment : undefined}
   aria-pressed={editing ? undefined : selected}
   tabindex={editing ? undefined : 0}
   style:left="{obj.x * scale}px"
   style:top="{obj.y * scale}px"
-  style:width="{layout.width * scale}px"
-  style:height="{layout.height * scale}px"
+  style:width="{outer.width * scale}px"
+  style:height="{outer.height * scale}px"
   style:color={obj.color}
   style:font-family="{family}, sans-serif"
   style:font-size="{obj.style.size * scale}px"
@@ -444,7 +466,22 @@
   onkeydown={onboxkeydown}
   onfocus={(e) => e.target === box && !selected && !editing && !armed && select(obj.id)}
 >
-  <div class="content" style:clip-path={pageClip}>
+  {#if comment}
+    <!-- The bubble: page-sized (so the page's edges clip it, as in the PDF), only its painted path takes presses, so the tail selects and drags the comment too. -->
+    <svg
+      class="bubble"
+      aria-hidden="true"
+      focusable="false"
+      style:left="{-obj.x * scale}px"
+      style:top="{-obj.y * scale}px"
+      width={pageWidth * scale}
+      height={pageHeight * scale}
+      viewBox="0 0 {pageWidth} {pageHeight}"
+    >
+      <path d={bubble} fill={comment.fill} stroke="currentColor" stroke-width={BUBBLE_LINE} />
+    </svg>
+  {/if}
+  <div class="content" style:clip-path={pageClip} style:inset="{pad * scale}px">
     <div class="lines" aria-hidden={editing}>
       {#each layout.lines as line, i (i)}
         <span class="line" style:left="{line.x * scale}px" style:top="{i * layout.lineHeight * scale}px"
@@ -471,11 +508,11 @@
         role="textbox"
         tabindex="0"
         aria-multiline="true"
-        aria-label={copy.textBox}
+        aria-label={comment ? copy.commentBox : copy.textBox}
         data-text-editor
         spellcheck="false"
         autocapitalize="off"
-        style:width="{obj.width === null ? layout.width * scale : obj.width * scale + 0.5}px"
+        style:width="{obj.width === null ? layout.width * scale : (obj.width - 2 * pad) * scale + 0.5}px"
         style:text-align={obj.style.align}
         style:caret-color={obj.color}
         bind:this={editable}
@@ -503,6 +540,22 @@
         onpointercancel={onpointerup}
       ></div>
     {/each}
+    {#if comment}
+      <!-- On the tail's tip: drag it to aim the tail. After the side handles, so where they overlap (the tip sits 12 pt from the bubble's side) it is on top. -->
+      <div
+        class="handle tail"
+        data-handle="tail"
+        title={copy.commentTail}
+        style:left="{(comment.tailX - obj.x) * scale - 22}px"
+        style:top="{(comment.tailY - obj.y) * scale - 22}px"
+        style:pointer-events={armed ? 'none' : undefined}
+        aria-hidden="true"
+        onpointerdown={(e) => onhandledown(e, 'tail')}
+        {onpointermove}
+        {onpointerup}
+        onpointercancel={onpointerup}
+      ></div>
+    {/if}
   {/if}
 </div>
 
@@ -550,6 +603,18 @@
   .content {
     position: absolute;
     inset: 0;
+  }
+
+  /* The bubble's outline and fill in the text's colour and the comment's own fill; below the text. */
+  .bubble {
+    position: absolute;
+    overflow: hidden;
+    pointer-events: none;
+  }
+
+  .bubble path {
+    pointer-events: visiblePainted;
+    stroke-linejoin: miter;
   }
 
   .lines {
@@ -663,5 +728,21 @@
 
   .handle.right::after {
     left: -1px;
+  }
+
+  /* A round grip on the tail's tip inside a 44 px target; not an edge handle. */
+  .handle.tail {
+    margin: 0;
+    cursor: move;
+    border-radius: 50%;
+  }
+
+  .handle.tail::after {
+    left: 50%;
+    top: 50%;
+    width: 12px;
+    height: 12px;
+    margin: -6px 0 0 -6px;
+    border-radius: 50%;
   }
 </style>

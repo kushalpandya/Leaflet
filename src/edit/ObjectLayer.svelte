@@ -5,7 +5,7 @@
   import type { ViewStroke } from '../engine/pen';
   import { selectQuads } from '../engine/markup';
   import { isItem, isLine, type MarkupKind, type PageSize, type PageText } from '../engine/types';
-  import { addStroke, deselect, drawShape, markPage, markText, markupColorOf, placeShape, placeText } from './actions';
+  import { addStroke, deselect, drawShape, markPage, markText, markupColorOf, placeComment, placeShape, placeText } from './actions';
   import { editor } from './editor.svelte';
   import FormatBar from './FormatBar.svelte';
   import ItemBox from './ItemBox.svelte';
@@ -208,7 +208,7 @@
     document.querySelector<HTMLElement>(`[data-object-id="${id}"]`)?.focus({ preventScroll: true });
   }
 
-  // A click (or tap) on the page itself: with the Text tool, a new box there; with a shape tool, a shape
+  // A click (or tap) on the page itself: with the Text tool, a new box there; with the Comment tool, a comment whose tail points there; with a shape tool, a shape
   // there; otherwise it clears the selection. A click, not a press, so a touch that scrolls places nothing.
   function onclick(e: MouseEvent) {
     if (drew) {
@@ -225,13 +225,14 @@
       void markPage(index, pointOf(e));
       return;
     }
-    if (editor.tool !== 'text') {
+    if (editor.tool !== 'text' && editor.tool !== 'comment') {
       deselect();
       return;
     }
     const x = pointOf(e).x;
     const y = pointOf(e).y;
-    const id = placeText(index, x, y);
+    const id = editor.tool === 'comment' ? placeComment(index, x, y) : placeText(index, x, y);
+    if (id === null) return;
     // Focus within the click itself: iOS opens the keyboard only then.
     flushSync();
     document.querySelector<HTMLElement>(`[data-object-id="${id}"] [data-text-editor]`)?.focus({ preventScroll: true });
@@ -243,7 +244,7 @@
 <!-- Inert while another tab edits the document: the boxes show, but can't be selected or changed. -->
 <div
   bind:this={layer}
-  class={['layer', { placing: editor.tool === 'text', drawing: editor.draws, marking: editor.tool === 'markup' }]}
+  class={['layer', { placing: editor.tool === 'text' || editor.tool === 'comment', drawing: editor.draws, marking: editor.tool === 'markup' }]}
   data-scale={scale}
   inert={session.readOnly}
   {onclick}
@@ -254,7 +255,7 @@
   onlostpointercapture={ondrawcancel}
 >
   {#each objects as obj (obj.id)}
-    {#if obj.type === 'text'}
+    {#if obj.type === 'text' || obj.type === 'comment'}
       <TextBox {obj} {scale} pageWidth={page.width} pageHeight={page.height} bind:box={elements[obj.id]} />
       <!-- Right after its box, so Tab goes from the box to its bar. It floats (fixed), so the layer never clips it. -->
       {#if editor.selected === obj.id && !session.readOnly}
@@ -266,7 +267,6 @@
         <FormatBar {obj} {scale} anchor={elements[obj.id] ?? null} />
       {/if}
     {:else if obj.type === 'markup'}
-      <!-- Comments have no element yet: they are saved and restored, and show nothing here. -->
       <MarkupBox {obj} {scale} bind:box={elements[obj.id]} />
       {#if editor.selected === obj.id && !session.readOnly}
         <FormatBar {obj} {scale} anchor={elements[obj.id] ?? null} />

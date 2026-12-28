@@ -192,3 +192,20 @@ export function dragLine(x1: number, y1: number, x2: number, y2: number, snap: b
   if (!(length >= LINE_MIN)) return null;
   return { x1: ax, y1: ay, x2: ax + dx * k, y2: ay + dy * k };
 }
+
+/** How far a comment's bubble sits from its tail's tip, in points, on each axis. */
+export const BUBBLE_GAP = 12;
+
+/**
+ * Where a new comment's bubble goes (its top-left) for a tail tip at `tip`: the bubble's bottom-left corner
+ * 12 pt right of and 12 pt above the tip; when that passes the page's top, its top-left corner 12 pt below the tip
+ * instead; when it passes the right edge, its right edge 12 pt left of the tip; finally clamped onto the page
+ * (the left and top edges win for a bubble larger than the page).
+ */
+export function placeBubble(tip: { x: number; y: number }, size: { width: number; height: number }, page: Page): { x: number; y: number } {
+  let x = tip.x + BUBBLE_GAP;
+  let y = tip.y - BUBBLE_GAP - size.height;
+  if (y < 0) y = tip.y + BUBBLE_GAP;
+  if (x + size.width > page.width) x = tip.x - BUBBLE_GAP - size.width;
+  return { x: Math.max(0, Math.min(x, page.width - size.width)), y: Math.max(0, Math.min(y, page.height - size.height)) };
+}

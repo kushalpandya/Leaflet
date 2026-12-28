@@ -1319,7 +1319,7 @@ class Session {
     const id = editor.editing;
     if (id !== null) {
       const obj = this.#edits.objects.find((o) => o.id === id);
-      if (obj && obj.type === 'text' && obj.text.trim() === '') this.#edits.remove(id, typingKey(id));
+      if (obj && (obj.type === 'text' || obj.type === 'comment') && obj.text.trim() === '') this.#edits.remove(id, typingKey(id));
     }
     this.#edits.seal();
     editor.reset();
@@ -1450,14 +1450,14 @@ class Session {
 }
 
 /**
- * Notices about the text boxes' characters: a box drawn in a fallback font names both fonts, and
+ * Notices about the text boxes' and comments' characters: a box drawn in a fallback font names both fonts, and
  * characters no bundled font has get one notice for the whole document. Each message once.
  */
 function textNotices(objects: readonly PageObject[]): string[] {
   const out = new Set<string>();
   let unsupported = false;
   for (const obj of objects) {
-    if (obj.type !== 'text') continue;
+    if (obj.type !== 'text' && obj.type !== 'comment') continue;
     const layout = layoutFor(obj);
     if (layout.missing.length > 0) unsupported = true;
     if (layout.font !== obj.style.font) out.add(copy.noticeFallbackFont(fontInfo(obj.style.font).name, fontInfo(layout.font).name));

@@ -26,6 +26,8 @@ To draw freehand, select **Pen** or **Highlighter**, choose a colour and thickne
 
 To mark text, select **Markup** and choose **Highlight**, **Underline** or **Strike out**, then drag across the words with a mouse or Apple Pencil, or click or tap a word to mark just that one. Choose a colour in the bar that appears. Select a mark to change its colour or delete it.
 
+To leave a note, select **Comment** and click or tap the page where it should point, then type. The bubble appears above and to the right of that spot (below or to the left when there's no room). Drag the round handle on the tip to aim the tail somewhere else, drag the bubble to move it without moving the tip, and drag its sides to make it wider or narrower. Choose a font, size and text colour, and a bubble colour, in the bar that appears.
+
 Changes you haven't saved yet are kept in this browser, so they're still there after a reload or when you come back later. PDFs with a password are the exception: their changes are kept only until you close the tab, and Leaflet warns you before you leave. Once you save an unlocked copy, changes to it are kept like any other. If you open the same document in a second tab, it opens read-only there; select **Edit here instead** to move editing to that tab.
 
 What happens when you save depends on your device:

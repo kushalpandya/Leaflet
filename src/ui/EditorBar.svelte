@@ -25,7 +25,7 @@
     canRedo: boolean;
     onundo: () => void;
     onredo: () => void;
-    /** Another tab edits the document: Text, Image, Shapes, Pen, Highlighter, Markup, Undo and Redo are disabled. */
+    /** Another tab edits the document: Text, Image, Shapes, Pen, Highlighter, Markup, Comment, Undo and Redo are disabled. */
     readOnly?: boolean;
     /** An image file was picked from the Image menu. */
     onimage: (file: File) => void;
@@ -181,6 +181,21 @@
         </svg>
       </button>
       <MarkupMenu {readOnly} armed={tool === 'markup'} onpick={onmarkup} />
+      <!-- A click toggles the tool for one comment; a double-click keeps it on, as for Text. -->
+      <button
+        type="button"
+        class="icon tool stroke"
+        aria-pressed={tool === 'comment'}
+        aria-disabled={readOnly}
+        aria-label={copy.toolComment}
+        title={copy.toolComment}
+        onclick={() => !readOnly && ontool(tool === 'comment' ? 'select' : 'comment')}
+        ondblclick={() => !readOnly && ontool('comment', true)}
+      >
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+          <path d="M5 5.5h14a1 1 0 0 1 1 1V14a1 1 0 0 1-1 1h-8l-4.5 4v-4H5a1 1 0 0 1-1-1V6.5a1 1 0 0 1 1-1Z" />
+        </svg>
+      </button>
     </div>
   </div>
 
@@ -479,8 +494,10 @@
       display: none;
     }
 
+    /* Shrinks first, but keeps a little room (ten tools leave an iPad in portrait none): the row then scrolls sideways. */
     .name {
       flex: 0 100 auto;
+      min-width: 4rem;
       max-width: 22rem;
     }
 

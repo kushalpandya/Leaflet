@@ -2,6 +2,7 @@
 <script lang="ts" module>
   import copy from '../app/copy';
   import { HIGHLIGHT_COLOURS } from '../engine/markup';
+  import { BUBBLE_FILL } from '../engine/shapes';
 
   /** The highlighter's and a highlight's swatches, in the palette's order (yellow, green, pink, blue, orange). */
   export const HIGHLIGHT_SWATCHES = HIGHLIGHT_COLOURS.map((color, i) => ({
@@ -20,6 +21,9 @@
     { color: '#1F4E8C', name: copy.swatches.blue },
     { color: '#C9B9A6', name: copy.swatches.sand },
   ] as const;
+
+  /** A comment's bubble swatches: pale yellow, the default, then the text swatches. */
+  export const BUBBLE_SWATCHES = [{ color: BUBBLE_FILL, name: copy.swatches.paleYellow }, ...TEXT_SWATCHES] as const;
 </script>
 
 <script lang="ts">
