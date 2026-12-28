@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { choosePages, samePages } from '../../src/app/restore';
 import type { PageObject, RestorablePage } from '../../src/engine/types';
-import { getEdits } from '../../src/recents/store';
+import { asEdits, getEdits } from '../../src/recents/store';
 import type { StoredEdits } from '../../src/recents/store';
 
 function box(id: string, page: number): PageObject {
@@ -90,5 +90,47 @@ describe('stashed edits', () => {
       expect(edits, bad).not.toBeNull();
       expect(edits?.restored, bad).toBeUndefined();
     }
+  });
+});
+
+describe('asEdits fields', () => {
+  const row = { v: 2, objects: [], dirty: false, at: 1 };
+  const form = [{ id: 'field:a', type: 'field', name: 'a', value: 'x' }];
+
+  it('keeps fields when it is an array', () => {
+    expect(asEdits({ ...row, fields: form })?.fields).toEqual(form);
+    expect(asEdits({ ...row, fields: [] })?.fields).toEqual([]);
+  });
+
+  it('reads a row without fields as none', () => {
+    expect(asEdits(row)?.fields).toBeUndefined();
+  });
+
+  it('reads a fields that is not an array as absent', () => {
+    for (const bad of ['x', 3, {}, null]) {
+      const edits = asEdits({ ...row, fields: bad });
+      expect(edits, String(bad)).not.toBeNull();
+      expect(edits?.fields, String(bad)).toBeUndefined();
+    }
+  });
+
+  it('keeps restored and fields independent', () => {
+    const edits = asEdits({ ...row, restored: 'x', fields: form });
+    expect(edits?.restored).toBeUndefined();
+    expect(edits?.fields).toEqual(form);
+  });
+});
+
+describe('stashed fields', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('reads fields from a stash and hands them to storage with the stash', async () => {
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) =>
+        key === 'leaflet.edits.abc' ? '{"v":2,"objects":[],"dirty":true,"at":1,"fields":[{"id":"field:a","type":"field","name":"a","value":"x"}]}' : null,
+      setItem: () => {},
+      removeItem: () => {},
+    });
+    expect((await getEdits('abc'))?.fields).toEqual([{ id: 'field:a', type: 'field', name: 'a', value: 'x' }]);
   });
 });

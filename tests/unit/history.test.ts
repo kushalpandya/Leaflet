@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { expect, test } from 'vitest';
 import { applyChanges, History, type Change } from '../../src/edit/history';
-import type { PageObject, TextObject } from '../../src/engine/types';
+import type { FormValue, PageObject, TextObject } from '../../src/engine/types';
 
 function box(id: string, text: string, x = 10): TextObject {
   return {
@@ -17,9 +17,9 @@ function box(id: string, text: string, x = 10): TextObject {
   };
 }
 
-const add = (o: PageObject, index?: number): Change => ({ kind: 'add', before: null, after: o, index });
-const update = (before: PageObject, after: PageObject): Change => ({ kind: 'update', before, after });
-const remove = (o: PageObject, index?: number): Change => ({ kind: 'remove', before: o, after: null, index });
+const add = (o: PageObject, index?: number): Change<PageObject> => ({ kind: 'add', before: null, after: o, index });
+const update = (before: PageObject, after: PageObject): Change<PageObject> => ({ kind: 'update', before, after });
+const remove = (o: PageObject, index?: number): Change<PageObject> => ({ kind: 'remove', before: o, after: null, index });
 
 test('undo and redo walk steps', () => {
   const h = new History();
@@ -122,4 +122,41 @@ test('applying changes adds, updates and removes, keeping each box in its place'
   expect(list[1]).toEqual(box('b', 'B'));
   list = applyChanges(list, [add(box('d', 'd'))]);
   expect(list.map((o) => o.id)).toEqual(['a', 'b', 'c', 'd']);
+});
+
+const field = (name: string, value: string): FormValue => ({ id: `field:${name}`, type: 'field', name, value });
+const addF = (o: PageObject | FormValue, index?: number): Change => ({ kind: 'add', before: null, after: o, index });
+const updateF = (before: PageObject | FormValue, after: PageObject | FormValue): Change => ({ kind: 'update', before, after });
+const removeF = (o: PageObject | FormValue, index?: number): Change => ({ kind: 'remove', before: o, after: null, index });
+
+test('one step can hold an object and a field value, and undoes them together', () => {
+  const h = new History();
+  const a = box('b1', 'a');
+  const empty = field('name', '');
+  const ann = field('name', 'Ann');
+  h.push([addF(a), addF(empty)], 'together');
+  h.push([updateF(empty, ann)], 'together');
+  const undone = h.undo();
+  expect(undone).toEqual([removeF(ann), removeF(a)]);
+  // Applied to each list by type, the way the model does.
+  expect(applyChanges([ann], [undone![0] as Change<FormValue>])).toEqual([]);
+  expect(h.redo()).toEqual([addF(a), addF(ann)]);
+});
+
+test('an object and a field with the same name stay separate entries of one merged step', () => {
+  const a = box('name', 'text');
+  const f = field('name', 'x');
+  const g = field('name', 'xy');
+  const h = new History();
+  h.push([addF(a), addF(f)], 'k');
+  h.push([updateF(f, g)], 'k');
+  expect(h.undo()).toEqual([removeF(g), removeF(a)]);
+});
+
+test('applyChanges is generic over entries with an id', () => {
+  const one = field('a', '1');
+  const two = field('a', '2');
+  expect(applyChanges<FormValue>([], [{ kind: 'add', before: null, after: one }])).toEqual([one]);
+  expect(applyChanges<FormValue>([one], [{ kind: 'update', before: one, after: two }])).toEqual([two]);
+  expect(applyChanges<FormValue>([two], [{ kind: 'remove', before: two, after: null }])).toEqual([]);
 });

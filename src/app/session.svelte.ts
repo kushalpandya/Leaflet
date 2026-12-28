@@ -9,7 +9,7 @@ import { EditModel } from '../edit/model.svelte';
 import { createEngine, EngineError, type EngineClient } from '../engine/client';
 import { imagesFor } from '../engine/objects';
 import { cutIds } from '../engine/removal';
-import { isRedact, type DocInfo, type OpenOutcome, type PageObject, type PageText, type RestoredImage } from '../engine/types';
+import { isRedact, type DocInfo, type FormField, type OpenOutcome, type PageObject, type PageText, type RestoredImage } from '../engine/types';
 import type { PreparedImage } from '../images/prepare';
 import {
   canShareFiles,
@@ -227,9 +227,14 @@ class Session {
     return { boxes: objects.filter(isRedact).length, cut: cutIds(objects).size };
   }
 
-  /** The open document's edits: the objects on its pages, with undo and redo. */
+  /** The open document's edits: the objects on its pages and the form values, with undo and redo. */
   get edits(): EditModel {
     return this.#edits;
+  }
+
+  /** The fillable form fields of the open document, as read when it opened; none while no document is shown. */
+  get fields(): FormField[] {
+    return this.#state.kind === 'ready' ? this.#state.info.fields : [];
   }
 
   /**
@@ -264,7 +269,7 @@ class Session {
    * can't be stored from this tab anymore, so it should reload.
    */
   get needsReload(): boolean {
-    return this.#stale && this.#editsTarget !== null && (this.dirty || this.#edits.objects.length > 0);
+    return this.#stale && this.#editsTarget !== null && (this.dirty || this.#edits.objects.length > 0 || this.#edits.fields.length > 0);
   }
 
   /**
@@ -520,12 +525,15 @@ class Session {
     // What is saved is the edits as they are now; edits made while saving stay unsaved.
     const model = this.#edits;
     const objects = model.objects;
+    const fields = model.fields;
+    // Objects or values: either is an edit the saved file has drawn or written in.
+    const hasEdits = objects.length > 0 || fields.length > 0;
     const revision = model.revision;
     // Decided now: by the time the file is written the document may have been left. The saved file
     // has the edits drawn in, so the entry keeps the original and the edits (stored as saved), never
     // the saved bytes: reopening would draw them twice.
     const target = this.#editsTarget;
-    const storeOriginal = objects.length > 0 && target !== null && target.id === recentId && target.docId === docId;
+    const storeOriginal = hasEdits && target !== null && target.id === recentId && target.docId === docId;
     this.#savingDocId = docId;
     this.#saveError = null;
     try {
@@ -554,13 +562,13 @@ class Session {
         canShareFiles: canShareFiles(),
         isTouchApple: isTouchApple(),
       });
-      const bytes = await engine.save([...objects], (hash) => images.bytes(hash));
+      const bytes = await engine.save([...objects], (hash) => images.bytes(hash), { fields: [...fields] });
       // Another file was opened meanwhile; these bytes may belong to either, so drop them.
       if (!isCurrent()) return;
       // A password document's entry becomes its unlocked original plus the edits (Goal 15), so the
       // boxes stay boxes. Asked for now, while this document is the one open in the engine.
       const toUnlocked = info.wasEncrypted && recentId !== null;
-      const original = toUnlocked && objects.length > 0 && !storeOriginal ? engine.original().catch(() => null) : Promise.resolve(null);
+      const original = toUnlocked && hasEdits && !storeOriginal ? engine.original().catch(() => null) : Promise.resolve(null);
       const result = await saveFile(bytes, name, strategy, handle ?? undefined);
       if (result !== 'saved' || !isCurrent() || this.#state.kind !== 'ready') return;
       if (asCopy) this.#state = { ...this.#state, name };
@@ -585,7 +593,7 @@ class Session {
             return;
           }
           const unlockedOriginal = await original;
-          if (toUnlocked && (objects.length === 0 || unlockedOriginal)) {
+          if (toUnlocked && (!hasEdits || unlockedOriginal)) {
             // Without boxes the saved file is the unlocked original; with them, the worker's decrypted copy.
             const kept = unlockedOriginal ?? bytes;
             const keptHash = unlockedOriginal ? await sha256(unlockedOriginal).catch(() => '') : hash;
@@ -594,7 +602,7 @@ class Session {
             await this.#startStoringEdits(recentId, docId);
             return;
           }
-          if (objects.length > 0) {
+          if (hasEdits) {
             // The entry is about to hold the saved file, boxes drawn in. Any stored edits would draw
             // them a second time: stop storing them and remove them.
             if (target && this.#editsTarget === target) this.#editsTarget = null;
@@ -992,7 +1000,7 @@ class Session {
 
   /** What a write of the open document's edits holds. */
   #editsBody(): EditsBody {
-    return { objects: this.#edits.objects, dirty: this.dirty, restored: this.#restored };
+    return { objects: this.#edits.objects, fields: this.#edits.fields, dirty: this.dirty, restored: this.#restored };
   }
 
   /** Writes the edits if a write is pending. Resolves whether it landed (false when nothing was written). */
@@ -1117,7 +1125,8 @@ class Session {
     this.#restored = pending.restore.pages;
     // The boxes the pages held (restored, none stored for them), else the stored edits.
     const shown = pending.restore.objects ?? pending.edits?.objects;
-    if (shown) this.#edits.load(shown);
+    // Values come only with stored edits: a record holds none.
+    if (shown) this.#edits.load(shown, pending.restore.objects ? [] : (pending.edits?.fields ?? []));
     this.#namedImages = new Set(imagesFor([...this.#edits.objects]));
     // Edits stored before a reload were unsaved if they were then; boxes brought back from the file are saved.
     this.#savedRevision = pending.restore.objects === null && pending.edits?.dirty ? UNSAVED : this.#edits.revision;
@@ -1183,7 +1192,7 @@ class Session {
         return;
       }
       editor.reset();
-      this.#edits.load(stored?.objects ?? chosen.objects ?? []);
+      this.#edits.load(stored?.objects ?? chosen.objects ?? [], stored?.fields ?? []);
       this.#namedImages = new Set(imagesFor([...this.#edits.objects]));
       this.#savedRevision = stored?.dirty ? UNSAVED : this.#edits.revision;
       this.#editsFailed = false;

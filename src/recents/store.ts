@@ -2,7 +2,7 @@
 // Recent documents kept in this browser: the original bytes in the Origin Private File System, and
 // the metadata, thumbnail and file handle in IndexedDB. Storage is best effort: nothing here throws.
 // Reads resolve null or an empty list and writes resolve false when the browser refuses.
-import type { PageObject } from '../engine/types';
+import type { FormValue, PageObject } from '../engine/types';
 import { sha256 } from './hash';
 import {
   fitsAfter,
@@ -63,10 +63,12 @@ export type StoredEdits = {
   at: number;
   /** The pages whose saved boxes were brought back as boxes when these edits began. Absent: none. */
   restored?: number[];
+  /** The values typed into the document's form fields. Absent: none (older versions never wrote it). */
+  fields?: FormValue[];
 };
 
 /** What a write of edits carries, besides the write order stamp. */
-export type EditsBody = { objects: PageObject[]; dirty: boolean; restored: number[] };
+export type EditsBody = { objects: PageObject[]; dirty: boolean; restored: number[]; fields: FormValue[] };
 
 /** An entry of any version as the current version. Older rows are upgraded when they are next written. */
 export function toCurrent(meta: RecentMeta): RecentMetaV2 {
@@ -476,7 +478,7 @@ export async function getEdits(id: string): Promise<StoredEdits | null> {
   lastStamp = Math.max(lastStamp, stored?.at ?? 0, stash?.at ?? 0);
   if (stash && (!stored || stash.at > stored.at)) {
     // Moved into IndexedDB; putEdits removes the stash only once that has landed.
-    void putEdits(id, { objects: stash.objects, dirty: stash.dirty, restored: stash.restored ?? [] }, stash.at);
+    void putEdits(id, { objects: stash.objects, dirty: stash.dirty, restored: stash.restored ?? [], fields: stash.fields ?? [] }, stash.at);
     return stash;
   }
   return stored;
@@ -577,15 +579,25 @@ function stashedIds(): string[] {
   }
 }
 
-/** The stored edits `value` holds, or null if it isn't one. A `restored` that isn't a list of page numbers counts as absent. */
-function asEdits(value: unknown): StoredEdits | null {
+/**
+ * The stored edits `value` holds, or null if it isn't one. A `restored` that isn't a list of page
+ * numbers counts as absent, and so does a `fields` that isn't an array (its entries are checked when
+ * the model loads them).
+ */
+export function asEdits(value: unknown): StoredEdits | null {
   if (typeof value !== 'object' || value === null) return null;
-  const edits = value as StoredEdits;
+  let edits = value as StoredEdits;
   if (!Array.isArray(edits.objects) || typeof edits.at !== 'number') return null;
   const ok = Array.isArray(edits.restored) && edits.restored.every((p) => Number.isInteger(p) && p >= 0);
-  if (edits.restored === undefined || ok) return edits;
-  const { restored: _, ...rest } = edits;
-  return rest;
+  if (edits.restored !== undefined && !ok) {
+    const { restored: _, ...rest } = edits;
+    edits = rest;
+  }
+  if (edits.fields !== undefined && !Array.isArray(edits.fields)) {
+    const { fields: _, ...rest } = edits;
+    edits = rest;
+  }
+  return edits;
 }
 
 /** Whether a document is remembered. False when storage fails too. */

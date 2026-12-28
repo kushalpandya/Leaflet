@@ -4,7 +4,7 @@
 // change in those tests goes through the UI. Installed only when a test sets
 // `window.__leafletTestHooks = true` before the app loads.
 import { placeInk } from '../edit/actions';
-import type { PageObject, Stroke } from '../engine/types';
+import type { FormValue, PageObject, Stroke } from '../engine/types';
 import { prepareImage, prepareSignaturePhoto, type PreparedImage } from '../images/prepare';
 import { deleteImageIfOld, forgetSignature, getImage, listSignatures, putImage, rememberSignature, sweepOrphans } from '../recents/store';
 import { session } from './session.svelte';
@@ -15,6 +15,8 @@ type PreparedForTest = Omit<PreparedImage, 'bytes'> & { bytes: number[] };
 export type LeafletTestHooks = {
   /** The open document's objects. */
   objects(): PageObject[];
+  /** The open document's form values (typed into fields). */
+  fields(): FormValue[];
   dirty(): boolean;
   unsafeToLeave(): boolean;
   storageStale(): boolean;
@@ -52,6 +54,7 @@ export function installTestHooks(): void {
   if (window.__leafletTestHooks !== true) return;
   window.__leafletTest = {
     objects: () => JSON.parse(JSON.stringify(session.edits.objects)) as PageObject[],
+    fields: () => JSON.parse(JSON.stringify(session.edits.fields)) as FormValue[],
     dirty: () => session.dirty,
     unsafeToLeave: () => session.unsafeToLeave,
     storageStale: () => session.storageStale,

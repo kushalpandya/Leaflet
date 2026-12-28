@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The open document's edits: the objects placed on its pages, with undo and redo. Lives in the
 // main thread; the engine only sees the objects when saving.
-import { isComment, isItem, isLine, isMarkup, isRedact, type PageObject, type TextObject } from '../engine/types';
-import { parseObject } from '../engine/objects';
+import { isComment, isItem, isLine, isMarkup, isRedact, type FormValue, type PageObject, type TextObject } from '../engine/types';
+import { parseFormValue, parseObject } from '../engine/objects';
 import { newDocId } from '../recents/address';
 import { FONT_MENU } from '../text/fonts';
 import { inputText } from '../text/layout';
@@ -47,6 +47,8 @@ function same(a: PageObject, b: PageObject): boolean {
 export class EditModel {
   /** The objects, in drawing order. Replaced, never mutated, so each value can be kept in history. */
   objects = $state.raw<PageObject[]>([]);
+  /** The values typed into form fields, one per field name. Replaced, never mutated; `objects` is untouched by a value change. */
+  fields = $state.raw<FormValue[]>([]);
   /** Names the current state; see History.revision. */
   revision = $state(0);
   canUndo = $state(false);
@@ -94,6 +96,26 @@ export class EditModel {
     return true;
   }
 
+  /** The value set for the field `name`, undefined when none has been. */
+  fieldValue(name: string): string | undefined {
+    return this.fields.find((f) => f.name === name)?.value;
+  }
+
+  /**
+   * Sets the value of the field `name`: adds its entry or updates it, as one step (consecutive calls
+   * with the same `mergeKey` are one, typing in a field). False when the value breaks `parseFormValue`'s
+   * rules (nothing changes); setting what it already is gives no step and is true.
+   */
+  setField(name: string, value: string, mergeKey?: string): boolean {
+    const after = parseFormValue({ name, value });
+    if (!after) return false;
+    const index = this.fields.findIndex((f) => f.id === after.id);
+    const before = index === -1 ? null : this.fields[index];
+    if (before && before.value === after.value) return true;
+    this.#record(before ? [{ kind: 'update', before, after }] : [{ kind: 'add', before: null, after, index: this.fields.length }], mergeKey);
+    return true;
+  }
+
   /** With the merge key of the box's typing, removing a box left empty cancels out its creation. */
   remove(id: string, mergeKey?: string): void {
     const index = this.objects.findIndex((o) => o.id === id);
@@ -116,9 +138,10 @@ export class EditModel {
     this.#history.seal();
   }
 
-  /** Replaces the objects with stored ones, with no history. */
-  load(objects: PageObject[]): void {
+  /** Replaces the objects and field values with stored ones, with no history. */
+  load(objects: PageObject[], fields: FormValue[] = []): void {
     this.objects = objects.flatMap((o) => clean(o) ?? []);
+    this.fields = fields.flatMap((f) => parseFormValue(f) ?? []);
     this.#history.clear();
     this.#sync();
   }
@@ -129,7 +152,12 @@ export class EditModel {
   }
 
   #apply(changes: Change[]): void {
-    this.objects = applyChanges(this.objects, changes);
+    // Each list is only replaced when one of its own entries changed: consumers re-render on identity.
+    const isValue = (c: Change) => (c.before ?? c.after)?.type === 'field';
+    const values = changes.filter(isValue) as Change<FormValue>[];
+    const objects = changes.filter((c) => !isValue(c)) as Change<PageObject>[];
+    if (objects.length > 0) this.objects = applyChanges(this.objects, objects);
+    if (values.length > 0) this.fields = applyChanges(this.fields, values);
     this.#sync();
     this.#onChange(this);
   }

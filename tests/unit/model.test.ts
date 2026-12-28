@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { expect, test } from 'vitest';
+import { describe, expect, it, test } from 'vitest';
 import { EditModel, inputText, newTextObject } from '../../src/edit/model.svelte';
 import type { InkObject } from '../../src/engine/types';
 import { commentObject, lineObject, markupObject, penObject, redactObject, shapeObject } from './helpers';
@@ -243,4 +243,104 @@ test('loading drops a stored box that breaks the rules and keeps its page', () =
   const model = new EditModel();
   model.load([redactObject({ id: 'a', page: 2 }), redactObject({ id: 'b', height: 1 })]);
   expect(model.objects).toEqual([redactObject({ id: 'a', page: 2 })]);
+});
+
+describe('form values', () => {
+  it('setField adds, then updates, with no step when unchanged', () => {
+    const model = new EditModel();
+    expect(model.fieldValue('name')).toBeUndefined();
+    expect(model.setField('name', 'Ann')).toBe(true);
+    expect(model.fields).toEqual([{ id: 'field:name', type: 'field', name: 'name', value: 'Ann' }]);
+    expect(model.fieldValue('name')).toBe('Ann');
+    const revision = model.revision;
+    expect(model.setField('name', 'Ann')).toBe(true);
+    expect(model.revision).toBe(revision);
+    expect(model.setField('name', 'Anne')).toBe(true);
+    expect(model.fields).toHaveLength(1);
+    expect(model.fieldValue('name')).toBe('Anne');
+    expect(model.revision).not.toBe(revision);
+  });
+
+  it('refuses an invalid value and changes nothing', () => {
+    const model = new EditModel();
+    expect(model.setField('', 'x')).toBe(false);
+    expect(model.setField('n', 'x'.repeat(100_001))).toBe(false);
+    expect(model.fields).toEqual([]);
+    expect(model.canUndo).toBe(false);
+  });
+
+  it('a merge key makes typing one step, undone to the first entry', () => {
+    const model = new EditModel();
+    model.setField('name', 'A', 'type:name');
+    model.setField('name', 'An', 'type:name');
+    model.setField('name', 'Ann', 'type:name');
+    model.undo();
+    expect(model.fields).toEqual([]);
+    expect(model.canUndo).toBe(false);
+    expect(model.canRedo).toBe(true);
+    model.redo();
+    expect(model.fieldValue('name')).toBe('Ann');
+  });
+
+  it('undo goes back one value, not to nothing, once the entry existed', () => {
+    const model = new EditModel();
+    model.setField('name', 'Ann');
+    model.setField('name', 'Bob');
+    model.undo();
+    expect(model.fieldValue('name')).toBe('Ann');
+    model.undo();
+    expect(model.fieldValue('name')).toBeUndefined();
+  });
+
+  it('keeps the objects array when a value changes, and the fields array when an object changes', () => {
+    const model = new EditModel();
+    model.add(newTextObject(0, 1, 2));
+    const objects = model.objects;
+    model.setField('name', 'Ann');
+    expect(model.objects).toBe(objects);
+    const fields = model.fields;
+    model.add(newTextObject(0, 3, 4));
+    expect(model.fields).toBe(fields);
+    model.undo();
+    expect(model.fields).toBe(fields);
+    model.undo();
+    model.undo();
+    expect(model.fields).toEqual([]);
+  });
+
+  it('objects and values share one history', () => {
+    const model = new EditModel();
+    model.add(newTextObject(0, 1, 2));
+    model.setField('name', 'Ann');
+    model.undo();
+    expect(model.objects).toHaveLength(1);
+    expect(model.fields).toEqual([]);
+    model.undo();
+    expect(model.objects).toEqual([]);
+    expect(model.canUndo).toBe(false);
+  });
+
+  it('calls onChange for a value change', () => {
+    let changes = 0;
+    const model = new EditModel(() => changes++);
+    model.setField('name', 'Ann');
+    model.undo();
+    expect(changes).toBe(2);
+  });
+
+  it('load takes values through the rules, with no history', () => {
+    const model = new EditModel();
+    model.load([], [
+      { id: 'x', type: 'field', name: 'a', value: 'one' },
+      { id: 'field:b', type: 'field', name: '', value: 'bad' },
+      { id: 'field:c', type: 'field', name: 'c', value: 'line\r\nbreak' },
+    ]);
+    expect(model.fields).toEqual([
+      { id: 'field:a', type: 'field', name: 'a', value: 'one' },
+      { id: 'field:c', type: 'field', name: 'c', value: 'line\nbreak' },
+    ]);
+    expect(model.canUndo).toBe(false);
+    model.load([]);
+    expect(model.fields).toEqual([]);
+  });
 });

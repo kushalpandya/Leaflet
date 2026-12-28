@@ -1,27 +1,31 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Undo and redo for page objects. A step is a list of changes; undoing returns the changes that
-// reverse it, redoing returns it again, and the caller applies them with applyChanges.
-import type { PageObject } from '../engine/types';
+// Undo and redo for page objects and form values, in one history. A step is a list of changes;
+// undoing returns the changes that reverse it, redoing returns it again, and the caller applies
+// them with applyChanges (to the list each change belongs to).
+import type { FormValue, PageObject } from '../engine/types';
+
+/** Anything kept in a list by `id`: a page object or a form value. */
+export type Entry = { id: string };
 
 /**
- * One object added, removed or changed. `before` and `after` are whole objects (null for an add's
- * before and a remove's after). `index` is the object's place in the list: where an added object
+ * One entry added, removed or changed. `before` and `after` are whole entries (null for an add's
+ * before and a remove's after). `index` is the entry's place in its list: where an added one
  * goes, or where a removed one was, so undoing a removal puts it back in the same place.
  */
-export type Change = {
+export type Change<T extends Entry = PageObject | FormValue> = {
   kind: 'add' | 'remove' | 'update';
-  before: PageObject | null;
-  after: PageObject | null;
+  before: T | null;
+  after: T | null;
   index?: number;
 };
 
 type Step = { id: number; key: string | undefined; changes: Change[] };
 
-function idOf(change: Change): string {
+function idOf(change: Change<Entry>): string {
   return (change.before ?? change.after)!.id;
 }
 
-function kindOf(before: PageObject | null, after: PageObject | null): Change['kind'] {
+function kindOf(before: Entry | null, after: Entry | null): Change['kind'] {
   return before === null ? 'add' : after === null ? 'remove' : 'update';
 }
 
@@ -131,9 +135,9 @@ export class History {
   }
 }
 
-/** `objects` with `changes` applied in order. Never mutates `objects`. */
-export function applyChanges(objects: readonly PageObject[], changes: readonly Change[]): PageObject[] {
-  const out = [...objects];
+/** `list` with `changes` applied in order. Never mutates `list`. */
+export function applyChanges<T extends Entry>(list: readonly T[], changes: readonly Change<T>[]): T[] {
+  const out = [...list];
   for (const change of changes) {
     const id = idOf(change);
     const at = out.findIndex((o) => o.id === id);
