@@ -261,6 +261,9 @@
           {#if session.newerEdits}
             <!-- Not dismissable, and no way to take the document over: its edits are from a newer Leaflet, which this tab can't write. -->
             <Notice message={copy.readOnlyNewerVersion} />
+          {:else if session.editsUnreadable}
+            <!-- Not dismissable: the stored edits couldn't be read, so nothing is written over them until a read works. -->
+            <Notice message={copy.readOnlyEditsUnreadable} action={{ label: copy.tryAgain, onclick: () => void session.retryEdits() }} />
           {:else if session.readOnly}
             <!-- Not dismissable: it says why the tools are disabled, and offers the way out. -->
             <Notice

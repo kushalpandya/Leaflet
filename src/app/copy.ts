@@ -97,6 +97,8 @@ const copy = {
   readOnlyOtherTab: 'This document is open for editing in another tab.',
   editHereInstead: 'Edit here instead',
   readOnlyNewerVersion: 'These changes were made in a newer version of Leaflet, so they open read-only here. Update Leaflet, or open it where you made them, to keep editing.',
+  readOnlyEditsUnreadable: "Your earlier changes to this document couldn't be read from this browser's storage, so it's shown read-only to keep them safe.",
+  tryAgain: 'Try again',
   toolText: 'Text',
   toolEditText: 'Edit text',
   editedTextFormat: 'Edited text format',

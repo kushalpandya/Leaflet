@@ -448,15 +448,20 @@ async function removeFile(id: string): Promise<void> {
   }
 }
 
-/** The newest `dirty` flag per document, from stored edits and stashes. */
-async function unsavedFlags(): Promise<Map<string, boolean>> {
+/**
+ * The newest `dirty` flag per document, from stored edits and stashes. When the stored edits can't be read
+ * only the stashes are known: `strict` throws then instead (an eviction plan must not treat edits it
+ * couldn't read as "none unsaved").
+ */
+async function unsavedFlags(strict = false): Promise<Map<string, boolean>> {
   const latest = new Map<string, { dirty: boolean; at: number }>();
   try {
     await eachRow(EDITS, (key, value) => {
       const edits = asEdits(value);
       if (edits) latest.set(String(key), { dirty: edits.dirty, at: edits.at });
     });
-  } catch {
+  } catch (err) {
+    if (strict) throw err;
     // Only the stashes are known.
   }
   for (const id of stashedIds()) {
@@ -480,12 +485,13 @@ export async function listRecents(): Promise<RecentListing[]> {
 }
 
 /**
- * A remembered document with its bytes and edits. Null when it isn't stored (or storage fails);
- * 'busy' when another tab is holding up storage, so it may well be stored but can't be read now.
+ * A remembered document with its bytes and edits (`'unreadable'` when its edits couldn't be read, see
+ * `getEdits`). Null when it isn't stored (or storage fails); 'busy' when another tab is holding up
+ * storage, so it may well be stored but can't be read now.
  */
 export async function getRecent(
   id: string,
-): Promise<{ meta: RecentMetaV2; bytes: Uint8Array; handle: FileSystemFileHandle | null; edits: StoredEdits | null } | null | 'busy'> {
+): Promise<{ meta: RecentMetaV2; bytes: Uint8Array; handle: FileSystemFileHandle | null; edits: StoredEdits | null | 'unreadable' } | null | 'busy'> {
   try {
     const row = await getRow(id);
     if (!row) return null;
@@ -498,16 +504,19 @@ export async function getRecent(
 }
 
 /**
- * A document's edits, or null when it has none (or storage fails): the stored copy, or the stash
- * when that is newer (then it is stored now, and the stash goes once that lands).
+ * A document's edits, or null when it has none (the read worked and nothing is stored or stashed): the
+ * stored copy, or the stash when that is newer (then it is stored now, and the stash goes once that
+ * lands). `'unreadable'` when the read of IndexedDB failed (a transaction error, a closed or busy
+ * database), whether or not a stash exists: a stash can be older than the row that couldn't be read, so
+ * it is neither returned nor moved, and stays in localStorage. A caller must never store over it.
  */
-export async function getEdits(id: string): Promise<StoredEdits | null> {
+export async function getEdits(id: string): Promise<StoredEdits | null | 'unreadable'> {
   let stored: StoredEdits | null = null;
   try {
     const row = await transact<StoredEdits | undefined>(EDITS, 'readonly', (tx) => tx.objectStore(EDITS).get(id));
     stored = asEdits(row);
   } catch {
-    // Perhaps the stash has them.
+    return 'unreadable';
   }
   const stash = readStash(id);
   // Later writes must order after anything already written (another tab's clock may run ahead).
@@ -697,7 +706,7 @@ async function putRecentNow(
 ): Promise<PutResult> {
   let evictions: string[];
   try {
-    const unsaved = await unsavedFlags();
+    const unsaved = await unsavedFlags(true);
     // Documents with unsaved edits are never evicted (pickEvictions).
     const others = (await allRows())
       .filter((row) => row.id !== meta.id)

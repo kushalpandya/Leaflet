@@ -91,6 +91,8 @@ type Pending = {
   readOnly?: boolean;
   /** The stored edits are from a newer Leaflet (see fromNewer): read-only, no lock taken, never saved from here. */
   newer?: boolean;
+  /** The stored edits couldn't be read (see getEdits): read-only, no lock taken, nothing stored, never saved over the entry. */
+  unreadable?: boolean;
   /** The pages whose saved boxes come back as boxes, and the objects to show for them (see choosePages). */
   restore: { pages: number[]; objects: PageObject[] | null };
   /** The pictures of the restored pages, read by the engine when it took the drawing out. */
@@ -198,6 +200,8 @@ class Session {
   #readOnly = $state(false);
   /** The open document's stored edits are from a newer Leaflet: shown read-only, never edited or saved from here. */
   #newer = $state(false);
+  /** The open document's stored edits couldn't be read: shown read-only with none loaded, so nothing is ever written over them. */
+  #unreadable = $state(false);
   /** Edit here instead is taking the document over from another tab. */
   #takingOver = $state(false);
   /** The open document's edit lock (`leaflet-doc-<id>`) while this tab holds it. */
@@ -283,6 +287,15 @@ class Session {
     return this.#newer;
   }
 
+  /**
+   * True when the open document's stored edits couldn't be read from storage: this tab shows it read-only
+   * with none loaded, takes no lock and stores nothing (a write would replace the edits it couldn't see),
+   * and its saves leave the entry alone, until Try again (`retryEdits`) reads them.
+   */
+  get editsUnreadable(): boolean {
+    return this.#unreadable;
+  }
+
   /** True while editHere is taking the document over. */
   get takingOver(): boolean {
     return this.#takingOver;
@@ -340,20 +353,26 @@ class Session {
     if (docId !== this.#docCounter) return;
     let opened = outcome;
     let edits: StoredEdits | null = null;
+    let unreadable = false;
     if (existing) {
       // Edits written a moment ago (the same document left just now) are read once written.
       await Promise.all(this.#editWrites);
       const stored = existing.sha256 === hash ? await getEdits(existing.id) : await getRecent(existing.id);
       if (docId !== this.#docCounter) return;
-      if (typeof stored === 'object' && stored !== null && 'bytes' in stored && stored.edits) {
+      if (typeof stored === 'object' && stored !== null && 'bytes' in stored && stored.edits === 'unreadable') {
+        // The file is the entry's last save, and whether it has stored edits can't be told: the file as
+        // opened shows read-only, with the entry untouched, until a later read works (Try again).
+        unreadable = true;
+      } else if (typeof stored === 'object' && stored !== null && 'bytes' in stored && stored.edits) {
         // The file is the entry's last save, with its edits drawn in. Edit the stored original with
         // the edits on top instead, so a save never draws them a second time.
         const reopened = await this.#openInEngine(stored.bytes, docId);
         if (!reopened) return;
         opened = reopened;
-        edits = stored.edits;
+        edits = stored.edits as StoredEdits;
       } else if (existing.sha256 === hash) {
-        edits = stored as StoredEdits | null;
+        if (stored === 'unreadable') unreadable = true;
+        else edits = stored as StoredEdits | null;
       } else {
         // The stored original or its edits are gone: the file as opened starts a new entry.
         existing = null;
@@ -409,6 +428,8 @@ class Session {
       needsThumbnail: !locked && !existing?.hasThumbnail,
       storeEdits: !locked,
       edits: locked ? null : edits,
+      unreadable: !locked && unreadable ? true : undefined,
+      readOnly: !locked && unreadable ? true : undefined,
       restore: { pages: [], objects: null },
       pictures: [],
     };
@@ -469,7 +490,9 @@ class Session {
       initialZoom: meta.zoom,
       needsThumbnail: !meta.locked && !meta.hasThumbnail,
       storeEdits: !meta.locked,
-      edits: meta.locked ? null : edits,
+      edits: meta.locked || edits === 'unreadable' ? null : edits,
+      unreadable: !meta.locked && edits === 'unreadable' ? true : undefined,
+      readOnly: !meta.locked && edits === 'unreadable' ? true : undefined,
       restore: { pages: [], objects: null },
       pictures: [],
     };
@@ -1125,6 +1148,7 @@ class Session {
     this.#savedRevision = this.#edits.revision;
     this.#readOnly = false;
     this.#newer = false;
+    this.#unreadable = false;
     this.#takingOver = false;
     this.#restored = [];
     this.#namedImages = new Set();
@@ -1318,6 +1342,7 @@ class Session {
     const storable = recentId !== null && pending.storeEdits && !info.wasEncrypted && this.#notRemembered !== docId;
     // A read-only tab stores nothing: the tab editing the document does.
     this.#newer = pending.newer === true;
+    this.#unreadable = pending.unreadable === true;
     this.#readOnly = pending.readOnly === true;
     if (this.#readOnly) {
       this.#handedOver.add(docId);
@@ -1333,6 +1358,19 @@ class Session {
   }
 
   /**
+   * Try again after the stored edits couldn't be read: opens the document again from storage (the
+   * address already names it), so a failure that has passed shows the edits, editable.
+   */
+  retryEdits(): Promise<void> {
+    const state = this.#state;
+    if (state.kind !== 'ready' || !this.#unreadable || !state.recentId) return Promise.resolve();
+    const position = this.#position;
+    const page = position && position.id === state.recentId ? position.page - 1 : state.initialPage;
+    this.flush();
+    return this.openRecent(state.recentId, page);
+  }
+
+  /**
    * Takes the open document over from the tab editing it: asks that tab to store its edits and let
    * go, takes the edit lock (from a tab that doesn't answer within HANDOVER_TIMEOUT_MS too), then
    * shows the stored edits and edits from here.
@@ -1340,7 +1378,7 @@ class Session {
   async editHere(): Promise<void> {
     const state = this.#state;
     const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
-    if (state.kind !== 'ready' || !this.#readOnly || this.#newer || this.#takingOver || !state.recentId || !locks) return;
+    if (state.kind !== 'ready' || !this.#readOnly || this.#newer || this.#unreadable || this.#takingOver || !state.recentId || !locks) return;
     const { docId, recentId: id } = state;
     const isCurrent = () => this.#isReady(docId);
     this.#takingOver = true;
@@ -1348,6 +1386,11 @@ class Session {
       // Look before taking over: a tab running a newer Leaflet keeps editing its own edits.
       const peek = await getEdits(id);
       if (!isCurrent()) return;
+      if (peek === 'unreadable') {
+        // Taking over would store over edits this tab can't see: stay read-only until a read works.
+        this.#unreadable = true;
+        return;
+      }
       if (peek && fromNewer(peek)) {
         this.#newer = true;
         return;
@@ -1376,6 +1419,11 @@ class Session {
       // What the other tab stored as it let go (it may have stashed them).
       const stored = await getEdits(id);
       if (!isCurrent()) return;
+      if (stored === 'unreadable') {
+        this.#releaseLock();
+        this.#unreadable = true;
+        return;
+      }
       if (stored && fromNewer(stored)) {
         // The other tab runs a newer Leaflet: its edits stay as they are, shown read-only, and it can have the lock back.
         this.#releaseLock();
@@ -1419,8 +1467,10 @@ class Session {
     if (docId !== this.#docCounter) return false;
     if (await this.#claim(id, docId, 'wait')) {
       // Let go by a tab that just stored its edits (a reload, or another tab leaving the document).
-      const edits = await getEdits(id);
+      const read = await getEdits(id);
       if (docId !== this.#docCounter) return false;
+      const unreadable = read === 'unreadable';
+      const edits = unreadable ? null : read;
       // Stored for other pages than the ones taken out here: reopen, which restores the right ones.
       const chosen = choosePages(info.restorable, edits);
       if (!samePages(chosen.pages, pending.restore.pages)) {
@@ -1429,7 +1479,12 @@ class Session {
       }
       pending.edits = edits;
       pending.restore = chosen;
-      if (edits && fromNewer(edits)) {
+      if (unreadable) {
+        // Read-only with none loaded, and no lock: this tab must never store over what it couldn't read.
+        this.#releaseLock();
+        pending.unreadable = true;
+        pending.readOnly = true;
+      } else if (edits && fromNewer(edits)) {
         this.#releaseLock();
         this.#markNewer(pending);
       }

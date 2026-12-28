@@ -26,6 +26,7 @@ export type LeafletTestHooks = {
   dirty(): boolean;
   unsafeToLeave(): boolean;
   storageStale(): boolean;
+  editsUnreadable(): boolean;
   /** Another tab is holding up storage (an open blocked past its wait): every storage call fails at once. */
   storageBusy(): boolean;
   /** What the update prompt's Reload does before reloading: stores the edits; false when it can't. */
@@ -79,6 +80,7 @@ export function installTestHooks(): void {
     dirty: () => session.dirty,
     unsafeToLeave: () => session.unsafeToLeave,
     storageStale: () => session.storageStale,
+    editsUnreadable: () => session.editsUnreadable,
     storageBusy,
     prepareForUpdate: () => session.prepareForUpdate(),
     prepare: async (file) => forTest(await prepareImage(file)),

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EDITS_LEVEL, fromNewer, getEdits, type StoredEdits } from '../../src/recents/store';
 import { newTextObject } from '../../src/edit/model.svelte';
 import { shapeObject } from './helpers';
+import { fakeIndexedDB } from './fake-idb';
 
 const row = (extra: Record<string, unknown> = {}): StoredEdits =>
   ({ v: 2, objects: [], dirty: true, at: 1, restored: [0], fields: [], ...extra }) as StoredEdits;
@@ -39,6 +40,8 @@ describe('a stash from a newer Leaflet', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it('is read as it is, with every key it holds (it is moved into storage verbatim)', async () => {
+    // The database reads fine and holds nothing: only the stash has edits.
+    vi.stubGlobal('indexedDB', fakeIndexedDB({}, new Set(), []));
     const stash = { v: 3, objects: [{ id: 'a', type: 'sticker' }], dirty: true, at: 5, needs: 99, layers: [1] };
     vi.stubGlobal('localStorage', {
       getItem: (key: string) => (key === 'leaflet.edits.abc' ? JSON.stringify(stash) : null),
@@ -47,6 +50,6 @@ describe('a stash from a newer Leaflet', () => {
     });
     const edits = await getEdits('abc');
     expect(edits).toEqual(stash);
-    expect(fromNewer(edits!)).toBe(true);
+    expect(fromNewer(edits as StoredEdits)).toBe(true);
   });
 });

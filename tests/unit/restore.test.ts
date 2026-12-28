@@ -2,8 +2,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { choosePages, samePages } from '../../src/app/restore';
 import type { PageObject, RestorablePage } from '../../src/engine/types';
-import { asEdits, getEdits } from '../../src/recents/store';
+import { asEdits } from '../../src/recents/store';
 import type { StoredEdits } from '../../src/recents/store';
+import { fakeIndexedDB } from './fake-idb';
 
 function box(id: string, page: number): PageObject {
   return {
@@ -23,6 +24,16 @@ const restorable: RestorablePage[] = [
   { page: 0, objects: [box('a', 0), box('b', 0)] },
   { page: 1, objects: [box('c', 1)] },
 ];
+
+/** The edits of a database that reads fine and holds none, so only the stash has them. */
+async function getEdits(id: string): Promise<StoredEdits | null> {
+  vi.stubGlobal('indexedDB', fakeIndexedDB({}, new Set(), []));
+  // A fresh store module each time: it keeps its connection (and so this fake's rows) between calls.
+  vi.resetModules();
+  const edits = await (await import('../../src/recents/store')).getEdits(id);
+  if (edits === 'unreadable') throw new Error('the fake database failed');
+  return edits;
+}
 
 const stored = (objects: PageObject[], restored?: number[]): StoredEdits => ({ v: 2, objects, dirty: false, at: 1, ...(restored ? { restored } : {}) });
 
