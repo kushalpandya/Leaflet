@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
-import { INK_COLOURS, inkOutlines, outlinePath, penWidth } from '../../src/engine/ink';
+import { INK_COLOURS, inkOutlines, outlinePath, penOutlines, penRadius, penWidth, strokeOutlines } from '../../src/engine/ink';
+import { inkObject, penObject } from './helpers';
 
 type Poly = [number, number][];
 
@@ -181,5 +182,34 @@ describe('outlinePath', () => {
 
   it('is empty for no polygons', () => {
     expect(outlinePath([])).toBe('');
+  });
+});
+
+describe('strokeOutlines and the pen', () => {
+  it('inkOutlines is strokeOutlines with the ink radius', () => {
+    const o = inkObject();
+    const expected = strokeOutlines(o.strokes, o.width, o.height, (p) => penWidth(Math.max(o.width, o.height), p) / 2);
+    expect(inkOutlines(o)).toEqual(expected);
+  });
+
+  it('a one point pen stroke is a 12 sided circle of the pen radius', () => {
+    const at = (pressure: number, highlighter = false) =>
+      penOutlines(penObject({ thickness: 4, highlighter, strokes: [{ points: [[0.5, 0.5, pressure]] }] }));
+    const check = (polys: [number, number][][], r: number) => {
+      expect(polys).toHaveLength(1);
+      expect(polys[0]).toHaveLength(12);
+      for (const [x, y] of polys[0]) expect(Math.hypot(x - 50, y - 20)).toBeCloseTo(r, 9);
+    };
+    check(at(0.5), 2);
+    check(at(1), 3);
+    // A highlighter ignores pressure.
+    check(at(0.1, true), 2);
+    check(at(1, true), 2);
+  });
+
+  it('penRadius follows the pen and highlighter rules', () => {
+    expect(penRadius({ thickness: 4, highlighter: false }, 0.5)).toBe(2);
+    expect(penRadius({ thickness: 4, highlighter: false }, 0)).toBe(1);
+    expect(penRadius({ thickness: 12, highlighter: true }, 0.9)).toBe(6);
   });
 });

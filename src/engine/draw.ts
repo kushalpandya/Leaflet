@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Draws page objects (added text, pictures, ink, shapes and lines) into a document's pages as ordinary page
+// Draws page objects (added text, pictures, ink, shapes, lines, pens, text marks and comments) into a document's pages as ordinary page
 // content. Runs in the worker on a fresh copy for every save.
 import { Image, PDFDocument, type Font, type Matrix, type PDFObject } from 'mupdf';
 import { fontKey } from '../text/fonts';
 import { advance, drawableText, hasGlyphs, type Layout } from '../text/layout';
 import { itemMatrix } from './geometry';
-import { inkOutlines } from './ink';
-import { layoutOf } from './objects';
+import { inkOutlines, penOutlines } from './ink';
+import { blends, markupPolygons } from './markup';
+import { commentHeight, layoutOf, textOrigin } from './objects';
 import { pageGeometry, writeRecord } from './record';
 import { sha256Hex } from './sha256';
-import { arrowHeadSegments, lineSegments, MITER_LIMIT, segmentsToPdf, shapeSegments } from './shapes';
+import { arrowHeadSegments, bubbleSegments, BUBBLE_LINE, lineSegments, MITER_LIMIT, segmentsToPdf, shapeSegments } from './shapes';
 import { isTagged, tagPage, type TagItem } from './structure';
-import type { ImageObject, InkObject, LineObject, PageObject, ShapeObject, TextObject } from './types';
+import type { CommentObject, ImageObject, InkObject, LineObject, MarkupObject, PageObject, PenObject, ShapeObject, TextObject } from './types';
 
 /** `one` then `two`, as MuPDF's Matrix.concat. */
 function concat(one: Matrix, two: Matrix): Matrix {
@@ -84,10 +85,10 @@ type DocFont = { ref: PDFObject; width: (gid: number) => number };
 /** One character to draw: its glyph id and the advance layoutText gave it, in 1/1000 em. */
 type Glyph = { gid: number; advance: number };
 type PlannedLine = { index: number; x: number; glyphs: Glyph[] };
-type Planned = { obj: TextObject; layout: Layout; key: string; lines: PlannedLine[] };
+type Planned = { obj: TextObject | CommentObject; layout: Layout; key: string; lines: PlannedLine[] };
 
 /** Lays an object out and picks its glyphs. Characters the metrics lack are glyph 0, the missing glyph. */
-function plan(obj: TextObject, fonts: Map<string, Font>): Planned | null {
+function plan(obj: TextObject | CommentObject, fonts: Map<string, Font>): Planned | null {
   const layout = layoutOf(obj);
   if (!layout) return null;
   const key = fontKey(layout.font, obj.style);
@@ -305,10 +306,10 @@ export function postScriptName(ttf: Uint8Array): string | null {
 const ALT_IMAGE = 'Image';
 const ALT_SIGNATURE = 'Signature';
 
-/** The structure element for an object, or null for shapes and lines, which carry no text and are artifacts. */
+/** The structure element for an object, or null for artifacts (shapes, lines, pens and marks, which carry no text). */
 function tagItemOf(obj: PageObject): TagItem | null {
-  if (obj.type === 'shape' || obj.type === 'line') return null;
-  if (obj.type === 'text') return { id: obj.id, role: 'P' };
+  if (obj.type === 'text' || obj.type === 'comment') return { id: obj.id, role: 'P' };
+  if (obj.type !== 'image' && obj.type !== 'ink') return null;
   return { id: obj.id, role: 'Figure', alt: obj.type === 'ink' || obj.signature ? ALT_SIGNATURE : ALT_IMAGE };
 }
 
@@ -391,7 +392,49 @@ function lineOps(o: LineObject, toUser: Matrix): string[] {
   return [...ops, 'Q'];
 }
 
+/** `/<gs> gs` lines for an object that blends: the name of the page's Multiply graphics state, or none. */
+const useState = (gs: string | null): string[] => (gs ? [`/${gs} gs`] : []);
+
+/** Fills the polygons (`m l ... h`, 2 decimals) in the current coordinate system. */
+const polygonPaths = (polys: [number, number][][]): string[] =>
+  polys
+    .filter((poly) => poly.length > 0)
+    .map((poly) => poly.map(([x, y], i) => `${fixed(x, 2)} ${fixed(y, 2)} ${i === 0 ? 'm' : 'l'}`).join(' ') + ' h');
+
+/** A pen or highlighter as `q [/<gs> gs] <cm> <colour> <polygons> f Q`: ink's drawing with the pen's radius, and Multiply for a highlighter. One fill, so a group's strokes never darken where they cross. */
+function penOps(o: PenObject, toUser: Matrix, gs: string | null): string[] {
+  const local: Matrix = [1 / o.width, 0, 0, 1 / o.height, 0, 0];
+  const cm = concat(concat(local, itemMatrix(o)), toUser);
+  return ['q', ...useState(o.highlighter ? gs : null), `${cm.map((n) => fixed(n, 6)).join(' ')} cm`, fill(o.color), ...polygonPaths(penOutlines(o)), 'f', 'Q'];
+}
+
+/** A text mark as `q [/<gs> gs] <toUser cm> <colour> <polygons in view space> f Q`: a highlight blends with Multiply, an underline or strike-out is solid. */
+function markupOps(o: MarkupObject, toUser: Matrix, gs: string | null): string[] {
+  return ['q', ...useState(o.kind === 'highlight' ? gs : null), `${toUser.map((n) => fixed(n, 6)).join(' ')} cm`, fill(o.color), ...polygonPaths(markupPolygons(o)), 'f', 'Q'];
+}
+
+/** A comment's bubble as `q <toUser cm> 1 w 0 j <text colour> RG <fill> rg <path in view space> B Q`. */
+function bubbleOps(o: CommentObject, layout: Layout, toUser: Matrix): string[] {
+  const box = { x: o.x, y: o.y, width: o.width, height: commentHeight(o, layout) };
+  return [
+    'q',
+    `${toUser.map((n) => fixed(n, 6)).join(' ')} cm`,
+    `${num(BUBBLE_LINE)} w`,
+    '0 j',
+    stroke(o.color),
+    fill(o.fill),
+    ...segmentsToPdf(bubbleSegments(box, { x: o.tailX, y: o.tailY })),
+    'B',
+    'Q',
+  ];
+}
+
 type Entry = { obj: PageObject; text: Planned | null };
+
+/** Adds the Multiply blend mode ExtGState to `doc` once. The caller destroys it. */
+function multiplyState(doc: PDFDocument): PDFObject {
+  return doc.addObject({ Type: 'ExtGState', BM: 'Multiply' });
+}
 
 /**
  * Draws `objects` into `doc`'s pages. Each page that has objects keeps its content streams
@@ -400,9 +443,11 @@ type Entry = { obj: PageObject; text: Planned | null };
  * leaves open, and with one extra `q` for every unmatched `Q`) and then draws, itself in `q ... Q`,
  * each object as `/Leaflet <</Id (id)>> BDC ... EMC` around its text (and, when underlined, its
  * underline rectangles), its picture (`q <cm> /LeafletImg<n> Do Q`), its ink (filled outlines), or
- * its shape or line (stroked, and filled, vector paths); in a tagged PDF also inside
- * `/P <</MCID n>> BDC ... EMC` (`/Figure` for pictures and ink), one element of the reading structure
- * per object, see structure.ts, except shapes and lines, which are `/Artifact BMC ... EMC` and have none. `fonts` holds a MuPDF Font per
+ * its shape or line (stroked, and filled, vector paths), its pen or mark (filled polygons, a
+ * highlighter or highlight with the Multiply blend state, see `blends`) or its comment (a bubble path, then
+ * text); in a tagged PDF also inside `/P <</MCID n>> BDC ... EMC` (`/Figure` for pictures and ink),
+ * one element of the reading structure per object, see structure.ts, except shapes, lines, pens and
+ * marks, which are `/Artifact BMC ... EMC` and have none (a comment's bubble is an artifact, its text a `/P`). `fonts` holds a MuPDF Font per
  * `fontKey` (see fontsFor); they are added once each, subset to the glyphs used. `images` holds the
  * encoded bytes of every picture by hash (a missing one throws `missing-image:<hash>`); each is
  * added once as an image XObject, however often it is placed. Each page also gets a record of its
@@ -423,7 +468,7 @@ export function drawObjects(
   const count = doc.countPages();
   for (const obj of objects) {
     let planned: Planned | null = null;
-    if (obj.type === 'text') {
+    if (obj.type === 'text' || obj.type === 'comment') {
       planned = plan(obj, fonts);
       if (!planned) continue;
     } else if (obj.type === 'image') {
@@ -443,11 +488,14 @@ export function drawObjects(
   const docFonts = embedFonts(doc, used);
   const docImages = embedImages(doc, hashes, images);
   const tagged = tag && isTagged(doc);
+  // One Multiply graphics state for the whole save, only when something blends.
+  const blend = objects.some(blends) ? multiplyState(doc) : null;
 
   try {
-    for (const [index, entries] of byPage) drawPage(doc, index, entries, docFonts, docImages, tagged);
+    for (const [index, entries] of byPage) drawPage(doc, index, entries, docFonts, docImages, tagged, blend);
   } finally {
     for (const ref of docImages.values()) ref.destroy();
+    blend?.destroy();
   }
 }
 
@@ -458,6 +506,7 @@ function drawPage(
   docFonts: Map<string, DocFont>,
   docImages: Map<string, PDFObject>,
   tagged: boolean,
+  blend: PDFObject | null,
 ): void {
   const page = doc.loadPage(index);
   try {
@@ -467,22 +516,36 @@ function drawPage(
     const resources = ownResources(doc, pageObj);
     const pageFonts = ownDictionary(doc, resources, 'Font');
     const pageImages = entries.some(({ obj }) => obj.type === 'image') ? ownDictionary(doc, resources, 'XObject') : null;
+    // The Multiply state, named on this page only when something here blends.
+    let gs: string | null = null;
+    if (blend && entries.some(({ obj }) => blends(obj))) {
+      const states = ownDictionary(doc, resources, 'ExtGState');
+      let k = 1;
+      while (!states.get(`LeafletGS${k}`).isNull()) k++;
+      gs = `LeafletGS${k}`;
+      states.put(gs, blend);
+    }
     const names = new Map<string, string>();
     const imageNames = new Map<string, string>();
     const xobjects: Record<string, string> = {};
     const ops: string[] = ['q', '0 Tc 0 Tw 100 Tz 0 TL 0 Tr 0 Ts'];
     // In a tagged PDF each object is an element of the reading structure, so its marked content names the element.
-    // Shapes and lines are artifacts, not elements: the MCIDs belong to the other entries, in order.
+    // Shapes, lines, pens and marks are artifacts, not elements: the MCIDs belong to the other entries, in order.
     const tags = entries.flatMap(({ obj }) => tagItemOf(obj) ?? []);
     const mcids = tagged ? tagPage(doc, doc.findPage(index), tags) : null;
     let nextTag = 0;
 
     for (const { obj, text } of entries) {
       ops.push(`/Leaflet <</Id ${pdfString(obj.id)}>> BDC`);
-      const artifact = obj.type === 'shape' || obj.type === 'line';
-      if (mcids) ops.push(artifact ? '/Artifact BMC' : `/${obj.type === 'text' ? 'P' : 'Figure'} <</MCID ${mcids[nextTag++]}>> BDC`);
-      if (text) {
-        ops.push(...textOps(text, toUser, docFonts, pageFonts, names));
+      // A comment is two things: its bubble is an artifact and its text a /P, each wrapped on its own.
+      const wrap = (inner: string[], role: 'P' | 'Figure' | null): string[] => {
+        if (!mcids) return inner;
+        return [role === null ? '/Artifact BMC' : `/${role} <</MCID ${mcids[nextTag++]}>> BDC`, ...inner, 'EMC'];
+      };
+      if (obj.type === 'comment' && text) {
+        ops.push(...wrap(bubbleOps(obj, text.layout, toUser), null), ...wrap(textOps(text, toUser, docFonts, pageFonts, names), 'P'));
+      } else if (text) {
+        ops.push(...wrap(textOps(text, toUser, docFonts, pageFonts, names), 'P'));
       } else if (obj.type === 'image') {
         let name = imageNames.get(obj.image);
         if (!name) {
@@ -493,16 +556,19 @@ function drawPage(
           imageNames.set(obj.image, name);
         }
         xobjects[obj.id] = name;
-        ops.push('q', `${imageMatrix(obj, toUser).map(num).join(' ')} cm`, `/${name} Do`, 'Q');
+        ops.push(...wrap(['q', `${imageMatrix(obj, toUser).map(num).join(' ')} cm`, `/${name} Do`, 'Q'], 'Figure'));
       } else if (obj.type === 'ink') {
-        ops.push(...inkOps(obj, toUser));
+        ops.push(...wrap(inkOps(obj, toUser), 'Figure'));
       } else if (obj.type === 'shape') {
-        ops.push(...shapeOps(obj, toUser));
+        ops.push(...wrap(shapeOps(obj, toUser), null));
       } else if (obj.type === 'line') {
-        ops.push(...lineOps(obj, toUser));
+        ops.push(...wrap(lineOps(obj, toUser), null));
+      } else if (obj.type === 'pen') {
+        ops.push(...wrap(penOps(obj, toUser, gs), null));
+      } else if (obj.type === 'markup') {
+        ops.push(...wrap(markupOps(obj, toUser, gs), null));
       }
       ops.push('EMC');
-      if (mcids) ops.push('EMC');
     }
     ops.push('Q', '');
 
@@ -532,6 +598,7 @@ function drawPage(
       after: sha256Hex(after),
       fonts: [...names.values()],
       xobjects,
+      gstates: gs ? [gs] : [],
       struct: tagged,
     });
   } finally {
@@ -539,7 +606,7 @@ function drawPage(
   }
 }
 
-/** The operators for one text box (inside its marked content): the text, and its underline rectangles when underlined. */
+/** The operators for one text box or comment's text (inside its marked content): the text, and its underline rectangles when underlined. */
 function textOps(
   { obj, layout, key, lines }: Planned,
   toUser: Matrix,
@@ -548,6 +615,7 @@ function textOps(
   names: Map<string, string>,
 ): string[] {
   const ops: string[] = [];
+  const origin = textOrigin(obj);
   const f = docFonts.get(key)!;
   let name = names.get(key);
   if (!name) {
@@ -560,8 +628,8 @@ function textOps(
   ops.push('BT', fill(obj.color), `/${name} ${num(obj.style.size)} Tf`);
   for (const line of lines) {
     // Text space at the baseline: x along the line, y up, in view space, then to user space.
-    const baseline = obj.y + line.index * layout.lineHeight + layout.ascent;
-    const tm = concat([1, 0, 0, -1, obj.x + line.x, baseline], toUser);
+    const baseline = origin.y + line.index * layout.lineHeight + layout.ascent;
+    const tm = concat([1, 0, 0, -1, origin.x + line.x, baseline], toUser);
     ops.push(`${tm.map(num).join(' ')} Tm`, showLine(line.glyphs, obj.style.size, f));
   }
   ops.push('ET');
@@ -572,8 +640,8 @@ function textOps(
         .map(({ index, x }) => ({ index, x, ink: layout.lines[index].inkWidth }))
         .filter(({ ink }) => ink > 0)
         .map(({ index, x, ink }) => {
-          const top = obj.y + index * layout.lineHeight + layout.ascent + u.offset;
-          return `${num(obj.x + x)} ${num(top)} ${num(ink)} ${num(u.thickness)} re`;
+          const top = origin.y + index * layout.lineHeight + layout.ascent + u.offset;
+          return `${num(origin.x + x)} ${num(top)} ${num(ink)} ${num(u.thickness)} re`;
         })
     : [];
   if (u && rects.length > 0) ops.push('q', `${toUser.map(num).join(' ')} cm`, fill(obj.color), ...rects, 'f', 'Q');

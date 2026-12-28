@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The open document's edits: the objects placed on its pages, with undo and redo. Lives in the
 // main thread; the engine only sees the objects when saving.
-import { isItem, isLine, type ImageObject, type InkObject, type LineObject, type PageObject, type ShapeObject, type TextObject } from '../engine/types';
+import { isComment, isItem, isLine, isMarkup, type PageObject, type TextObject } from '../engine/types';
 import { parseObject } from '../engine/objects';
 import { newDocId } from '../recents/address';
 import { FONT_MENU } from '../text/fonts';
@@ -18,7 +18,9 @@ export const DEFAULT_TEXT: Pick<TextObject, 'style' | 'color'> = {
 
 /** What an object's fields may be changed to. Its id and type never change. */
 type Fields<T> = Omit<T, 'id' | 'type' | 'width'>;
-export type ObjectPatch = Partial<Fields<TextObject> & Fields<ImageObject> & Fields<InkObject> & Fields<ShapeObject> & Fields<LineObject>> & { width?: number | null };
+/** Any one object type's fields, all optional (a union, since fields such as `kind` and `fill` mean different things to different types). */
+type FieldsOf<T> = T extends unknown ? Partial<Fields<T>> : never;
+export type ObjectPatch = FieldsOf<PageObject> & { width?: number | null };
 
 /** An empty text box in the default style, its top-left at `x, y` (page view space) on `page` (0-based). */
 export function newTextObject(page: number, x: number, y: number): TextObject {
@@ -27,11 +29,11 @@ export function newTextObject(page: number, x: number, y: number): TextObject {
 
 /**
  * An object as the model keeps it: text through inputText, and a style with every field (stored ones
- * may predate underline). Any other object goes through `parseObject`'s rules (finite numbers,
- * sizes, rotation in [0, 360)), keeping its page; null when it breaks them.
+ * may predate underline). Any other object (items, lines, marks, comments) goes through `parseObject`'s
+ * rules (finite numbers, sizes, rotation in [0, 360), a comment's width), keeping its page; null when it breaks them.
  */
 function clean(o: PageObject): PageObject | null {
-  if (isItem(o) || isLine(o)) {
+  if (isItem(o) || isLine(o) || isMarkup(o) || isComment(o)) {
     const parsed = parseObject(o);
     return parsed && { ...parsed, page: o.page };
   }
@@ -78,7 +80,7 @@ export class EditModel {
     // Parsing rebuilds the strokes. They are already valid and a patch without strokes leaves them
     // as they were, so keep the same array: what is derived from it (the ink's outline) stays cached
     // while the item is dragged or turned.
-    if (after.type === 'ink' && before.type === 'ink' && !('strokes' in patch)) after = { ...after, strokes: before.strokes };
+    if ((after.type === 'ink' || after.type === 'pen') && before.type === after.type && !('strokes' in patch)) after = { ...after, strokes: before.strokes };
     if (!same(before, after)) this.#record([{ kind: 'update', before, after }], mergeKey);
     return true;
   }

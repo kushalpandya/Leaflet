@@ -2,10 +2,11 @@
 // What drawing page objects needs, without MuPDF: the UI thread uses this to fetch font files
 // before a save, and draw.ts to lay the objects out.
 import { FONT_MENU, fontFileUrl, fontKey } from '../text/fonts';
-import { drawableText, inputText, layoutText, type Layout } from '../text/layout';
+import { drawableText, inputText, layoutText, type Layout, type TextStyle } from '../text/layout';
 import { ITEM_MIN, normalizeRotation } from './geometry';
-import { LINE_MIN, THICKNESS_MAX, THICKNESS_MIN } from './shapes';
-import type { PageObject, ShapeKind, Stroke, TextObject } from './types';
+import { MARKUP_QUADS_MAX } from './markup';
+import { BUBBLE_PAD, LINE_MIN, THICKNESS_MAX, THICKNESS_MIN } from './shapes';
+import type { CommentObject, MarkupKind, PageObject, Quad, ShapeKind, Stroke, TextObject } from './types';
 
 /** The smallest and largest text sizes, in points. */
 export const SIZE_MIN = 6;
@@ -25,17 +26,31 @@ export const POINTS_MAX = 20_000;
 /** A font file a save needs: `key` names it (`fontKey`), `url` is relative to the page. */
 export type FontFile = { key: string; url: string };
 
-/** The layout an object is drawn with, or null when it draws nothing. Stored objects may predate underline. */
-export function layoutOf(obj: TextObject): Layout | null {
+/** The width a comment's text is laid out at: the bubble's width less its padding on both sides. */
+const textWidth = (obj: CommentObject): number => obj.width - 2 * BUBBLE_PAD;
+
+/** The layout an object is drawn with, or null when it draws nothing. Stored objects may predate underline. A comment's text wraps inside its bubble's padding. */
+export function layoutOf(obj: TextObject | CommentObject): Layout | null {
   if (drawableText(obj.text).replace(/[\r\n]/g, '') === '') return null;
-  return layoutText(obj.text, { ...obj.style, underline: obj.style.underline === true }, obj.width);
+  return layoutText(obj.text, { ...obj.style, underline: obj.style.underline === true }, obj.type === 'comment' ? textWidth(obj) : obj.width);
+}
+
+/** Where an object's text starts (the top-left of its first line's box): a text box's own `x, y`, a comment's inset by the bubble's padding. */
+export function textOrigin(obj: TextObject | CommentObject): { x: number; y: number } {
+  return obj.type === 'comment' ? { x: obj.x + BUBBLE_PAD, y: obj.y + BUBBLE_PAD } : { x: obj.x, y: obj.y };
+}
+
+/** A comment's bubble height: the padding twice and its lines, at least one (an empty comment is still a line tall). `layout` is `layoutOf(obj)`. */
+export function commentHeight(obj: CommentObject, layout: Layout | null): number {
+  const lineHeight = (layout ?? layoutText('', { ...obj.style, underline: false }, textWidth(obj))).lineHeight;
+  return 2 * BUBBLE_PAD + Math.max(1, layout?.lines.length ?? 0) * lineHeight;
 }
 
 /** Every font file drawing `objects` needs (after fallback for missing characters), each once. */
 export function fontsFor(objects: PageObject[]): FontFile[] {
   const files = new Map<string, FontFile>();
   for (const obj of objects) {
-    if (obj.type !== 'text') continue;
+    if (obj.type !== 'text' && obj.type !== 'comment') continue;
     const layout = layoutOf(obj);
     if (!layout) continue;
     const key = fontKey(layout.font, obj.style);
@@ -76,6 +91,7 @@ function parseStrokes(value: unknown): Stroke[] | null {
 }
 
 const SHAPE_KINDS: readonly ShapeKind[] = ['rectangle', 'ellipse', 'triangle'];
+const MARKUP_KINDS: readonly MarkupKind[] = ['highlight', 'underline', 'strikeout'];
 const isColour = (v: unknown): v is string => typeof v === 'string' && /^#[0-9A-Fa-f]{6}$/.test(v);
 const isThickness = (v: unknown): v is number => isFiniteNumber(v) && v >= THICKNESS_MIN && v <= THICKNESS_MAX;
 
@@ -90,7 +106,21 @@ function parseLine(value: Record<string, unknown>, id: string): PageObject | nul
   return { id, type: 'line', page: 0, arrow, x1, y1, x2, y2, stroke, thickness };
 }
 
-/** An image, ink or shape object: finite geometry, both sides at least `ITEM_MIN`, rotation normalised. */
+/** A text mark: a known kind, a colour, and at least one and at most `MARKUP_QUADS_MAX` quads of eight finite numbers within `ITEM_LIMIT`. */
+function parseMarkup(value: Record<string, unknown>, id: string): PageObject | null {
+  const { kind, color, quads } = value;
+  if (!MARKUP_KINDS.includes(kind as MarkupKind) || !isColour(color)) return null;
+  if (!Array.isArray(quads) || quads.length === 0 || quads.length > MARKUP_QUADS_MAX) return null;
+  const out: Quad[] = [];
+  for (const q of quads) {
+    if (!Array.isArray(q) || q.length !== 8) return null;
+    if (!q.every((n) => isFiniteNumber(n) && Math.abs(n) <= ITEM_LIMIT)) return null;
+    out.push([...q] as Quad);
+  }
+  return { id, type: 'markup', page: 0, kind: kind as MarkupKind, color, quads: out };
+}
+
+/** An image, ink, shape or pen object: finite geometry, both sides at least `ITEM_MIN`, rotation normalised. */
 function parseItem(value: Record<string, unknown>, id: string, x: number, y: number): PageObject | null {
   const { width, height, rotation } = value;
   if (!isFiniteNumber(width) || !isFiniteNumber(height) || width < ITEM_MIN || height < ITEM_MIN) return null;
@@ -114,6 +144,11 @@ function parseItem(value: Record<string, unknown>, id: string, x: number, y: num
   if (!isColour(color)) return null;
   const strokes = parseStrokes(value.strokes);
   if (!strokes) return null;
+  if (value.type === 'pen') {
+    const { highlighter, thickness } = value;
+    if (typeof highlighter !== 'boolean' || !isThickness(thickness)) return null;
+    return { ...base, type: 'pen', highlighter, color, thickness, strokes };
+  }
   return { ...base, type: 'ink', color, strokes };
 }
 
@@ -128,11 +163,15 @@ export function parseObject(value: unknown): PageObject | null {
   if (typeof id !== 'string' || id.length < 1 || id.length > ID_MAX) return null;
   // A line has two ends, no x and y.
   if (value.type === 'line') return parseLine(value, id);
+  // So has a markup: its quads are its place.
+  if (value.type === 'markup') return parseMarkup(value, id);
   if (!isFiniteNumber(x) || !isFiniteNumber(y)) return null;
-  if (value.type === 'image' || value.type === 'ink' || value.type === 'shape') return parseItem(value, id, x, y);
-  if (value.type !== 'text') return null;
+  if (value.type === 'image' || value.type === 'ink' || value.type === 'shape' || value.type === 'pen') return parseItem(value, id, x, y);
+  if (value.type !== 'text' && value.type !== 'comment') return null;
+  const comment = value.type === 'comment';
   const { width, text, color, style } = value;
   if (width !== null && !isFiniteNumber(width)) return null;
+  if (comment && width === null) return null;
   if (typeof text !== 'string' || text.length > TEXT_MAX) return null;
   if (typeof color !== 'string' || !/^#[0-9A-Fa-f]{6}$/.test(color)) return null;
   if (!isRecord(style)) return null;
@@ -142,17 +181,17 @@ export function parseObject(value: unknown): PageObject | null {
   if (typeof bold !== 'boolean' || typeof italic !== 'boolean') return null;
   if (!isFiniteNumber(size) || size < SIZE_MIN || size > SIZE_MAX) return null;
   if (align !== 'left' && align !== 'center' && align !== 'right') return null;
+  const cleaned: TextStyle = { font: family.id, bold, italic, size, align, underline: underline === true };
+  if (comment) {
+    // The bubble holds at least a character's width of text inside its padding.
+    const { tailX, tailY, fill } = value;
+    if (!isFiniteNumber(width) || width < size + 2 * BUBBLE_PAD || width > ITEM_LIMIT) return null;
+    if (Math.abs(x) > ITEM_LIMIT || Math.abs(y) > ITEM_LIMIT) return null;
+    if (!isFiniteNumber(tailX) || !isFiniteNumber(tailY) || Math.abs(tailX) > ITEM_LIMIT || Math.abs(tailY) > ITEM_LIMIT) return null;
+    if (!isColour(fill)) return null;
+    return { id, type: 'comment', page: 0, x, y, width, text: inputText(text), style: cleaned, color, fill, tailX, tailY };
+  }
   // The editor never makes a fixed width narrower than the size.
   if (width !== null && width < size) return null;
-  return {
-    id,
-    type: 'text',
-    page: 0,
-    x,
-    y,
-    width,
-    text: inputText(text),
-    style: { font: family.id, bold, italic, size, align, underline: underline === true },
-    color,
-  };
+  return { id, type: 'text', page: 0, x, y, width, text: inputText(text), style: cleaned, color };
 }

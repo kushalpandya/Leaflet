@@ -11,7 +11,7 @@ import { findRestorable, jpegSize, stripPages } from '../../src/engine/record';
 import type { DocInfo, OpenOutcome, PageObject, RenderedPage, RestoredImage, RestoreResult, TextObject } from '../../src/engine/types';
 import { FONT_MENU } from '../../src/text/fonts';
 import type { TextStyle } from '../../src/text/layout';
-import { decodedPixels, decompressed, fixture, imageObject, inkObject, JPEG, JPEG_HASH, pageText, PNG, PNG_HASH, rampPngFixture, sendImages, lineObject, shapeObject } from './helpers';
+import { decodedPixels, decompressed, fixture, imageObject, inkObject, JPEG, JPEG_HASH, pageText, PNG, PNG_HASH, rampPngFixture, sendImages, lineObject, shapeObject, commentObject, markupObject, penObject } from './helpers';
 import { sha256Hex } from '../../src/engine/sha256';
 
 const PUBLIC = fileURLToPath(new URL('../../public/', import.meta.url));
@@ -959,5 +959,109 @@ test('shapes and lines restore as saved, and stripping takes their drawing out',
     expect(decompressed(savePdf(doc))).not.toContain('/Leaflet <<');
   } finally {
     doc.destroy();
+  }
+});
+
+const ANNOTATIONS = (): PageObject[] => [
+  penObject({ id: 'pn', rotation: 20 }),
+  penObject({ id: 'hl', highlighter: true, thickness: 12, color: '#A8E6A1', x: 200, y: 200 }),
+  markupObject({ id: 'mk', kind: 'underline', color: '#B3261E' }),
+  markupObject({ id: 'mh' }),
+  commentObject({ id: 'cm', x: 300, y: 400, tailX: 250, tailY: 500 }),
+];
+
+test('pens, markup and comments restore as saved, and stripping takes their drawing and graphics state out', () => {
+  const objects = ANNOTATIONS();
+  const saved = save(open(fixture('plain.pdf')).handle, objects);
+  const { handle, info } = open(saved);
+  expect(info.restorable).toEqual([{ page: 0, objects }]);
+
+  const doc = new PDFDocument(saved);
+  try {
+    const record = JSON.parse(new TextDecoder().decode(recordStream(doc, 0).readStream().asUint8Array()));
+    expect(record.gstates).toEqual(['LeafletGS1']);
+    expect(record.v).toBe(1);
+    expect(doc.findPage(0).getInheritable('Resources').get('ExtGState').get('LeafletGS1').isNull()).toBe(false);
+  } finally {
+    doc.destroy();
+  }
+
+  const original = open(fixture('plain.pdf')).handle;
+  expect(samePixels(render(handle, 0), render(original, 0))).toBe(false);
+  restore(handle, [0]);
+  expect(samePixels(render(handle, 0), render(original, 0))).toBe(true);
+  // Saved again, each is drawn once and the state is named once.
+  const again = decompressed(save(handle, info.restorable[0].objects));
+  for (const o of objects) expect(occurrences(again, `/Leaflet <</Id (${o.id})>> BDC`)).toBe(1);
+  expect(occurrences(again, '/LeafletGS1 gs')).toBe(2);
+
+  const stripped = new PDFDocument(saved);
+  try {
+    stripPages(stripped, [0]);
+    expect(stripped.findPage(0).get('PieceInfo').isNull()).toBe(true);
+    // Nothing else was in the dictionary, so the key goes.
+    expect(stripped.findPage(0).getInheritable('Resources').get('ExtGState').isNull()).toBe(true);
+    expect(decompressed(savePdf(stripped))).not.toContain('LeafletGS');
+  } finally {
+    stripped.destroy();
+  }
+});
+
+test('stripping leaves a graphics state that is not Leaflet\'s, and a copy shared by another page', () => {
+  const base = edited(fixture('plain.pdf'), (doc) => {
+    doc.findPage(0).get('Resources').put('ExtGState', doc.addObject({ Foo: doc.addObject({ Type: 'ExtGState', CA: 0.5 }) }));
+  });
+  const saved = save(open(base).handle, [penObject({ id: 'hl', highlighter: true, thickness: 12 })]);
+  const doc = new PDFDocument(saved);
+  try {
+    const names = (index: number) => {
+      const found: string[] = [];
+      const d = doc.findPage(index).getInheritable('Resources').get('ExtGState');
+      if (!d.isNull()) d.forEach((_, k) => found.push(String(k)));
+      return found.sort();
+    };
+    expect(names(0)).toEqual(['Foo', 'LeafletGS1']);
+    // Page 2 has no drawing, so its (shared) dictionary was never touched.
+    expect(names(1)).toEqual(['Foo']);
+    stripPages(doc, [0]);
+    expect(names(0)).toEqual(['Foo']);
+    expect(names(1)).toEqual(['Foo']);
+  } finally {
+    doc.destroy();
+  }
+});
+
+test('a record naming a graphics state that is not Leaflet\'s leaves the page as it is', () => {
+  const saved = save(open(fixture('plain.pdf')).handle, [penObject({ id: 'hl', highlighter: true, thickness: 12 })]);
+  expect(open(saved).info.restorable.map((r) => r.page)).toEqual([0]);
+  for (const gstates of [['Foo'], ['LeafletGS'], ['LeafletGS1', 'Gs2'], 'LeafletGS1', [1]]) {
+    const bad = patchRecord(saved, 0, (r) => {
+      r.gstates = gstates;
+    });
+    expect(open(bad).info.restorable, JSON.stringify(gstates)).toEqual([]);
+  }
+});
+
+test('a record from before graphics states (no gstates) still restores', () => {
+  const saved = save(open(fixture('plain.pdf')).handle, [penObject({ id: 'pn' }), commentObject()]);
+  const old = patchRecord(saved, 0, (r) => {
+    expect(r.gstates).toEqual([]);
+    delete r.gstates;
+  });
+  const { info } = open(old);
+  expect(info.restorable.map((r) => r.page)).toEqual([0]);
+  expect(info.restorable[0].objects.map((o) => o.id)).toEqual(['pn', 'cm1']);
+});
+
+test('a comment, pen or markup that breaks the rules leaves the page as it is', () => {
+  const saved = save(open(fixture('plain.pdf')).handle, ANNOTATIONS());
+  for (const change of [
+    (o: any[]) => (o[0].strokes = []),
+    (o: any[]) => (o[2].quads = []),
+    (o: any[]) => (o[4].width = 5),
+    (o: any[]) => (o[3].kind = 'wavy'),
+  ]) {
+    const bad = patchRecord(saved, 0, (r) => change(r.objects));
+    expect(open(bad).info.restorable).toEqual([]);
   }
 });

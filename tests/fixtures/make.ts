@@ -304,6 +304,27 @@ function bigPng(): Uint8Array {
   return encodePixels(3000, 1500, false, (x, y) => [x % 256, y % 256, 128, 255], (p) => p.asPNG());
 }
 
+/**
+ * Page 1: three Helvetica 12 pt lines at x 72 (baselines at user y 720, 700 and 680) and a black
+ * 100 pt square, for markup and blend tests. Page 2: no content at all, so no text.
+ */
+function markup(): PDFDocument {
+  const doc = new PDFDocument();
+  const font = new Font('Helvetica');
+  const resources = doc.addObject({ Font: { F1: doc.addSimpleFont(font) } });
+  font.destroy();
+  const line = (text: string, y: number) => `BT /F1 12 Tf 72 ${y} Td (${text}) Tj ET`;
+  const content = [
+    line('The quick brown fox jumps', 720),
+    line('over the lazy dog again', 700),
+    line('Third line of text here', 680),
+    '0 0 0 rg 300 300 100 100 re f',
+  ].join('\n');
+  doc.insertPage(-1, doc.addPage(A4, 0, resources, content));
+  doc.insertPage(-1, doc.addPage(A4, 0, resources, ''));
+  return doc;
+}
+
 export function makeFixtures(): void {
   mkdirSync(OUT, { recursive: true });
   const plainBytes = save(plain(), 'compress');
@@ -324,6 +345,7 @@ export function makeFixtures(): void {
   write('leaflet-name.pdf', save(leafletName(), 'compress'));
   write('embedded-fonts.pdf', save(embeddedFonts(), 'compress'));
   write('tagged.pdf', save(tagged(), 'compress'));
+  write('markup.pdf', save(markup(), 'compress'));
   write('user-password.pdf', save(plain(), 'encrypt=aes-256,user-password=open1,owner-password=own1'));
   write('owner-restricted.pdf', save(plain(), 'encrypt=aes-128,owner-password=own2,permissions=-3904'));
   write('signed.pdf', save(signed(), 'compress'));

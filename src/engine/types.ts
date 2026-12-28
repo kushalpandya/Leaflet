@@ -103,8 +103,27 @@ export type ShapeObject = {
   thickness: number;
   fill: string | null;
 };
+/**
+ * Freehand drawing: pen strokes, or with `highlighter` a blended marker. Strokes are in the item's
+ * unit square as an ink object's. The pen's radius at a point is `thickness * (0.5 + pressure) / 2`
+ * points, a highlighter's `thickness / 2`, whatever the box is resized to.
+ */
+export type PenObject = {
+  id: string;
+  type: 'pen';
+  page: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotation: number;
+  highlighter: boolean;
+  color: string;
+  thickness: number;
+  strokes: Stroke[];
+};
 /** Objects placed like a picture: moved, resized and rotated as a whole. */
-export type ItemObject = ImageObject | InkObject | ShapeObject;
+export type ItemObject = ImageObject | InkObject | ShapeObject | PenObject;
 /**
  * A line, or an arrow with its head at `x2, y2`, from `x1, y1` to `x2, y2` in page view space. Not an
  * item: it has no box, its two ends are what moves.
@@ -121,13 +140,58 @@ export type LineObject = {
   stroke: string;
   thickness: number;
 };
+/** What a text mark does to the line: fill it (highlight), underline it or strike it out. */
+export type MarkupKind = 'highlight' | 'underline' | 'strikeout';
+/** One marked line's four corners, view space, in MuPDF's order: upper left, upper right, lower left, lower right (`x, y` pairs). */
+export type Quad = [number, number, number, number, number, number, number, number];
+/** A text mark: one quad per marked line, in page view space. Not an item: it belongs to the text under it and never moves. */
+export type MarkupObject = {
+  id: string;
+  type: 'markup';
+  page: number;
+  kind: MarkupKind;
+  color: string;
+  quads: Quad[];
+};
+/**
+ * A speech bubble: a text box with a bubble around it. `x, y` is the bubble's top-left and `width` its
+ * outer width; the text is laid out `BUBBLE_PAD` inside it. `tailX, tailY` is where the tail points,
+ * in view space. `color` is the text colour, `fill` the bubble's.
+ */
+export type CommentObject = {
+  id: string;
+  type: 'comment';
+  page: number;
+  x: number;
+  y: number;
+  width: number;
+  text: string;
+  style: TextStyle;
+  color: string;
+  fill: string;
+  tailX: number;
+  tailY: number;
+};
 /** Anything Leaflet draws into a page on save. */
-export type PageObject = TextObject | ItemObject | LineObject;
+export type PageObject = TextObject | ItemObject | LineObject | MarkupObject | CommentObject;
 
 export function isItem(o: PageObject): o is ItemObject {
-  return o.type === 'image' || o.type === 'ink' || o.type === 'shape';
+  return o.type === 'image' || o.type === 'ink' || o.type === 'shape' || o.type === 'pen';
 }
 
 export function isLine(o: PageObject): o is LineObject {
   return o.type === 'line';
+}
+
+export function isMarkup(o: PageObject): o is MarkupObject {
+  return o.type === 'markup';
+}
+
+export function isComment(o: PageObject): o is CommentObject {
+  return o.type === 'comment';
+}
+
+/** Objects whose text is laid out and drawn as a text box's: text boxes and comments. */
+export function isTextual(o: PageObject): o is TextObject | CommentObject {
+  return o.type === 'text' || o.type === 'comment';
 }

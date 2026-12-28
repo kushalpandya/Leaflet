@@ -19,7 +19,9 @@ export const RECORD_MAX_BYTES = 1_000_000;
  * bytes of the first and last /Contents streams Leaflet added, `fonts` the names it added to the
  * page's /Font dictionary, `xobjects` the resource name (`LeafletImg<n>`, in /XObject) of each image
  * object's picture by object id, and `struct` whether it also added structure elements for the
- * objects. Records written before pictures existed have no `xobjects`: they read as none.
+ * objects. Records written before pictures existed have no `xobjects`: they read as none. `gstates` is
+ * the names (`LeafletGS<n>`, in /ExtGState) of the Multiply blend state it added, none or one; records
+ * written before text marks and highlighters have none: they read as none.
  */
 export type PageRecord = {
   v: 1;
@@ -29,6 +31,7 @@ export type PageRecord = {
   after: string;
   fonts: string[];
   xobjects: Record<string, string>;
+  gstates: string[];
   struct: boolean;
 };
 
@@ -116,6 +119,9 @@ function checked(value: unknown): { record: PageRecord; objects: PageObject[] } 
   // Only names Leaflet gives its pictures are ever removed from a page, and every picture object needs one.
   const xobjects = value.xobjects ?? {};
   if (!isRecord(xobjects) || !Object.values(xobjects).every((n) => typeof n === 'string' && /^LeafletImg\d+$/.test(n))) return null;
+  // Likewise only names Leaflet gives its graphics states; a record from before them has none.
+  const gstates = value.gstates ?? [];
+  if (!Array.isArray(gstates) || !gstates.every((n) => typeof n === 'string' && /^LeafletGS\d+$/.test(n))) return null;
   if (!Array.isArray(objects) || !isRecord(page)) return null;
   if (typeof before !== 'string' || typeof after !== 'string' || typeof struct !== 'boolean') return null;
   // Only names Leaflet gives its fonts are ever removed from a page.
@@ -138,6 +144,7 @@ function checked(value: unknown): { record: PageRecord; objects: PageObject[] } 
     after,
     fonts: fonts as string[],
     xobjects: xobjects as Record<string, string>,
+    gstates: gstates as string[],
     struct,
   };
   return { record, objects: parsed };
@@ -636,7 +643,7 @@ export function findRestorable(doc: PDFDocument, usable = new Map<number, number
 /**
  * Takes Leaflet's drawing back out of each of `pages` that is restorable (others are skipped): the
  * first and last /Contents streams go, the record's fonts leave the page's /Font dictionary, its
- * pictures' names the /XObject dictionary, and the record is removed; when the record says it tagged them, so do the page's structure elements (best effort: a failure there leaves them).
+ * pictures' names the /XObject dictionary, its graphics states' the /ExtGState dictionary, and the record is removed; when the record says it tagged them, so do the page's structure elements (best effort: a failure there leaves them).
  * Dictionaries and arrays are replaced with copies, never changed in place, since
  * a page another app duplicated shares them with its twin.
  */
@@ -683,6 +690,19 @@ export function stripPages(doc: PDFDocument, pages: number[]): void {
         });
         if (left > 0) resources.put('XObject', xobjects);
         else resources.delete('XObject');
+      }
+      const stateNames = found.record.gstates;
+      const states = direct(inherited.get('ExtGState'));
+      if (stateNames.length > 0 && states.isDictionary()) {
+        const kept = doc.newDictionary();
+        let left = 0;
+        states.forEach((v, k) => {
+          if (stateNames.includes(String(k))) return;
+          kept.put(k, v);
+          left++;
+        });
+        if (left > 0) resources.put('ExtGState', kept);
+        else resources.delete('ExtGState');
       }
       page.put('Resources', resources);
     }

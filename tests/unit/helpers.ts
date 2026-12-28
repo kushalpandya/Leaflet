@@ -6,7 +6,7 @@ import { ColorSpace, Image, PDFDocument, Pixmap } from 'mupdf';
 import type { Dispatcher } from '../../src/engine/dispatch';
 import { openPdf } from '../../src/engine/document';
 import { sha256Hex } from '../../src/engine/sha256';
-import type { DocInfo, ImageObject, InkObject, LineObject, OpenOutcome, RenderedPage, ShapeObject } from '../../src/engine/types';
+import type { CommentObject, DocInfo, ImageObject, InkObject, LineObject, MarkupObject, OpenOutcome, PenObject, RenderedPage, ShapeObject } from '../../src/engine/types';
 
 const OUT = fileURLToPath(new URL('../fixtures/out/', import.meta.url));
 
@@ -166,6 +166,46 @@ export function shapeObject(o: Partial<ShapeObject> = {}): ShapeObject {
 
 export function lineObject(o: Partial<LineObject> = {}): LineObject {
   return { id: 'ln1', type: 'line', page: 0, arrow: false, x1: 40, y1: 200, x2: 160, y2: 200, stroke: '#1F4E8C', thickness: 2, ...o };
+}
+
+export function penObject(o: Partial<PenObject> = {}): PenObject {
+  return {
+    id: 'pen1',
+    type: 'pen',
+    page: 0,
+    x: 50,
+    y: 60,
+    width: 100,
+    height: 40,
+    rotation: 0,
+    highlighter: false,
+    color: '#2A1E17',
+    thickness: 2,
+    strokes: [{ points: [[0.1, 0.5, 0.5], [0.5, 0.5, 0.5], [0.9, 0.5, 0.5]] }],
+    ...o,
+  };
+}
+
+export function markupObject(o: Partial<MarkupObject> = {}): MarkupObject {
+  return { id: 'mk1', type: 'markup', page: 0, kind: 'highlight', color: '#FFE45C', quads: [[72, 96, 150, 96, 72, 111, 150, 111]], ...o };
+}
+
+export function commentObject(o: Partial<CommentObject> = {}): CommentObject {
+  return {
+    id: 'cm1',
+    type: 'comment',
+    page: 0,
+    x: 200,
+    y: 300,
+    width: 160,
+    text: 'Check this',
+    style: { font: 'arimo', bold: false, italic: false, size: 12, align: 'left', underline: false },
+    color: '#2A1E17',
+    fill: '#FFF4C2',
+    tailX: 150,
+    tailY: 380,
+    ...o,
+  };
 }
 
 /** Hands the dispatcher image bytes by hash, as the client would. */

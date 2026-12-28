@@ -4,12 +4,13 @@ import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
 import { ColorSpace, PDFDocument, Pixmap, type PDFObject } from 'mupdf';
 import { createDispatcher, type Dispatcher } from '../../src/engine/dispatch';
+import { savePdf } from '../../src/engine/document';
 import { postScriptName, stackBalance } from '../../src/engine/draw';
 import { itemMatrix } from '../../src/engine/geometry';
 import { fontsFor } from '../../src/engine/objects';
 import { sha256Hex } from '../../src/engine/sha256';
 import type { Response } from '../../src/engine/protocol';
-import type { DocInfo, OpenOutcome, PageObject, RenderedPage, TextObject } from '../../src/engine/types';
+import type { DocInfo, OpenOutcome, PageObject, Quad, RenderedPage, TextObject } from '../../src/engine/types';
 import { FONT_MENU, fontFileUrl } from '../../src/text/fonts';
 import { layoutText, type TextStyle } from '../../src/text/layout';
 import {
@@ -19,8 +20,11 @@ import {
   inkObject,
   JPEG,
   JPEG_HASH,
+  commentObject,
   lineObject,
+  markupObject,
   pageText,
+  penObject,
   PNG,
   PNG_HASH,
   redPage,
@@ -926,4 +930,279 @@ test('shapes and lines save with text, and the text stays text', () => {
   expect(extractText(bytes, 0)).toContain('Hello shapes');
   const text = decompressed(bytes);
   for (const id of ['t', 'shp1', 'ln1']) expect(text).toContain(`/Leaflet <</Id (${id})>> BDC`);
+});
+
+/** The content of the object `id`'s marked content, to the `EMC` that closes it (the last one of two, in a tagged PDF with `depth` 2). */
+function objectContent(bytes: Uint8Array, id: string): string {
+  const text = decompressed(bytes);
+  const at = text.indexOf(`/Leaflet <</Id (${id})>> BDC`);
+  expect(at, id).toBeGreaterThanOrEqual(0);
+  const next = text.indexOf('/Leaflet <<', at + 1);
+  return text.slice(at, next < 0 ? undefined : next);
+}
+
+function extGState(bytes: Uint8Array, index = 0): { doc: PDFDocument; dict: PDFObject } {
+  const doc = new PDFDocument(bytes);
+  return { doc, dict: doc.findPage(index).getInheritable('Resources').get('ExtGState') };
+}
+
+test('a pen is filled outlines inside its marked content, with no graphics state', () => {
+  const bytes = saveWith('plain.pdf', [penObject({ id: 'p1' })]);
+  const content = objectContent(bytes, 'p1');
+  expect(content).toMatch(/^\/Leaflet <<\/Id \(p1\)>> BDC\nq\n[\d. -]+ cm\n0\.1647 0\.1176 0\.0902 rg\n/);
+  expect(content).toMatch(/\d m \d[\d. -]* l/);
+  expect(content).toMatch(/ h\nf\nQ\nEMC/);
+  expect(content).not.toContain(' gs');
+  const { doc, dict } = extGState(bytes);
+  try {
+    expect(dict.isNull()).toBe(true);
+  } finally {
+    doc.destroy();
+  }
+});
+
+test('a highlighter names the multiply graphics state before its fill, once per document', () => {
+  const bytes = saveWith('plain.pdf', [penObject({ id: 'h1', highlighter: true, thickness: 12, color: '#FFE45C' }), penObject({ id: 'p1' })]);
+  const content = objectContent(bytes, 'h1');
+  expect(content).toMatch(/^\/Leaflet <<\/Id \(h1\)>> BDC\nq\n\/LeafletGS1 gs\n[\d. -]+ cm\n1 0\.8941 0\.3608 rg\n/);
+  expect(objectContent(bytes, 'p1')).not.toContain(' gs');
+  const { doc, dict } = extGState(bytes);
+  try {
+    const gs = dict.get('LeafletGS1').resolve();
+    expect(gs.get('Type').asName()).toBe('ExtGState');
+    expect(gs.get('BM').asName()).toBe('Multiply');
+    expect(dict.get('LeafletGS2').isNull()).toBe(true);
+  } finally {
+    doc.destroy();
+  }
+});
+
+test('the graphics state is shared by every page that blends, and a name already on the page is not reused', () => {
+  const taken = (() => {
+    const doc = new PDFDocument(fixture('plain.pdf'));
+    try {
+      const resources = doc.findPage(0).getInheritable('Resources');
+      resources.put('ExtGState', doc.addObject({ LeafletGS1: doc.addObject({ Type: 'ExtGState', CA: 0.5 }) }));
+      return savePdf(doc);
+    } finally {
+      doc.destroy();
+    }
+  })();
+  const handle = createDispatcher();
+  value(handle({ id: 1, op: 'open', bytes: taken }));
+  const bytes = save(handle, [
+    penObject({ id: 'h1', highlighter: true, thickness: 12 }),
+    penObject({ id: 'h2', page: 1, highlighter: true, thickness: 12 }),
+  ]);
+  const first = extGState(bytes, 0);
+  const second = extGState(bytes, 1);
+  try {
+    // Both pages inherit the one resources dictionary that already names LeafletGS1, so each gets LeafletGS2, the same object.
+    expect(first.dict.get('LeafletGS1').resolve().get('CA').asNumber()).toBe(0.5);
+    expect(first.dict.get('LeafletGS2').resolve().get('BM').asName()).toBe('Multiply');
+    expect(second.dict.get('LeafletGS1').resolve().get('CA').asNumber()).toBe(0.5);
+    expect(objectContent(bytes, 'h1')).toContain('/LeafletGS2 gs');
+    expect(objectContent(bytes, 'h2')).toContain('/LeafletGS2 gs');
+    expect(first.dict.get('LeafletGS2').asIndirect()).toBe(second.dict.get('LeafletGS2').asIndirect());
+  } finally {
+    first.doc.destroy();
+    second.doc.destroy();
+  }
+});
+
+test('a highlight saves its quads as closed subpaths in the multiply state, an underline as bands without it', () => {
+  const quads: Quad[] = [[72, 96, 150, 96, 72, 111, 150, 111], [72, 111, 120, 111, 72, 126, 120, 126]];
+  const bytes = saveWith('plain.pdf', [markupObject({ id: 'hl', quads }), markupObject({ id: 'ul', kind: 'underline', color: '#B3261E', quads: [quads[0]] })]);
+  const hl = objectContent(bytes, 'hl');
+  expect(hl).toMatch(/^\/Leaflet <<\/Id \(hl\)>> BDC\nq\n\/LeafletGS1 gs\n1 0 0 -1 0 842 cm\n1 0\.8941 0\.3608 rg\n/);
+  expect(hl.match(/ l h(?=\n)/g)).toHaveLength(2);
+  expect(hl).toContain('\n72 96 m 150 96 l 150 111 l 72 111 l h\n72 111 m 120 111 l 120 126 l 72 126 l h\nf\n');
+  const ul = objectContent(bytes, 'ul');
+  expect(ul).not.toContain(' gs');
+  expect(ul).toMatch(/0\.702 0\.149 0\.1176 rg\n/);
+  // One band: y from 111 - 0.15 * 15 - 0.375 to + 0.375 (thickness 0.05 * 15).
+  expect(ul).toMatch(/\n[\d. -]+ m [\d. -]+ l [\d. -]+ l [\d. -]+ l h\nf\nQ\nEMC/);
+  expect(ul.match(/ h\n/g)).toHaveLength(1);
+  // The band: x from 72 to 150, y 111 - 0.15 * 15 = 108.75, 0.75 thick.
+  expect(ul).toContain('72 108.38 m 150 108.38 l 150 109.13 l 72 109.13 l h');
+});
+
+test('a comment is its bubble, filled and outlined, then its text inset by the padding', () => {
+  const o = commentObject({ id: 'c1', x: 200, y: 300, tailX: 150, tailY: 380 });
+  const bytes = saveWith('plain.pdf', [o]);
+  const content = objectContent(bytes, 'c1');
+  expect(content).toMatch(/^\/Leaflet <<\/Id \(c1\)>> BDC\nq\n1 0 0 -1 0 842 cm\n1 w\n0 j\n0\.1647 0\.1176 0\.0902 RG\n1 0\.9569 0\.7608 rg\n204 300 m\n/);
+  expect(content).toMatch(/\nh\nB\nQ\nBT\n/);
+  // The tail's tip is on the path, in view space.
+  expect(content).toContain('150 380 l\n');
+  // The first line's baseline: bubble top + padding + ascent, x: bubble left + padding.
+  const tm = /(\S+) (\S+) (\S+) (\S+) (\S+) (\S+) Tm/.exec(content)!;
+  const [a, b, c, d, e, f] = tm.slice(1).map(Number);
+  expect([a, b, c, d]).toEqual([1, 0, 0, 1]);
+  expect(e).toBeCloseTo(206, 3);
+  expect(f).toBeCloseTo(842 - (306 + ascentOf(12)), 3);
+  expect(extractText(bytes, 0)).toContain('Check this');
+  const [h] = boxChars(bytes, 0, 'Check this');
+  expect(h).toMatchObject({ c: 'C', x: close(206), y: close(306 + ascentOf(12)) });
+});
+
+test('a comment on a turned page is where it shows', () => {
+  const bytes = saveWith('offset-rotated.pdf', [commentObject({ x: 40, y: 30, width: 120, tailX: 60, tailY: 150, text: 'Hello' })]);
+  const got = boxChars(bytes, 0, 'Hello');
+  expect(got[0]).toMatchObject({ x: close(46), y: close(36 + ascentOf(12)) });
+  expect(got[4].x).toBeGreaterThan(got[0].x + 10);
+});
+
+test('an empty comment draws nothing, and a long comment wraps inside its bubble', () => {
+  expect(decompressed(saveWith('plain.pdf', [commentObject({ text: '' })]))).not.toContain('/Leaflet <<');
+  const bytes = saveWith('plain.pdf', [commentObject({ text: 'word '.repeat(20) })]);
+  const all = chars(bytes, 0).filter((ch) => ch.y > 290);
+  expect(all.length).toBeGreaterThan(50);
+  for (const ch of all) expect(ch.x).toBeLessThanOrEqual(200 + 160 - 6);
+  expect(new Set(all.map((ch) => Math.round(ch.y))).size).toBeGreaterThan(3);
+});
+
+/** A render of the saved `name` first page at scale 1. */
+const renderedAt1 = (name: string, objects: PageObject[]) => value<RenderedPage>(reopened(save(opened(name), objects))({ id: 93, op: 'render', index: 0, scale: 1 }));
+const rgbAt = (r: RenderedPage, x: number, y: number) => {
+  const i = (Math.round(y) * r.width + Math.round(x)) * 4;
+  return [r.data[i], r.data[i + 1], r.data[i + 2]];
+};
+const near = (got: number[], want: number[], tolerance: number) => {
+  for (let i = 0; i < 3; i++) expect(Math.abs(got[i] - want[i]), `channel ${i} of ${got} vs ${want}`).toBeLessThanOrEqual(tolerance);
+};
+
+test('overlapping strokes of one highlighter group are one even colour', () => {
+  const group = penObject({
+    id: 'h',
+    highlighter: true,
+    thickness: 24,
+    color: '#FFE45C',
+    x: 300,
+    y: 560,
+    width: 120,
+    height: 120,
+    strokes: [
+      { points: [[0.1, 0.5, 0.5], [0.9, 0.5, 0.5]] },
+      { points: [[0.5, 0.1, 0.5], [0.5, 0.9, 0.5]] },
+    ],
+  });
+  const r = renderedAt1('markup.pdf', [group]);
+  // Where the strokes cross, and well along each stroke away from it.
+  const crossing = rgbAt(r, 360, 620);
+  near(crossing, [0xff, 0xe4, 0x5c], 3);
+  near(rgbAt(r, 320, 620), crossing, 3);
+  near(rgbAt(r, 400, 620), crossing, 3);
+  near(rgbAt(r, 360, 580), crossing, 3);
+  near(rgbAt(r, 360, 660), crossing, 3);
+});
+
+test('a highlighter or highlight never hides the text or the black under it', () => {
+  const black = penObject({ id: 'h', highlighter: true, thickness: 24, color: '#FFE45C', x: 300, y: 442, width: 100, height: 100, strokes: [{ points: [[0.1, 0.5, 0.5], [0.9, 0.5, 0.5]] }] });
+  const r = renderedAt1('markup.pdf', [black]);
+  const inside = rgbAt(r, 350, 492);
+  for (const channel of inside) expect(channel).toBeLessThanOrEqual(30);
+  // Over white paper the same stroke is the colour.
+  const white = penObject({ id: 'h', highlighter: true, thickness: 24, color: '#FFE45C', x: 300, y: 600, width: 100, height: 100, strokes: [{ points: [[0.1, 0.5, 0.5], [0.9, 0.5, 0.5]] }] });
+  near(rgbAt(renderedAt1('markup.pdf', [white]), 350, 650), [0xff, 0xe4, 0x5c], 3);
+  // A highlight over text leaves the glyphs dark, and the paper beside them the colour.
+  const line = pageLineQuad('markup.pdf', 0, 0);
+  const marked = renderedAt1('markup.pdf', [markupObject({ quads: [line] })]);
+  const plain = value<RenderedPage>(opened('markup.pdf')({ id: 93, op: 'render', index: 0, scale: 1 }));
+  let darkPlain = 0;
+  let darkMarked = 0;
+  const [x0, y0, x1, y1] = [Math.floor(line[0]), Math.floor(line[1]), Math.ceil(line[6]), Math.ceil(line[7])];
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      if (rgbAt(plain, x, y)[0] < 60) darkPlain++;
+      if (rgbAt(marked, x, y)[0] < 60) darkMarked++;
+    }
+  }
+  expect(darkPlain).toBeGreaterThan(50);
+  // Multiply by the colour's full red leaves the red channel as it was, give or take a rounding step at the threshold.
+  expect(Math.abs(darkMarked - darkPlain)).toBeLessThanOrEqual(3);
+  expectCovered(marked, line);
+});
+
+test('a yellow highlight over white is exactly its colour', () => {
+  const r = renderedAt1('markup.pdf', [markupObject({ color: '#FFE45C', quads: [[400, 600, 500, 600, 400, 620, 500, 620]] })]);
+  near(rgbAt(r, 450, 610), [0xff, 0xe4, 0x5c], 3);
+  near(rgbAt(r, 450, 630), [255, 255, 255], 0);
+});
+
+/** Every pixel at least 1.5 pt inside `quad` (a line quad, view space) is covered by the highlight (nothing blue), and some pixel is exactly its colour. */
+function expectCovered(r: RenderedPage, quad: Quad): void {
+  const [ulx, uly, urx, ury, llx, lly] = quad;
+  const length = Math.hypot(urx - ulx, ury - uly);
+  const height = Math.hypot(ulx - llx, uly - lly);
+  const u = [(urx - ulx) / length, (ury - uly) / length];
+  const v = [(llx - ulx) / height, (lly - uly) / height];
+  let exact = 0;
+  for (let a = 1.5; a < length - 1.5; a += 1) {
+    for (let b = 1.5; b < height - 1.5; b += 1) {
+      const [red, green, blue] = rgbAt(r, ulx + u[0] * a + v[0] * b, uly + u[1] * a + v[1] * b);
+      expect(blue).toBeLessThanOrEqual(100);
+      if (Math.abs(red - 255) <= 3 && Math.abs(green - 0xe4) <= 3 && Math.abs(blue - 0x5c) <= 3) exact++;
+    }
+  }
+  expect(exact).toBeGreaterThan(20);
+}
+
+/** The first line of a page's text as one quad, from MuPDF's structured text (view space). */
+function pageLineQuad(name: string, page: number, lineIndex: number): Quad {
+  const doc = new PDFDocument(fixture(name));
+  const p = doc.loadPage(page);
+  const stext = p.toStructuredText('preserve-whitespace');
+  const lines: Quad[] = [];
+  try {
+    let first: number[] | null = null;
+    let last: number[] | null = null;
+    stext.walk({
+      beginLine: () => {
+        first = null;
+        last = null;
+      },
+      onChar: (_c, _origin, _font, _size, quad) => {
+        first ??= [...quad];
+        last = [...quad];
+      },
+      endLine: () => {
+        if (first && last) lines.push([first[0], first[1], last[2], last[3], first[4], first[5], last[6], last[7]]);
+      },
+    });
+  } finally {
+    stext.destroy();
+    p.destroy();
+    doc.destroy();
+  }
+  return lines[lineIndex];
+}
+
+test('a line quad from MuPDF matches the first line of markup.pdf', () => {
+  // 12 pt Helvetica at baseline user y 720: the quad is within the line's own height of it.
+  const q = pageLineQuad('markup.pdf', 0, 0);
+  expect(q[0]).toBeCloseTo(72, 0);
+  expect(q[5]).toBeGreaterThan(842 - 720 - 3);
+  expect(q[5]).toBeLessThan(842 - 720 + 6);
+});
+
+test('a highlight made from MuPDF\'s quad covers text on a turned page', () => {
+  const quad = pageLineQuad('rotated.pdf', 0, 0);
+  const r = renderedAt1('rotated.pdf', [markupObject({ quads: [quad] })]);
+  const [ulx, uly, urx, ury, , , lrx, lry] = quad;
+  expectCovered(r, quad);
+  // The middle is covered: under multiply, nothing there is blue.
+  const mid = [(ulx + lrx) / 2, (uly + lry) / 2];
+  expect(rgbAt(r, mid[0], mid[1])[2]).toBeLessThanOrEqual(100);
+  // Six points beyond the quad's left edge, level with its middle, is paper.
+  const length = Math.hypot(urx - ulx, ury - uly);
+  near(rgbAt(r, mid[0] - ((urx - ulx) / length) * (length / 2 + 6), mid[1] - ((ury - uly) / length) * (length / 2 + 6)), [255, 255, 255], 0);
+});
+
+test('pens, markup and comments save with text, and the text stays text', () => {
+  const objects = [box({ id: 't', page: 0, x: 72, y: 500, text: 'Hello marks' }), penObject(), markupObject(), commentObject()];
+  const bytes = saveWith('plain.pdf', objects);
+  expect(extractText(bytes, 0)).toContain('Hello marks');
+  const text = decompressed(bytes);
+  for (const id of ['t', 'pen1', 'mk1', 'cm1']) expect(text).toContain(`/Leaflet <</Id (${id})>> BDC`);
 });

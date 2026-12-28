@@ -469,6 +469,8 @@ export function nudge(dx: number, dy: number): void {
     session.edits.update(obj.id, ends, `nudge:${obj.id}`);
     return;
   }
+  // Marks belong to their text and never move; comments are not editable yet.
+  if (obj.type !== 'text') return;
   session.edits.update(obj.id, clampToPage(obj, obj.x + dx, obj.y + dy), `nudge:${obj.id}`);
 }
 
@@ -490,6 +492,7 @@ export function moveTo(id: string, x: number, y: number, mergeKey: string): void
     session.edits.update(id, ends, mergeKey);
     return;
   }
+  if (obj.type !== 'text') return;
   session.edits.update(id, clampToPage(obj, x, y), mergeKey);
 }
 

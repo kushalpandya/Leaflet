@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
-import { fontsFor, parseObject } from '../../src/engine/objects';
-import { isItem, isLine } from '../../src/engine/types';
+import { commentHeight, fontsFor, layoutOf, parseObject, textOrigin } from '../../src/engine/objects';
+import { isComment, isItem, isLine, isMarkup, isTextual } from '../../src/engine/types';
 
 const good = () => ({
   id: 'abc123',
@@ -356,5 +356,162 @@ describe('parseObject: shapes and lines', () => {
 describe('fontsFor', () => {
   it('ignores images, ink, shapes and lines', () => {
     expect(fontsFor([parseObject(image())!, parseObject(ink())!, parseObject(shape())!, parseObject(line())!])).toEqual([]);
+  });
+});
+
+const pen = () => ({
+  id: 'pn1',
+  type: 'pen',
+  page: 4,
+  x: 10,
+  y: 20,
+  width: 80,
+  height: 30,
+  rotation: -90,
+  highlighter: false,
+  color: '#2A1E17',
+  thickness: 2,
+  strokes: [{ points: [[0, 0, 0], [0.5, 0.5, 0.5], [1, 1, 1]] }],
+});
+const markup = () => ({
+  id: 'mk1',
+  type: 'markup',
+  page: 3,
+  kind: 'highlight',
+  color: '#FFE45C',
+  quads: [[10, 10, 110, 10, 10, 30, 110, 30], [10, 30, 60, 30, 10, 50, 60, 50]],
+});
+const comment = () => ({
+  id: 'cm1',
+  type: 'comment',
+  page: 2,
+  x: 20,
+  y: 30,
+  width: 160,
+  text: 'Look here',
+  style: { font: 'arimo', bold: false, italic: true, size: 12, align: 'left', underline: false },
+  color: '#2A1E17',
+  fill: '#FFF4C2',
+  tailX: 100,
+  tailY: 200,
+});
+
+describe('parseObject: pens, markup and comments', () => {
+  const bad = (make: () => Record<string, unknown>, patch: Record<string, unknown>) => parseObject({ ...make(), ...patch });
+
+  it('round trips a pen and a highlighter, normalising rotation and setting page 0', () => {
+    expect(parseObject(pen())).toEqual({ ...pen(), page: 0, rotation: 270 });
+    expect(bad(pen, { highlighter: true, thickness: 12, color: '#FFE45C' })).toMatchObject({ type: 'pen', highlighter: true, thickness: 12 });
+    expect(isItem(parseObject(pen())!)).toBe(true);
+  });
+
+  it('round trips markup and a comment', () => {
+    expect(parseObject(markup())).toEqual({ ...markup(), page: 0 });
+    expect(parseObject(comment())).toEqual({ ...comment(), page: 0 });
+    expect(isMarkup(parseObject(markup())!)).toBe(true);
+    expect(isItem(parseObject(markup())!)).toBe(false);
+    expect(isComment(parseObject(comment())!)).toBe(true);
+    expect(isTextual(parseObject(comment())!)).toBe(true);
+    expect(isTextual(parseObject(pen())!)).toBe(false);
+  });
+
+  it('drops unknown fields, and a markup has no x or y', () => {
+    expect(parseObject({ ...pen(), extra: 1 })).not.toHaveProperty('extra');
+    expect(parseObject({ ...markup(), extra: 1, x: 5 })).not.toHaveProperty('extra');
+    expect(parseObject({ ...markup(), x: 5 })).not.toHaveProperty('x');
+    expect(parseObject({ ...comment(), extra: 1 })).not.toHaveProperty('extra');
+  });
+
+  it('rejects a pen without strokes, a non boolean highlighter and a thickness out of range', () => {
+    expect(bad(pen, { strokes: [] })).toBeNull();
+    expect(bad(pen, { strokes: undefined })).toBeNull();
+    expect(bad(pen, { highlighter: 'yes' })).toBeNull();
+    expect(bad(pen, { highlighter: undefined })).toBeNull();
+    expect(bad(pen, { thickness: 0.2 })).toBeNull();
+    expect(bad(pen, { thickness: 73 })).toBeNull();
+    expect(bad(pen, { thickness: 0.25 })).not.toBeNull();
+    expect(bad(pen, { thickness: 72 })).not.toBeNull();
+    expect(bad(pen, { color: 'red' })).toBeNull();
+    expect(bad(pen, { width: 5 })).toBeNull();
+  });
+
+  it('rejects a markup with an unknown kind, no or too many quads, a bad quad or colour', () => {
+    expect(bad(markup, { kind: 'squiggly' })).toBeNull();
+    expect(bad(markup, { kind: undefined })).toBeNull();
+    expect(bad(markup, { quads: [] })).toBeNull();
+    expect(bad(markup, { quads: 'x' })).toBeNull();
+    const quad = [10, 10, 110, 10, 10, 30, 110, 30];
+    expect(bad(markup, { quads: Array.from({ length: 1000 }, () => quad) })).not.toBeNull();
+    expect(bad(markup, { quads: Array.from({ length: 1001 }, () => quad) })).toBeNull();
+    expect(bad(markup, { quads: [[1, 2, 3, 4, 5, 6, 7]] })).toBeNull();
+    expect(bad(markup, { quads: [[1, 2, 3, 4, 5, 6, 7, 8, 9]] })).toBeNull();
+    expect(bad(markup, { quads: [[1, 2, 3, 4, 5, 6, 7, NaN]] })).toBeNull();
+    expect(bad(markup, { quads: [[1, 2, 3, 4, 5, 6, 7, '8']] })).toBeNull();
+    expect(bad(markup, { quads: [[1, 2, 3, 4, 5, 6, 7, 100_001]] })).toBeNull();
+    expect(bad(markup, { quads: [[1, 2, 3, 4, 5, 6, 7, -100_000]] })).not.toBeNull();
+    expect(bad(markup, { color: '#12345' })).toBeNull();
+  });
+
+  it('rejects a comment that is too narrow, has a bad tail or fill, or breaks a text rule', () => {
+    expect(bad(comment, { width: 23.9 })).toBeNull();
+    expect(bad(comment, { width: 24 })).not.toBeNull();
+    expect(bad(comment, { width: null })).toBeNull();
+    expect(bad(comment, { width: 100_001 })).toBeNull();
+    expect(bad(comment, { tailX: NaN })).toBeNull();
+    expect(bad(comment, { tailY: Infinity })).toBeNull();
+    expect(bad(comment, { tailX: 100_001 })).toBeNull();
+    expect(bad(comment, { tailY: undefined })).toBeNull();
+    expect(bad(comment, { fill: 'yellow' })).toBeNull();
+    expect(bad(comment, { fill: undefined })).toBeNull();
+    expect(bad(comment, { x: NaN })).toBeNull();
+    expect(bad(comment, { color: 'red' })).toBeNull();
+    expect(bad(comment, { text: 5 })).toBeNull();
+    expect(bad(comment, { style: { ...comment().style, font: 'comic' } })).toBeNull();
+    expect(bad(comment, { style: { ...comment().style, size: 5 } })).toBeNull();
+  });
+
+  it('puts a comment\'s text through NFC and reads a missing underline as false', () => {
+    const { underline: _u, ...style } = comment().style;
+    const o = parseObject({ ...comment(), text: 'e\u0301', style });
+    expect(o).toMatchObject({ text: '\u00e9', style: { underline: false } });
+  });
+});
+
+describe('comments', () => {
+  it('lay out at the width less the padding on both sides, and sit inset by it', () => {
+    const o = parseObject(comment());
+    if (o?.type !== 'comment') throw new Error('not a comment');
+    const layout = layoutOf(o)!;
+    expect(layout.lines.length).toBeGreaterThan(0);
+    expect(textOrigin(o)).toEqual({ x: 26, y: 36 });
+    expect(commentHeight(o, layout)).toBeCloseTo(12 + layout.lines.length * layout.lineHeight, 9);
+  });
+
+  it('wrap inside the bubble', () => {
+    const o = parseObject({ ...comment(), text: 'word '.repeat(30) });
+    if (o?.type !== 'comment') throw new Error('not a comment');
+    const layout = layoutOf(o)!;
+    expect(layout.lines.length).toBeGreaterThan(3);
+    for (const line of layout.lines) expect(line.inkWidth).toBeLessThanOrEqual(148 + 1e-6);
+    expect(commentHeight(o, layout)).toBeCloseTo(12 + layout.lines.length * layout.lineHeight, 9);
+  });
+
+  it('draw nothing when empty, but still have a one line height', () => {
+    const o = parseObject({ ...comment(), text: '' });
+    if (o?.type !== 'comment') throw new Error('not a comment');
+    expect(layoutOf(o)).toBeNull();
+    expect(commentHeight(o, null)).toBeCloseTo(12 + 12 * 1.2, 9);
+  });
+
+  it('a text box keeps its origin', () => {
+    const o = parseObject(good());
+    if (o?.type !== 'text') throw new Error('not text');
+    expect(textOrigin(o)).toEqual({ x: 10, y: 20.5 });
+  });
+
+  it('are in fontsFor, after fallback, once per font', () => {
+    const a = parseObject(comment())!;
+    const b = parseObject({ ...comment(), id: 'cm2' })!;
+    expect(fontsFor([a, b, parseObject(pen())!, parseObject(markup())!]).map((f) => f.key)).toEqual(['arimo-italic']);
   });
 });

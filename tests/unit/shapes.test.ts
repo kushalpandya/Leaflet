@@ -2,6 +2,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   arrowHead,
+  bubbleSegments,
+  BUBBLE_FILL,
+  BUBBLE_LINE,
+  BUBBLE_PAD,
+  BUBBLE_RADIUS,
+  COMMENT_WIDTH,
+  TAIL_BASE,
   arrowHeadSegments,
   ELLIPSE_K,
   lineSegments,
@@ -137,4 +144,90 @@ describe('snapAngle', () => {
 
 it('offers the five thickness presets', () => {
   expect([...THICKNESSES]).toEqual([1, 2, 3, 5, 8]);
+});
+
+describe('bubbleSegments', () => {
+  const box = { x: 0, y: 0, width: 100, height: 40 };
+  const kinds = (segs: ReturnType<typeof bubbleSegments>) => segs.map((s) => s[0]).join('');
+
+  it('has its constants', () => {
+    expect([BUBBLE_PAD, BUBBLE_RADIUS, TAIL_BASE, COMMENT_WIDTH, BUBBLE_FILL, BUBBLE_LINE]).toEqual([6, 4, 14, 160, '#FFF4C2', 1]);
+  });
+
+  it('is a rounded rectangle without a tail when the tip is inside or on the box', () => {
+    for (const tip of [{ x: 50, y: 20 }, { x: 0, y: 0 }, { x: 100, y: 40 }, { x: 50, y: 40 }]) {
+      const segs = bubbleSegments(box, tip);
+      expect(segs[0]).toEqual(['M', 4, 0]);
+      // Four corners, four straight edges, closed.
+      expect(kinds(segs)).toBe('MLCLCLCLCZ');
+      expect(segs.filter((s) => s[0] === 'C')).toHaveLength(4);
+      expect(segs).toContainEqual(['L', 96, 0]);
+      expect(segs).toContainEqual(['L', 100, 36]);
+      expect(segs).toContainEqual(['L', 4, 40]);
+      expect(segs).toContainEqual(['L', 0, 4]);
+    }
+  });
+
+  it('draws the corners with the quarter circle control distance', () => {
+    const c = bubbleSegments(box, { x: 50, y: 20 }).filter((s) => s[0] === 'C')[0];
+    // From (96, 0) to (100, 4): controls 4 * K along each side.
+    const k = 4 * ELLIPSE_K;
+    expect(c).toEqual(['C', 96 + k, 0, 100, 4 - k, 100, 4]);
+  });
+
+  it('splices the tail into the bottom edge, walked right to left', () => {
+    const segs = bubbleSegments(box, { x: 50, y: 80 });
+    const at = segs.findIndex((s) => s[0] === 'L' && s[1] === 57 && s[2] === 40);
+    expect(at).toBeGreaterThan(0);
+    expect(segs[at + 1]).toEqual(['L', 50, 80]);
+    expect(segs[at + 2]).toEqual(['L', 43, 40]);
+    expect(segs[segs.length - 1]).toEqual(['Z']);
+    expect(segs.filter((s) => s[0] === 'C')).toHaveLength(4);
+  });
+
+  it('puts the tail on the left edge centred on the tip, walked upward', () => {
+    const segs = bubbleSegments(box, { x: -30, y: 20 });
+    const at = segs.findIndex((s) => s[0] === 'L' && s[1] === 0 && s[2] === 27);
+    expect(at).toBeGreaterThan(0);
+    expect(segs[at + 1]).toEqual(['L', -30, 20]);
+    expect(segs[at + 2]).toEqual(['L', 0, 13]);
+  });
+
+  it('puts the tail on the right edge, walked downward', () => {
+    const segs = bubbleSegments(box, { x: 130, y: 20 });
+    const at = segs.findIndex((s) => s[0] === 'L' && s[1] === 100 && s[2] === 13);
+    expect(at).toBeGreaterThan(0);
+    expect(segs[at + 1]).toEqual(['L', 130, 20]);
+    expect(segs[at + 2]).toEqual(['L', 100, 27]);
+  });
+
+  it('uses the top edge for a far tip above and to the right, the base clamped between the corners', () => {
+    const segs = bubbleSegments(box, { x: 200, y: -100 });
+    const at = segs.findIndex((s) => s[0] === 'L' && s[1] === 82 && s[2] === 0);
+    expect(at).toBeGreaterThan(0);
+    expect(segs[at + 1]).toEqual(['L', 200, -100]);
+    expect(segs[at + 2]).toEqual(['L', 96, 0]);
+  });
+
+  it('prefers the top or bottom edge when the tip is equally far either way', () => {
+    const segs = bubbleSegments(box, { x: 140, y: 80 });
+    expect(segs.some((s) => s[0] === 'L' && s[1] === 140 && s[2] === 80)).toBe(true);
+    // A bottom edge tail: its base points sit on y = 40.
+    expect(segs.filter((s) => s[0] === 'L' && s[2] === 40)).toHaveLength(3);
+  });
+
+  it('has no tail when the edge is too short for a base', () => {
+    const tiny = { x: 0, y: 0, width: 8, height: 8 };
+    const segs = bubbleSegments(tiny, { x: 4, y: 50 });
+    expect(kinds(segs)).toBe('MLCLCLCLCZ');
+  });
+
+  it('narrows the base to fit a short edge', () => {
+    const narrow = { x: 0, y: 0, width: 16, height: 40 };
+    const segs = bubbleSegments(narrow, { x: 8, y: 80 });
+    // The edge between the corners is 8 long.
+    expect(segs).toContainEqual(['L', 12, 40]);
+    expect(segs).toContainEqual(['L', 4, 40]);
+    expect(segs).toContainEqual(['L', 8, 80]);
+  });
 });

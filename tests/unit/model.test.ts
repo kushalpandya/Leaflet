@@ -2,7 +2,7 @@
 import { expect, test } from 'vitest';
 import { EditModel, inputText, newTextObject } from '../../src/edit/model.svelte';
 import type { InkObject } from '../../src/engine/types';
-import { lineObject, shapeObject } from './helpers';
+import { commentObject, lineObject, markupObject, penObject, shapeObject } from './helpers';
 
 test('a new text box has the default style', () => {
   const box = newTextObject(2, 30, 40);
@@ -187,4 +187,41 @@ test('load drops shapes and lines that break the rules', () => {
   const model = new EditModel();
   model.load([shapeObject(), shapeObject({ id: 'bad', height: 1 }), lineObject(), lineObject({ id: 'short', x2: 41 })]);
   expect(model.objects.map((o) => o.id)).toEqual(['shp1', 'ln1']);
+});
+
+test('a pen, a markup and a comment go through parseObject', () => {
+  const model = new EditModel();
+  expect(model.add(penObject({ id: 'p1', rotation: 450, page: 2 }))).toBe(true);
+  expect(model.objects[0]).toMatchObject({ type: 'pen', rotation: 90, page: 2 });
+  expect(model.add(penObject({ id: 'p2', strokes: [] }))).toBe(false);
+  expect(model.add(penObject({ id: 'p3', thickness: 100 }))).toBe(false);
+  expect(model.update('p1', { thickness: 5 })).toBe(true);
+  expect(model.objects[0]).toMatchObject({ thickness: 5 });
+  // A pen's strokes array is kept when a patch leaves it alone.
+  const strokes = (model.objects[0] as { strokes: unknown }).strokes;
+  expect(model.update('p1', { x: 70 })).toBe(true);
+  expect((model.objects[0] as { strokes: unknown }).strokes).toBe(strokes);
+  expect(model.update('p1', { width: 5 })).toBe(false);
+
+  expect(model.add(markupObject({ id: 'm1', page: 1 }))).toBe(true);
+  expect(model.objects[1]).toMatchObject({ type: 'markup', page: 1 });
+  expect(model.add(markupObject({ id: 'm2', quads: [] }))).toBe(false);
+  expect(model.update('m1', { color: '#A8E6A1' })).toBe(true);
+  expect(model.objects[1]).toMatchObject({ color: '#A8E6A1' });
+  expect(model.update('m1', { color: 'green' })).toBe(false);
+
+  expect(model.add(commentObject({ id: 'c1', page: 3, text: 'e\u0301' }))).toBe(true);
+  expect(model.objects[2]).toMatchObject({ type: 'comment', page: 3, text: '\u00e9' });
+  expect(model.update('c1', { width: 10 })).toBe(false);
+  expect(model.objects[2]).toMatchObject({ width: 160 });
+  expect(model.update('c1', { tailX: 10, tailY: 20, fill: '#FFFFFF' })).toBe(true);
+  expect(model.objects[2]).toMatchObject({ tailX: 10, tailY: 20, fill: '#FFFFFF' });
+  model.undo();
+  expect(model.objects[2]).toMatchObject({ tailX: 150, fill: '#FFF4C2' });
+});
+
+test('load drops annotations that break the rules', () => {
+  const model = new EditModel();
+  model.load([penObject(), penObject({ id: 'bad', strokes: [] }), markupObject(), markupObject({ id: 'badm', quads: [] }), commentObject(), commentObject({ id: 'badc', width: 5 })]);
+  expect(model.objects.map((o) => o.id)).toEqual(['pen1', 'mk1', 'cm1']);
 });

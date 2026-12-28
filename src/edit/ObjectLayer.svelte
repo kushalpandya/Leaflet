@@ -168,7 +168,8 @@
       {#if editor.selected === obj.id && !session.readOnly}
         <FormatBar {obj} {scale} anchor={elements[obj.id] ?? null} />
       {/if}
-    {:else if isItem(obj)}
+    {:else if isItem(obj) && obj.type !== 'pen'}
+      <!-- Pens, marks and comments have no element yet: they are saved and restored, and show nothing here. -->
       <ItemBox {obj} {scale} pageWidth={page.width} pageHeight={page.height} bind:box={elements[obj.id]} />
       {#if editor.selected === obj.id && !session.readOnly}
         <FormatBar {obj} {scale} anchor={elements[obj.id] ?? null} />

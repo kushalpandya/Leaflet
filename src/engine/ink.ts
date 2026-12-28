@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Ink outlines: one pure function turns an ink object's strokes into filled polygons, so the
 // screen (an SVG path) and the saved PDF (path operators) draw the same shape.
-import type { InkObject } from './types';
+import type { InkObject, PenObject, Stroke } from './types';
 
 /** The pen colours: roast (default), black and blue. */
 export const INK_COLOURS = ['#2A1E17', '#000000', '#1F4E8C'] as const;
@@ -14,7 +14,7 @@ export function penWidth(width: number, pressure: number): number {
   return 0.008 * width * (0.5 + pressure);
 }
 
-type Pt = [number, number];
+export type Pt = [number, number];
 type Sample = { x: number; y: number; r: number };
 
 const clamp01 = (n: number) => Math.min(1, Math.max(0, n));
@@ -22,7 +22,7 @@ const clamp01 = (n: number) => Math.min(1, Math.max(0, n));
 const CIRCLE_SIDES = 12;
 
 /** A closed polygon, counter-clockwise on a y-up page, so every polygon has the same winding and nonzero fill unions them. */
-function oriented(poly: Pt[]): Pt[] {
+export function oriented(poly: Pt[]): Pt[] {
   let area = 0;
   for (let i = 0; i < poly.length; i++) {
     const [x0, y0] = poly[i];
@@ -90,20 +90,21 @@ function thin(samples: Sample[]): Sample[] {
 }
 
 /**
- * Filled polygons for the strokes, in the item's own points (0..width, 0..height): nonzero fill,
+ * Filled polygons for `strokes`, in the item's own points (0..width, 0..height): nonzero fill,
  * round ends and sharp joints (a polygon for each, one quad per segment, all wound the same way),
- * smoothed through the points. Gentle joints get no cap of their own: their wedge-shaped gap is
- * under a fifth of the pen's radius. A single point is a dot. The output stays small, since a
- * signature can have 20,000 points: points closer together than the pen's radius are dropped, and a
- * segment is only subdivided when it is longer than the pen is wide.
+ * smoothed through the points. `radius` gives the pen's radius in points at a pressure (0 to 1).
+ * Gentle joints get no cap of their own: their wedge-shaped gap is under a fifth of the pen's
+ * radius. A single point is a dot. The output stays small, since a signature can have 20,000
+ * points: points closer together than the pen's radius are dropped, and a segment is only
+ * subdivided when it is longer than the pen is wide.
  */
-export function inkOutlines(o: Pick<InkObject, 'strokes' | 'width' | 'height'>): Pt[][] {
+export function strokeOutlines(strokes: Stroke[], width: number, height: number, radius: (pressure: number) => number): Pt[][] {
   const polys: Pt[][] = [];
-  for (const stroke of o.strokes) {
+  for (const stroke of strokes) {
     const raw: Sample[] = stroke.points.map(([x, y, p]) => ({
-      x: clamp01(x) * o.width,
-      y: clamp01(y) * o.height,
-      r: penWidth(Math.max(o.width, o.height), clamp01(p)) / 2,
+      x: clamp01(x) * width,
+      y: clamp01(y) * height,
+      r: radius(clamp01(p)),
     }));
     if (raw.length === 0) continue;
     const path = smooth(thin(raw));
@@ -129,6 +130,28 @@ export function inkOutlines(o: Pick<InkObject, 'strokes' | 'width' | 'height'>):
     }
   }
   return polys;
+}
+
+/**
+ * Ink's outlines: a pen whose width is a fixed fraction of the item's longer side, so resizing the
+ * item scales it like a picture.
+ */
+export function inkOutlines(o: Pick<InkObject, 'strokes' | 'width' | 'height'>): Pt[][] {
+  const longer = Math.max(o.width, o.height);
+  return strokeOutlines(o.strokes, o.width, o.height, (p) => penWidth(longer, p) / 2);
+}
+
+/**
+ * The radius of a pen or highlighter stroke in points at `pressure`: a pen's follows pressure (a
+ * mouse's 0.5 is exactly `thickness`), a highlighter's is constant. It never depends on the item's size.
+ */
+export function penRadius(o: Pick<PenObject, 'thickness' | 'highlighter'>, pressure: number): number {
+  return o.highlighter ? o.thickness / 2 : (o.thickness * (0.5 + pressure)) / 2;
+}
+
+/** A pen or highlighter object's outlines, in item points: `strokeOutlines` with `penRadius`. */
+export function penOutlines(o: PenObject): Pt[][] {
+  return strokeOutlines(o.strokes, o.width, o.height, (p) => penRadius(o, p));
 }
 
 /** The polygons as an SVG path (`M`, `L`, `Z`), coordinates to two decimals. */

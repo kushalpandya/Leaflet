@@ -76,6 +76,71 @@ export function arrowHeadSegments(o: LineObject): Segment[] {
   return [['M', tip[0], tip[1]], ['L', left[0], left[1]], ['L', right[0], right[1]], ['Z']];
 }
 
+/** A comment's padding between its bubble and its text, the bubble's corner radius, the width of its tail where it meets the bubble, and a new comment's width, all in points. */
+export const BUBBLE_PAD = 6;
+export const BUBBLE_RADIUS = 4;
+export const TAIL_BASE = 14;
+export const COMMENT_WIDTH = 160;
+/** A new comment's fill (pale yellow) and the weight of its outline, in points. */
+export const BUBBLE_FILL = '#FFF4C2';
+export const BUBBLE_LINE = 1;
+
+/**
+ * A comment's outline in view space: the rounded rectangle `box` (corners of radius `BUBBLE_RADIUS`, as
+ * cubic Béziers) walked clockwise on the page (y down) from the top edge's start, with a tail
+ * wedge spliced into the edge that faces `tip`: base point, tip, base point, in the direction of
+ * the walk. There is no tail when the tip is inside or on the box, or the facing edge has no room
+ * for one between its corners. The edge is the top or bottom when the tip is at least as far
+ * above or below the box as it is to the side of it, else the left or right. The base is
+ * `TAIL_BASE` wide (less on a short edge), centred on the tip's projection and kept between the corners.
+ */
+export function bubbleSegments(box: { x: number; y: number; width: number; height: number }, tip: { x: number; y: number }): Segment[] {
+  const { x, y, width: w, height: h } = box;
+  const r = BUBBLE_RADIUS;
+  const k = r * ELLIPSE_K;
+  const dx = Math.max(x - tip.x, tip.x - (x + w), 0);
+  const dy = Math.max(y - tip.y, tip.y - (y + h), 0);
+  type Edge = 'top' | 'right' | 'bottom' | 'left';
+  let edge: Edge | null = null;
+  if (dx > 0 || dy > 0) {
+    if (dy >= dx) edge = tip.y < y ? 'top' : 'bottom';
+    else edge = tip.x < x ? 'left' : 'right';
+  }
+  const vertical = edge === 'left' || edge === 'right';
+  const room = (vertical ? h : w) - 2 * r;
+  const base = Math.min(TAIL_BASE, room);
+  const tail = edge !== null && base > 0;
+  // The base's centre along the edge, kept so the base stays between the corners.
+  const [low, high] = vertical ? [y + r, y + h - r] : [x + r, x + w - r];
+  const centre = tail ? Math.min(high - base / 2, Math.max(low + base / 2, vertical ? tip.y : tip.x)) : 0;
+  const spliced = (side: Edge): Segment[] => {
+    if (!tail || edge !== side) return [];
+    const [a, b] = [centre - base / 2, centre + base / 2];
+    const tipPoint = ['L', tip.x, tip.y] as Segment;
+    // Walking the edge: top and right go toward larger coordinates, bottom and left toward smaller.
+    if (side === 'top') return [['L', a, y], tipPoint, ['L', b, y]];
+    if (side === 'right') return [['L', x + w, a], tipPoint, ['L', x + w, b]];
+    if (side === 'bottom') return [['L', b, y + h], tipPoint, ['L', a, y + h]];
+    return [['L', x, b], tipPoint, ['L', x, a]];
+  };
+  return [
+    ['M', x + r, y],
+    ...spliced('top'),
+    ['L', x + w - r, y],
+    ['C', x + w - r + k, y, x + w, y + r - k, x + w, y + r],
+    ...spliced('right'),
+    ['L', x + w, y + h - r],
+    ['C', x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h],
+    ...spliced('bottom'),
+    ['L', x + r, y + h],
+    ['C', x + r - k, y + h, x, y + h - r + k, x, y + h - r],
+    ...spliced('left'),
+    ['L', x, y + r],
+    ['C', x, y + r - k, x + r - k, y, x + r, y],
+    ['Z'],
+  ];
+}
+
 /** `n` to 2 decimals, never negative zero. */
 function n2(n: number): string {
   const r = Math.round(n * 100) / 100;

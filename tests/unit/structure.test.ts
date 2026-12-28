@@ -11,7 +11,7 @@ import { isTagged } from '../../src/engine/structure';
 import type { DocInfo, OpenOutcome, PageObject, RestoreResult, TextObject } from '../../src/engine/types';
 import { FONT_MENU } from '../../src/text/fonts';
 import type { TextStyle } from '../../src/text/layout';
-import { fixture, imageObject, inkObject, lineObject, pageText, sendImages, shapeObject } from './helpers';
+import { commentObject, fixture, imageObject, inkObject, lineObject, markupObject, pageText, penObject, sendImages, shapeObject } from './helpers';
 
 const PUBLIC = fileURLToPath(new URL('../../public/', import.meta.url));
 const STYLE: TextStyle = { font: FONT_MENU[0].id, bold: false, italic: false, size: 12, align: 'left', underline: false };
@@ -463,5 +463,37 @@ test('shapes and lines are artifacts, and add no structure elements', () => {
     ]);
     expect(leafletElements(doc).map((f) => f.id)).toEqual(['alpha', 'omega']);
     expect(content).toMatch(/\/Leaflet <<\/Id \(omega\)>> BDC\n\/P <<\/MCID 2>> BDC\nBT/);
+  });
+});
+
+test('pens and markup are artifacts, a comment is an artifact bubble and a P text, and MCIDs run on', () => {
+  const comment = commentObject({ id: 'cm', page: 0, x: 200, y: 300 });
+  const bytes = savedTagged([penObject({ id: 'pn', highlighter: true }), markupObject({ id: 'mk' }), comment, ALPHA]);
+  withDoc(bytes, (doc) => {
+    const elems = paragraphs(doc);
+    // The page's own paragraph (MCID 0), then the comment (1) and the box (2): the pen and markup took none.
+    expect(elems.map((p) => [p.id, p.page, p.mcid])).toEqual([
+      [null, 0, 0],
+      ['cm', 0, 1],
+      ['alpha', 0, 2],
+      [null, 1, 0],
+    ]);
+    const content = contentOf(doc, 0);
+    expect(content).toMatch(/\/Leaflet <<\/Id \(pn\)>> BDC\n\/Artifact BMC\nq\n\/LeafletGS1 gs\n[\s\S]*?\nf\nQ\nEMC\nEMC\n/);
+    expect(content).toMatch(/\/Leaflet <<\/Id \(mk\)>> BDC\n\/Artifact BMC\nq\n\/LeafletGS1 gs\n[\s\S]*?\nf\nQ\nEMC\nEMC\n/);
+    expect(content).toMatch(/\/Leaflet <<\/Id \(cm\)>> BDC\n\/Artifact BMC\nq\n[\s\S]*?\nB\nQ\nEMC\n\/P <<\/MCID 1>> BDC\nBT\n[\s\S]*?\nET\nEMC\nEMC\n/);
+    expect(content).toContain('/Leaflet <</Id (alpha)>> BDC\n/P <</MCID 2>> BDC\nBT');
+    const tree = parentTree(doc);
+    expect(tree.get(0)).toEqual([elems[0].num, elems[1].num, elems[2].num]);
+    expect(pageText(doc, 0)).toContain('Check this');
+  });
+});
+
+test('untagged, annotations carry no marked content beyond their own', () => {
+  const bytes = save(open(fixture('plain.pdf')).handle, [penObject(), markupObject(), commentObject()]);
+  withDoc(bytes, (doc) => {
+    const content = contentOf(doc, 0);
+    expect(content).not.toContain('MCID');
+    expect(content).not.toContain('Artifact');
   });
 });
