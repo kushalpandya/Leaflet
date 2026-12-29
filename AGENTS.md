@@ -29,7 +29,7 @@ scripts/check-spdx.mjs          Licence header check (npm run lint:spdx)
 scripts/font-metrics.mjs        Writes src/text/metrics.json from the font files (rerun when fonts change)
 scripts/preview-headers.mjs     Vite plugin: vite preview sends the public/_headers policy
 scripts/site-url.mjs            Vite plugin: absolute link preview URLs when LEAFLET_SITE_URL is set
-scripts/source-url.mjs          sourceUrl: validates LEAFLET_SOURCE_URL for the Source code links
+scripts/source-url.mjs          sourceUrl: validates LEAFLET_SOURCE_URL for the GitHub and licence links
 scripts/render-icons.sh         Renders public/icons/ from design/logo/ and public/og.png from design/social/og.svg
 src/main.ts                     Mounts App
 src/build-env.d.ts              Declares __LEAFLET_SOURCE_URL__, defined by vite.config.ts
@@ -473,7 +473,7 @@ Cloudflare Pages project built from the GitHub `main` branch. Build command `npm
 
 Set the `LEAFLET_SITE_URL` environment variable in the Pages project to the production address (for example `https://leaflet.example`). The `siteUrl` plugin in `scripts/site-url.mjs` then rewrites the `og:image` and `twitter:image` tags in `index.html` to absolute URLs and adds `og:url`, since many link preview crawlers ignore relative image URLs. Unset, the tags stay relative and the build is otherwise identical.
 
-`LEAFLET_SOURCE_URL` sets where the landing page's Source code and Host your own copy links point (default `https://github.com/kushalpandya/Leaflet`). The AGPL requires that people using a changed copy can get its source, so anyone deploying modified code sets it to their published repository. `vite.config.ts` reads it through `sourceUrl` in `scripts/source-url.mjs`, which fails the build unless it is an http or https URL, and exposes it as `__LEAFLET_SOURCE_URL__` (declared in `src/build-env.d.ts`). The self-host link is that URL plus `#hosting-your-own-copy`.
+`LEAFLET_SOURCE_URL` sets where the landing page's GitHub links (header and footer) and the footer's AGPL 3 link point (default `https://github.com/kushalpandya/Leaflet`). The AGPL requires that people using a changed copy can get its source, so anyone deploying modified code sets it to their published repository. `vite.config.ts` reads it through `sourceUrl` in `scripts/source-url.mjs`, which fails the build unless it is an http or https URL, and exposes it as `__LEAFLET_SOURCE_URL__` (declared in `src/build-env.d.ts`). The AGPL 3 link is that URL plus `/blob/main/LICENSE` (a GitHub path). The footer reads GitHub, AGPL 3 and Made in and the Canadian flag (a link to `https://doublslash.com/`, named `Made in Canada` by `aria-label`, the flag `aria-hidden`).
 
 ## Link previews
 

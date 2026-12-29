@@ -26,7 +26,8 @@
 
   // Set at build time from LEAFLET_SOURCE_URL, so a changed copy links to its own code.
   const SOURCE_URL = __LEAFLET_SOURCE_URL__;
-  const SELF_HOST_URL = `${SOURCE_URL.replace(/#.*$/, '')}#hosting-your-own-copy`;
+  const LICENCE_URL = `${SOURCE_URL.replace(/[#?].*$/, '').replace(/\/$/, '')}/blob/main/LICENSE`;
+  const MAKER_URL = 'https://doublslash.com/';
 
   // Two sentences, set on two lines where there is room.
   const heroLines = copy.heroTitle.split(/(?<=\.) /);
@@ -131,9 +132,11 @@
   <footer class="foot">
     <a href={SOURCE_URL} target="_blank" rel="noopener noreferrer">{copy.sourceLink}</a>
     <span class="sep" aria-hidden="true"></span>
-    <span>{copy.footerLicence}</span>
+    <a href={LICENCE_URL} target="_blank" rel="noopener noreferrer">{copy.footerLicence}</a>
     <span class="sep" aria-hidden="true"></span>
-    <a href={SELF_HOST_URL} target="_blank" rel="noopener noreferrer">{copy.footerSelfHost}</a>
+    <a href={MAKER_URL} target="_blank" rel="noopener noreferrer" aria-label={copy.footerMadeInLabel}
+      >{copy.footerMadeIn} <span aria-hidden="true">{copy.footerFlag}</span></a
+    >
   </footer>
 </div>
 

@@ -28,12 +28,17 @@ test('landing shows the hero, drop zone, chips and footer', async ({ page }) => 
     await expect(page.getByRole('heading', { name: gone })).toHaveCount(0);
   }
   await expect(page.getByRole('link', { name: 'How it works' })).toHaveCount(0);
-  await expect(page.getByRole('contentinfo').getByText('AGPL 3', { exact: true })).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Host your own copy' })).toHaveAttribute(
+  const foot = page.getByRole('contentinfo');
+  await expect(foot.getByRole('link')).toHaveText(['GitHub', 'AGPL 3', /^Made in \S+$/]);
+  await expect(foot.getByRole('link', { name: 'GitHub', exact: true })).toHaveAttribute('href', 'https://github.com/kushalpandya/Leaflet');
+  await expect(foot.getByRole('link', { name: 'AGPL 3', exact: true })).toHaveAttribute(
     'href',
-    'https://github.com/kushalpandya/Leaflet#hosting-your-own-copy',
+    'https://github.com/kushalpandya/Leaflet/blob/main/LICENSE',
   );
-  await expect(page.getByRole('banner').getByRole('link', { name: 'Source code' })).toHaveAttribute(
+  // The flag shows the country; the link's name spells it out.
+  await expect(foot.getByRole('link', { name: 'Made in Canada', exact: true })).toHaveAttribute('href', 'https://doublslash.com/');
+  await expect(page.getByRole('link', { name: 'Host your own copy' })).toHaveCount(0);
+  await expect(page.getByRole('banner').getByRole('link', { name: 'GitHub', exact: true })).toHaveAttribute(
     'href',
     'https://github.com/kushalpandya/Leaflet',
   );
@@ -148,7 +153,7 @@ test('floating messages never cover the footer', async ({ page }, testInfo) => {
   if ((await message.count()) === 0) test.skip(true, 'no floating message in this browser');
   await page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' }));
   const slot = await page.locator('.pwa-slot').boundingBox();
-  const last = await page.getByRole('link', { name: 'Host your own copy' }).boundingBox();
+  const last = await page.getByRole('link', { name: 'Made in Canada', exact: true }).boundingBox();
   expect(slot).not.toBeNull();
   expect(last).not.toBeNull();
   expect(last!.y + last!.height).toBeLessThanOrEqual(slot!.y);
