@@ -246,6 +246,24 @@ test('the runs and glyphs ops answer the page`s text runs and glyph outlines, an
   expect(handle({ id: 13, op: 'runs', index: 0 }).response.ok).toBe(false);
 });
 
+test('the glyphs op answers a Type 3 part id with path data, and fails for an id the document lacks', () => {
+  const handle = createDispatcher();
+  handle({ id: 1, op: 'open', bytes: fixture('type3.pdf') });
+  const { runs } = value<{ runs: PageRuns }>(handle({ id: 2, op: 'runs', index: 0 }));
+  const face = runs.fonts[runs.runs.find((r) => r.text === 'Hello world')!.fonts[0]];
+  expect(face.kind).toBe('type3');
+  const part = face.parts![(face.glyphs.o as number[])[2]];
+  const { outlines } = value<{ outlines: Record<number, string> }>(handle({ id: 3, op: 'glyphs', font: part, gids: [3, 4] }));
+  expect(outlines[3].startsWith('!M')).toBe(true);
+  expect(outlines[4]).toBe('');
+  const unknown = handle({ id: 4, op: 'glyphs', font: 'c'.repeat(32), gids: [1] }).response;
+  expect(unknown.ok).toBe(false);
+  expect(!unknown.ok && unknown.error).toContain('missing-font:' + 'c'.repeat(32));
+  // Another document has no such part.
+  handle({ id: 5, op: 'open', bytes: fixture('plain.pdf') });
+  expect(handle({ id: 6, op: 'glyphs', font: part, gids: [3] }).response.ok).toBe(false);
+});
+
 test('the runs op reads each opened document with its own font index', () => {
   const handle = createDispatcher();
   handle({ id: 1, op: 'open', bytes: fixture('edit.pdf') });

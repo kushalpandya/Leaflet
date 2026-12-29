@@ -1281,14 +1281,26 @@ export function pageRuns(doc: PDFDocument, index: number, fonts: TextFonts): Pag
 }
 
 /**
- * SVG path data (em units, y up) for each glyph id of a font program, '' for a glyph with no outline: what the
- * screen draws an edited line with. Throws `missing-font:<id>` for an id the document doesn't have (`page`: see `fontFor`).
+ * SVG path data (em units, y up) for each glyph id of a font program or each code of a Type 3 part, '' for a glyph with
+ * no outline: what the screen draws an edited line with. `id` is a program id (`fontFor`) or else a Type 3 part id
+ * (`type3PartFor`); a part's glyph ids are its character codes, and the path data of a glyph filled even-odd starts with
+ * `!` (the screen strips it and sets `fill-rule`). Throws `missing-font:<id>` for an id the document has as neither
+ * (`page`: see `fontFor`).
  */
 export function glyphOutlines(fonts: TextFonts, id: string, gids: number[], page?: number): Record<number, string> {
   if (gids.length > OUTLINES_MAX || gids.some((g) => !Number.isInteger(g) || g < 0 || g > 65535)) throw new Error('invalid-glyphs');
   const font = fontFor(fonts, id, page);
-  if (!font) throw new Error(`missing-font:${id}`);
   const out: Record<number, string> = {};
+  if (!font) {
+    const part = type3PartFor(fonts, id, page);
+    if (!part) throw new Error(`missing-font:${id}`);
+    for (const code of gids) {
+      const proc = part.procs.get(code);
+      const read = proc ? readCharProc(proc, part.matrix) : null;
+      out[code] = read && read.path ? (read.evenOdd ? '!' : '') + read.path : '';
+    }
+    return out;
+  }
   for (const gid of gids) out[gid] = '';
   if (gids.length === 0) return out;
   const buffer = new Buffer();

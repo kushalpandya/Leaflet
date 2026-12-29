@@ -1171,6 +1171,71 @@ describe('pageRuns on type3.pdf', () => {
   });
 });
 
+describe('glyphOutlines of Type 3 parts', () => {
+  const doc = docOf('type3.pdf');
+  const fonts = new TextFonts(doc);
+  afterAll(() => {
+    fonts.destroy();
+    doc.destroy();
+  });
+  const face = (() => {
+    const result = pageRuns(doc, 0, fonts);
+    return result.fonts[result.runs.find((r) => r.text === 'Hello world')!.fonts[0]];
+  })();
+  const r1 = face.glyphs.H as [number, number, number];
+  const r1Id = face.parts![r1[2]];
+
+  it('answers a part id with path data per code: even-odd marked with a leading !, the space and absent codes empty', () => {
+    const out = glyphOutlines(fonts, r1Id, [1, 2, 3, 4, 5, 9]);
+    for (const code of [1, 2, 3, 5]) expect(out[code].replace(/^!/, '')).toMatch(/^M[-\d.]/);
+    expect(out[3].startsWith('!')).toBe(true);
+    for (const code of [1, 2, 5]) expect(out[code].startsWith('!')).toBe(false);
+    expect(out[4]).toBe('');
+    expect(out[9]).toBe('');
+    expect(Object.keys(out).map(Number).sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 9]);
+    // Em units, y up: the glyph space is flipped by the part's font matrix, so H is under one em tall and above the baseline.
+    const numbers = out[1].match(/-?\d*\.\d+|-?\d+/g)!.map(Number);
+    expect(Math.max(...numbers)).toBeLessThan(1);
+    expect(Math.min(...numbers)).toBeGreaterThanOrEqual(0);
+  });
+
+  it('keeps the two parts\' same codes apart', () => {
+    const other = face.parts!.find((id) => id !== r1Id)!;
+    const a = glyphOutlines(fonts, r1Id, [1])[1];
+    const b = glyphOutlines(fonts, other, [1])[1];
+    expect(a).not.toBe('');
+    expect(b).not.toBe('');
+    expect(a).not.toBe(b);
+  });
+
+  it('finds the part in a fresh index by its id alone', () => {
+    const fresh = new TextFonts(doc);
+    try {
+      expect(glyphOutlines(fresh, r1Id, [1], 0)[1]).toBe(glyphOutlines(fonts, r1Id, [1])[1]);
+    } finally {
+      fresh.destroy();
+    }
+  });
+
+  it('throws missing-font for an id no program or part has, and never offers the bitmap font', () => {
+    const fresh = new TextFonts(doc);
+    try {
+      const made = 'a1'.repeat(16);
+      expect(() => glyphOutlines(fresh, made, [1], 0)).toThrow(`missing-font:${made}`);
+      // Every eligible part of the page is known by now (R1, R2 and B1), and the bitmap and colour fonts are not among them.
+      expect(fresh.partsById.size).toBe(3);
+    } finally {
+      fresh.destroy();
+    }
+  });
+
+  it('still validates glyph ids for a part', () => {
+    expect(() => glyphOutlines(fonts, r1Id, [1.5])).toThrow('invalid-glyphs');
+    expect(() => glyphOutlines(fonts, r1Id, [-1])).toThrow('invalid-glyphs');
+    expect(() => glyphOutlines(fonts, r1Id, [65536])).toThrow('invalid-glyphs');
+  });
+});
+
 describe('Type 3 faces among programs', () => {
   it('learns a face\'s letters from every page and keeps programs\' ids unchanged', () => {
     const doc = docOf('edit.pdf');

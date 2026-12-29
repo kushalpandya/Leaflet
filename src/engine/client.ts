@@ -257,7 +257,8 @@ export class EngineClient {
   }
 
   /**
-   * SVG path data (em units, y up) for glyph ids of an embedded font program, by glyph id; rejects for a font id the document
+   * SVG path data (em units, y up) for glyph ids of an embedded font program, or for character codes of a Type 3 part (`font`
+   * is then the part's id; an even-odd glyph's data starts with `!`), by glyph id; rejects for a font id the document
    * doesn't have. `page` (0-based, the edited line's page) lets a font used only past page 300 be found in a fresh session.
    */
   async glyphOutlines(font: string, gids: number[], page?: number): Promise<Record<number, string>> {
