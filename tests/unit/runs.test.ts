@@ -15,15 +15,20 @@ import {
   mapEntries,
   modeColor,
   pageRuns,
+  prepareRuns,
   readProgram,
+  readType3Part,
   runText,
   separatorOf,
   spacingOf,
   standInFor,
+  type3PartFor,
   type AnchorItem,
   type RunGlyph,
 } from '../../src/engine/runs';
 import type { PageRuns, TextRun } from '../../src/engine/types';
+import { CHARPROC_MAX } from '../../src/engine/type3';
+import { direct, numberOf } from '../../src/engine/pdfobj';
 import { docOf } from './helpers';
 
 /** A glyph 12 pt wide advance 0.5 em at `x`, in font `f`, with defaults for everything else. */
@@ -300,6 +305,20 @@ describe('standInFor', () => {
     expect(standInFor(['PlayfairDisplay-Italic'], 32)).toEqual({ font: 'playfair-display', bold: false, italic: true });
     expect(standInFor(['Inter-Medium'], 32).font).toBe('inter');
     expect(standInFor(['Arimo'], 32).font).toBe('arimo');
+  });
+
+  it('maps Apple system font names to Inter and SF Mono to Roboto Mono, and leaves unrelated names alone', () => {
+    for (const name of ['.SFNS-Regular', 'CAAAAA+.SFNS-Bold', 'SF Pro Text', 'SFProDisplay-Semibold', '.SF NS', 'SFUI-Regular', 'SFCompact-Regular', '.AppleSystemUIFont', '-apple-system', 'system-ui', 'SanFrancisco']) {
+      expect(standInFor([name], 32).font, name).toBe('inter');
+    }
+    expect(standInFor(['CAAAAA+.SFNS-Bold'], 32)).toEqual({ font: 'inter', bold: true, italic: false });
+    expect(standInFor(['FAAAAA+.SFNS-RegularItalic'], 32)).toEqual({ font: 'inter', bold: false, italic: true });
+    expect(standInFor(['SFMono-Regular'], 32).font).toBe('roboto-mono');
+    expect(standInFor(['SF Mono'], 32).font).toBe('roboto-mono');
+    expect(standInFor(['SFRM1000'], 32).font).toBe('arimo');
+    expect(standInFor(['SFRM1000'], 2).font).toBe('tinos');
+    expect(standInFor(['SFBX1200'], 32).font).toBe('arimo');
+    expect(standInFor(['SFBX1200'], 2).font).toBe('tinos');
   });
 
   it('matches a family only at the start of the name, ending at punctuation or a capital', () => {
@@ -835,11 +854,13 @@ describe('pageRuns limits and empty pages', () => {
  * dictionaries of about 250 glyphs that share the descriptor's `/FontName`. `fonts` lists each dictionary's
  * `/FontName` (null: no descriptor); `content` uses them as /T1, /T2, ...
  */
-function type3Doc(fonts: (string | null)[], content: string): PDFDocument {
+function type3Doc(fonts: (string | null)[], content: string, distinct = false): PDFDocument {
   const doc = new PDFDocument();
-  const square = doc.addStream('500 0 0 0 500 700 d1 0 0 400 500 re f', {});
+  let square = doc.addStream('500 0 0 0 500 700 d1 0 0 400 500 re f', {});
   const entries: Record<string, unknown> = {};
   fonts.forEach((name, i) => {
+    // Another shape per font, so each is a part (and a face) of its own and not a copy of the first.
+    if (distinct) square = doc.addStream(`500 0 0 0 500 700 d1 0 0 400 ${500 + i * 10} re f`, {});
     const font: Record<string, unknown> = {
       Type: 'Font',
       Subtype: 'Type3',
@@ -860,15 +881,37 @@ function type3Doc(fonts: (string | null)[], content: string): PDFDocument {
 }
 
 describe('pageRuns on a face split across Type 3 fonts', () => {
-  it('joins glyphs of the split fonts that share a /FontName into one run, drawn in the stand-in', () => {
+  it('joins glyphs of the split fonts that share a /FontName into one run, one face of both parts', () => {
     const doc = type3Doc(['BAAAAA+.SFNS-Bold', 'BAAAAA+.SFNS-Bold'], 'BT /T1 12 Tf 10 50 Td (a) Tj /T2 12 Tf (b) Tj /T1 12 Tf (ca) Tj ET');
     const fonts = new TextFonts(doc);
     try {
       const { runs } = pageRuns(doc, 0, fonts);
       expect(runs.map((r) => r.text)).toEqual(['abca']);
-      expect(runs[0].fonts).toEqual([]);
-      expect(runs[0].standIn).toMatchObject({ bold: true, italic: false, embedded: true });
+      // The square glyphs are eligible: both fonts are parts of one face, which is the run's own candidate.
+      expect(runs[0].fonts).toHaveLength(1);
+      expect(runs[0].standIn).toMatchObject({ font: 'inter', bold: true, italic: false, embedded: true });
       expect(runs[0].targets).toHaveLength(4);
+    } finally {
+      fonts.destroy();
+      doc.destroy();
+    }
+  });
+
+  it('lists a sibling face as a candidate even when the /FontName is longer than 31 characters', () => {
+    // MuPDF cuts font names to 31 characters; the faces differ only in the subset tag, so they share a name once it is cut.
+    const long = '.SFNS-Regular_wdth_opsz150000_GRAD_wght';
+    expect(long.length).toBeGreaterThan(31);
+    const doc = type3Doc([`CAAAAA+${long}`, `AAAAAA+${long}`], 'BT /T1 12 Tf 10 50 Td (ab) Tj /T2 12 Tf 1 0 0 1 10 20 Tm (ca) Tj ET', true);
+    const fonts = new TextFonts(doc);
+    try {
+      const { runs, fonts: used } = pageRuns(doc, 0, fonts);
+      const ab = runs.find((r) => r.text === 'ab')!;
+      const ca = runs.find((r) => r.text === 'ca')!;
+      expect(ab.fonts).toHaveLength(2);
+      expect(ca.fonts).toHaveLength(2);
+      expect(ab.fonts[0]).toBe(ca.fonts[1]);
+      expect(ab.fonts[1]).toBe(ca.fonts[0]);
+      expect(Object.values(used).map((f) => f.kind)).toEqual(['type3', 'type3']);
     } finally {
       fonts.destroy();
       doc.destroy();
@@ -880,6 +923,261 @@ describe('pageRuns on a face split across Type 3 fonts', () => {
     const fonts = new TextFonts(doc);
     try {
       expect(pageRuns(doc, 0, fonts).runs.map((r) => r.text)).toEqual(['ab', 'ca']);
+    } finally {
+      fonts.destroy();
+      doc.destroy();
+    }
+  });
+});
+
+/** The font dictionaries of type3.pdf's page by resource name. */
+function type3Fonts(doc: PDFDocument): Record<string, { dict: ReturnType<typeof direct>; number: number }> {
+  const list = direct(doc.findPage(0).getInheritable('Resources').get('Font'));
+  const out: Record<string, { dict: ReturnType<typeof direct>; number: number }> = {};
+  list.forEach((ref, key) => {
+    out[String(key)] = { dict: direct(ref), number: numberOf(ref)! };
+  });
+  return out;
+}
+
+/** A one page document with one Type 3 font /T (indirect), built from `over` on top of an eligible dictionary. */
+function oneType3(
+  over: (font: Record<string, unknown>, doc: PDFDocument) => void = () => {},
+  junkFirst = false,
+): { doc: PDFDocument; part: ReturnType<typeof readType3Part> } {
+  const doc = new PDFDocument();
+  // An unused object first: saving with garbage=compact drops it and every later object number moves down.
+  if (junkFirst) for (let i = 0; i < 5; i++) doc.addObject({ Junk: i });
+  const square = doc.addStream('500 0 0 0 500 700 d1 0 0 400 500 re f', {});
+  const font: Record<string, unknown> = {
+    Type: 'Font',
+    Subtype: 'Type3',
+    FontBBox: [0, 0, 500, 700],
+    FontMatrix: [0.001, 0, 0, 0.001, 0, 0],
+    CharProcs: { a: square },
+    Encoding: { Type: 'Encoding', Differences: [97, doc.newName('a')] },
+    FirstChar: 97,
+    LastChar: 97,
+    Widths: [500],
+  };
+  over(font, doc);
+  const ref = doc.addObject(font);
+  doc.insertPage(-1, doc.addPage([0, 0, 100, 100], 0, doc.addObject({ Font: { T: ref } }), ''));
+  const part = readType3Part(direct(ref), numberOf(ref)!);
+  return { doc, part };
+}
+
+describe('readType3Part', () => {
+  it('reads the fixture\'s eligible parts with an id of 32 hex characters', () => {
+    const doc = docOf('type3.pdf');
+    try {
+      const fonts = type3Fonts(doc);
+      const r1 = readType3Part(fonts.R1.dict, fonts.R1.number);
+      expect(r1).not.toBeNull();
+      expect(r1!.id).toMatch(/^[0-9a-f]{32}$/);
+      expect(r1!.procs.size).toBe(5);
+      expect([...r1!.procs.keys()]).toEqual([1, 2, 3, 4, 5]);
+      expect(r1!.firstChar).toBe(1);
+      expect(r1!.widths).toEqual([1100, 1100, 1100, 560, 1100]);
+      expect(readType3Part(fonts.R2.dict, fonts.R2.number)!.procs.size).toBe(3);
+      expect(readType3Part(fonts.R2.dict, fonts.R2.number)!.id).not.toBe(r1!.id);
+    } finally {
+      doc.destroy();
+    }
+  });
+
+  it('refuses a bitmap glyph and a d0 glyph', () => {
+    const doc = docOf('type3.pdf');
+    try {
+      const fonts = type3Fonts(doc);
+      expect(readType3Part(fonts.Bm.dict, fonts.Bm.number)).toBeNull();
+      expect(readType3Part(fonts.Co.dict, fonts.Co.number)).toBeNull();
+    } finally {
+      doc.destroy();
+    }
+  });
+
+  it('refuses a skewed matrix, resources, no char procs, a missing encoding and an oversized char proc', () => {
+    expect(oneType3().part).not.toBeNull();
+    expect(oneType3((f) => (f.FontMatrix = [0.001, 0.0005, 0, 0.001, 0, 0])).part).toBeNull();
+    expect(oneType3((f) => (f.FontMatrix = [0, 0, 0, 0.001, 0, 0])).part).toBeNull();
+    expect(oneType3((f) => (f.Resources = { ProcSet: [] })).part).toBeNull();
+    expect(oneType3((f) => delete f.CharProcs).part).toBeNull();
+    expect(oneType3((f) => delete f.Encoding).part).toBeNull();
+    expect(oneType3((f) => delete f.Widths).part).toBeNull();
+    expect(oneType3((f) => (f.Resources = {})).part).not.toBeNull();
+    const big = `500 0 0 0 500 700 d1 ${' '.repeat(CHARPROC_MAX)} 0 0 400 500 re f`;
+    expect(oneType3((f, doc) => (f.CharProcs = { a: doc.addStream(big, {}) })).part).toBeNull();
+  });
+
+  it('refuses a part whose char procs together pass the total cap', () => {
+    // 70 distinct codes of just under 64 KB each are over 4 MB.
+    const { part } = oneType3((f, doc) => {
+      const procs: Record<string, unknown> = {};
+      const names: unknown[] = [0];
+      const body = `500 0 0 0 500 700 d1 ${'0 0 m '.repeat(10_000)}0 0 400 500 re f`;
+      for (let i = 0; i < 70; i++) {
+        procs[`g${i}`] = doc.addStream(`${body} % ${i}`, {});
+        names.push(doc.newName(`g${i}`));
+      }
+      f.CharProcs = procs;
+      f.Encoding = { Type: 'Encoding', Differences: names };
+      f.FirstChar = 0;
+      f.LastChar = 69;
+      f.Widths = Array.from({ length: 70 }, () => 500);
+    });
+    expect(part).toBeNull();
+  });
+
+  it('keeps its id when the file is saved again and renumbered, and changes it with a char proc', () => {
+    const { doc, part } = oneType3(() => {}, true);
+    // Saving with garbage=compact renumbers the open document too, so the number is read first.
+    const before = numberOf(direct(doc.findPage(0).getInheritable('Resources').get('Font')).get('T'));
+    const buffer = doc.saveToBuffer('garbage=compact');
+    const bytes = buffer.asUint8Array().slice();
+    buffer.destroy();
+    const again = PDFDocument.openDocument(bytes, 'application/pdf') as PDFDocument;
+    try {
+      const fonts = type3Fonts(again);
+      expect(fonts.T.number).not.toBe(before);
+      expect(readType3Part(fonts.T.dict, fonts.T.number)!.id).toBe(part!.id);
+      const other = oneType3((f, d) => (f.CharProcs = { a: d.addStream('500 0 0 0 500 700 d1 0 0 400 600 re f', {}) }));
+      expect(other.part!.id).not.toBe(part!.id);
+      other.doc.destroy();
+    } finally {
+      doc.destroy();
+      again.destroy();
+    }
+  });
+
+  it('gives the fixture\'s parts the same ids after a save with garbage=compact', () => {
+    const doc = docOf('type3.pdf');
+    const buffer = doc.saveToBuffer('garbage=compact');
+    const bytes = buffer.asUint8Array().slice();
+    buffer.destroy();
+    const again = PDFDocument.openDocument(bytes, 'application/pdf') as PDFDocument;
+    try {
+      const a = type3Fonts(doc);
+      const b = type3Fonts(again);
+      for (const name of ['R1', 'R2', 'B1']) expect(readType3Part(b[name].dict, b[name].number)!.id, name).toBe(readType3Part(a[name].dict, a[name].number)!.id);
+    } finally {
+      doc.destroy();
+      again.destroy();
+    }
+  });
+});
+
+describe('pageRuns on type3.pdf', () => {
+  const doc = docOf('type3.pdf');
+  const fonts = new TextFonts(doc);
+  afterAll(() => {
+    fonts.destroy();
+    doc.destroy();
+  });
+  const result = pageRuns(doc, 0, fonts);
+  const byText = (text: string): TextRun => result.runs.find((r) => r.text === text)!;
+
+  it('reads Hello world as one run whose first candidate is a Type 3 face of two sorted parts', () => {
+    const run = byText('Hello world');
+    expect(run).toBeDefined();
+    expect(run.fonts).toHaveLength(1);
+    const face = result.fonts[run.fonts[0]];
+    expect(face).toMatchObject({ kind: 'type3', name: 'ABCDEF+.SFNS-Regular' });
+    expect(face.id).toMatch(/^[0-9a-f]{32}$/);
+    expect(face.parts).toHaveLength(2);
+    expect([...face.parts!]).toEqual([...face.parts!].sort());
+    expect(Object.keys(face.glyphs).sort()).toEqual([' ', 'H', 'd', 'e', 'l', 'o', 'r', 'w']);
+  });
+
+  it('pairs each code with its part: H and e are both code 1, in different parts, with exact advances', () => {
+    const face = result.fonts[byText('Hello world').fonts[0]];
+    const h = face.glyphs.H as [number, number, number];
+    const e = face.glyphs.e as [number, number, number];
+    expect(h).toHaveLength(3);
+    expect(h[0]).toBe(1);
+    expect(e[0]).toBe(1);
+    expect(h[2]).not.toBe(e[2]);
+    for (const ch of ['H', 'e', 'l', 'o', 'w', 'r', 'd']) expect(Math.abs((face.glyphs[ch] as number[])[1] - (1100 / 2048) * 1000)).toBeLessThan(0.01);
+    expect(face.glyphs[' '][1]).toBeCloseTo((560 / 2048) * 1000, 1);
+    // r is code 2 and d code 3 in R2; l is code 2 and o code 3 in R1: the same codes, other letters, other part.
+    const l = face.glyphs.l as number[];
+    const r = face.glyphs.r as number[];
+    expect([l[0], r[0]]).toEqual([2, 2]);
+    expect(l[2]).not.toBe(r[2]);
+    // The parts are the two parts' ids as the reader computes them.
+    const fixtureFonts = type3Fonts(doc);
+    const ids = [readType3Part(fixtureFonts.R1.dict, fixtureFonts.R1.number)!.id, readType3Part(fixtureFonts.R2.dict, fixtureFonts.R2.number)!.id].sort();
+    expect(face.parts).toEqual(ids);
+    expect(ids[h[2]]).toBe(readType3Part(fixtureFonts.R1.dict, fixtureFonts.R1.number)!.id);
+    expect(ids[e[2]]).toBe(readType3Part(fixtureFonts.R2.dict, fixtureFonts.R2.number)!.id);
+  });
+
+  it('reads the walk as upright runs at the fixture\'s positions with Inter as the stand-in', () => {
+    const run = byText('Hello world');
+    expect(run.size).toBe(24);
+    expect(run.x).toBeCloseTo(72, 3);
+    expect(run.baseline).toBeCloseTo(100, 3);
+    expect(run.standIn).toEqual({ font: 'inter', bold: false, italic: false, embedded: true });
+    expect(run.targets).toHaveLength(11);
+    // MuPDF advances a Type 3 glyph by its width cut to whole 1/1000 em, so its positions run a hair short of the exact 135.47.
+    expect(Math.abs(run.width - (10 * 12.890625 + 6.5625))).toBeLessThan(0.1);
+  });
+
+  it('gives Bold its own face first and leaves the regular face out (another name)', () => {
+    const run = byText('Bold');
+    expect(run).toBeDefined();
+    expect(run.fonts).toHaveLength(1);
+    expect(result.fonts[run.fonts[0]]).toMatchObject({ kind: 'type3', name: 'ABCDEF+.SFNS-Bold' });
+    expect(result.fonts[run.fonts[0]].parts).toHaveLength(1);
+    expect(run.standIn).toMatchObject({ font: 'inter', bold: true });
+    expect(run.fonts).not.toContain(byText('Hello world').fonts[0]);
+  });
+
+  it('keeps runs of an ineligible face with no candidates', () => {
+    expect(byText('II').fonts).toEqual([]);
+    expect(byText('CC').fonts).toEqual([]);
+    expect(Object.keys(result.fonts)).toHaveLength(2);
+  });
+
+  it('comes out the same when the scan is prepared in slices', () => {
+    const prepared = new TextFonts(doc);
+    try {
+      const step = prepareRuns(prepared, doc, 0)!;
+      while (!step()) {
+        // Each call maps a slice.
+      }
+      expect(pageRuns(doc, 0, prepared)).toEqual(result);
+    } finally {
+      prepared.destroy();
+    }
+  });
+
+  it('finds a part again by its id', () => {
+    const run = byText('Hello world');
+    const face = result.fonts[run.fonts[0]];
+    for (const id of face.parts!) {
+      const part = type3PartFor(fonts, id);
+      expect(part?.id).toBe(id);
+      expect(part!.procs.size).toBeGreaterThan(0);
+    }
+    expect(type3PartFor(fonts, '0'.repeat(32))).toBeNull();
+    // A fresh index finds parts by id with nothing read before.
+    const other = new TextFonts(doc);
+    try {
+      expect(type3PartFor(other, face.parts![0], 0)?.id).toBe(face.parts![0]);
+    } finally {
+      other.destroy();
+    }
+  });
+});
+
+describe('Type 3 faces among programs', () => {
+  it('learns a face\'s letters from every page and keeps programs\' ids unchanged', () => {
+    const doc = docOf('edit.pdf');
+    const fonts = new TextFonts(doc);
+    try {
+      const result = pageRuns(doc, 0, fonts);
+      expect(Object.values(result.fonts).every((f) => f.kind === undefined && f.parts === undefined)).toBe(true);
     } finally {
       fonts.destroy();
       doc.destroy();

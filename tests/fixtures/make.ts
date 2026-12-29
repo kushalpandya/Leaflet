@@ -651,6 +651,80 @@ function edit(): PDFDocument {
 }
 
 /**
+ * type3.pdf: Chrome's Save as PDF writes Apple's system font as Type 3 fonts whose glyphs are filled paths. A4, one
+ * page; every font is an indirect Type 3 dictionary (so MuPDF names it `Type3 (<n> 0 R)`) with
+ * `/FontMatrix [1/2048 0 0 -1/2048 0 0]` (glyph space y down), `/Widths` 1100 for letters and 560 for the space, an
+ * `/Encoding` of `/Differences` naming `g<code>`, `/CharProcs`, a one byte `/ToUnicode`, a descriptor with `/FontName`
+ * and no `/Resources`. All lines are 24 pt at x 72 (view baselines in brackets):
+ * - `Hello world` (100): one face `ABCDEF+.SFNS-Regular` split over two fonts, R1 (codes 1 H, 2 l, 3 o, 4 space, 5 w) and
+ *   R2 (1 e, 2 r, 3 d); code 1 is `H` in R1 and `e` in R2, and the font switches in the middle of the word;
+ * - `Bold` (160): face `ABCDEF+.SFNS-Bold` of one font, B1 (1 B, 2 o, 3 l, 4 d; ForceBold), whose `o` and `l` differ from R1's;
+ * - `II` (220): `GHIJKL+Bitmap`, whose glyph is an inline image (not eligible);
+ * - `CC` (280): `MNOPQR+Colour`, whose glyph is a `d0` procedure with its own colour (not eligible).
+ * The glyphs are plain rectangles, one uses `m l c h f`, one `v` and `y`, `o` is two nested rectangles filled with `f*`,
+ * the space is an empty `d1`.
+ */
+function type3(): PDFDocument {
+  const doc = new PDFDocument();
+  const rect = (x: number, y: number, w: number, h: number) => `${x} ${y} ${w} ${h} re f`;
+  const d1 = (top: number, wx = 1100) => `${wx} 0 0 ${top} 1000 0 d1`;
+  const H = `${d1(-1400)} ${rect(100, -1400, 200, 1400)} ${rect(800, -1400, 200, 1400)} ${rect(300, -800, 500, 200)}`;
+  const l = `${d1(-1400)} ${rect(100, -1400, 200, 1400)}`;
+  const o = `${d1(-1000)} 100 -1000 800 1000 re 300 -800 400 600 re f*`;
+  const w = `${d1(-1000)} 0 -1000 m 200 -1000 l 500 -300 l 800 -1000 l 1000 -1000 l 700 0 l 300 0 l h f`;
+  const e = `${d1(-1000)} 100 -500 m 100 -1000 l 900 -1000 l 900 -500 l 900 -200 700 0 500 0 c 300 0 100 -200 100 -500 c h f`;
+  const r = `${d1(-1000)} 100 0 m 100 -1000 l 400 -1000 l 600 -1000 900 -800 v 900 -700 400 -600 y 300 -600 l 300 0 l h f`;
+  const d = `${d1(-1400)} ${rect(100, -1000, 600, 1000)} ${rect(700, -1400, 200, 1400)}`;
+  const space = '560 0 0 0 0 0 d1';
+  const B = `${d1(-1400)} ${rect(100, -1400, 200, 1400)} ${rect(300, -1400, 600, 200)} ${rect(300, -800, 600, 200)} ${rect(300, -200, 600, 200)}`;
+  const boldO = `${d1(-1000)} 50 -1000 900 1000 re 400 -700 200 400 re f*`;
+  const boldL = `${d1(-1400)} ${rect(50, -1400, 400, 1400)}`;
+  const boldD = `${d1(-1400)} ${rect(50, -1000, 700, 1000)} ${rect(650, -1400, 300, 1400)}`;
+  const bitmap = `${d1(-1400)} q 1000 0 0 1400 0 -1400 cm BI /IM true /W 8 /H 8 /BPC 1 ID AAAAAAAA EI Q`;
+  const colour = `1100 0 d0 1 0 0 rg ${rect(100, -1400, 200, 1400)}`;
+
+  const font = (name: string, flags: number, glyphs: [number, string, string, number?][]): PDFObject => {
+    const first = Math.min(...glyphs.map((g) => g[0]));
+    const last = Math.max(...glyphs.map((g) => g[0]));
+    const widths = Array.from({ length: last - first + 1 }, (_, i) => glyphs.find((g) => g[0] === first + i)?.[3] ?? 1100);
+    const procs: Record<string, PDFObject> = {};
+    for (const [code, , proc] of glyphs) procs[`g${code}`] = doc.addStream(proc, {});
+    const unicode = glyphs.map(([code, ch]) => `<${code.toString(16).padStart(2, '0')}> <${ch.codePointAt(0)!.toString(16).padStart(4, '0')}>`).join('\n');
+    const cmap = `/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /Adobe-Identity-UCS def /CMapType 2 def 1 begincodespacerange <00> <FF> endcodespacerange ${glyphs.length} beginbfchar\n${unicode}\nendbfchar endcmap CMapName currentdict /CMap defineresource pop end end`;
+    return doc.addObject({
+      Type: 'Font',
+      Subtype: 'Type3',
+      FontBBox: [0, -1500, 1200, 500],
+      FontMatrix: [1 / 2048, 0, 0, -1 / 2048, 0, 0],
+      FirstChar: first,
+      LastChar: last,
+      Widths: widths,
+      Encoding: { Type: 'Encoding', Differences: [first, ...Array.from({ length: last - first + 1 }, (_, i) => doc.newName(`g${first + i}`))] },
+      CharProcs: procs,
+      ToUnicode: doc.addStream(cmap, {}),
+      FontDescriptor: doc.addObject({ Type: 'FontDescriptor', FontName: doc.newName(name), Flags: flags, FontBBox: [0, -1500, 1200, 500], ItalicAngle: 0, Ascent: 1500, Descent: -500, CapHeight: 1400, StemV: 80 }),
+    });
+  };
+  const fonts = {
+    R1: font('ABCDEF+.SFNS-Regular', 32, [[1, 'H', H], [2, 'l', l], [3, 'o', o], [4, ' ', space, 560], [5, 'w', w]]),
+    R2: font('ABCDEF+.SFNS-Regular', 32, [[1, 'e', e], [2, 'r', r], [3, 'd', d]]),
+    B1: font('ABCDEF+.SFNS-Bold', 32 | (1 << 18), [[1, 'B', B], [2, 'o', boldO], [3, 'l', boldL], [4, 'd', boldD]]),
+    Bm: font('GHIJKL+Bitmap', 32, [[1, 'I', bitmap]]),
+    Co: font('MNOPQR+Colour', 32, [[1, 'C', colour]]),
+  };
+  const resources = doc.addObject({ Font: fonts });
+  const at = (baseline: number) => `1 0 0 1 72 ${842 - baseline} Tm`;
+  const content = [
+    `BT /R1 24 Tf ${at(100)} <01> Tj /R2 24 Tf <01> Tj /R1 24 Tf <0202 03 04 05 03> Tj /R2 24 Tf <02> Tj /R1 24 Tf <02> Tj /R2 24 Tf <03> Tj ET`,
+    `BT /B1 24 Tf ${at(160)} <01 02 03 04> Tj ET`,
+    `BT /Bm 24 Tf ${at(220)} <0101> Tj ET`,
+    `BT /Co 24 Tf ${at(280)} <0101> Tj ET`,
+  ].join('\n');
+  doc.insertPage(-1, doc.addPage(A4, 0, resources, content));
+  return doc;
+}
+
+/**
  * `images: false` skips the photo and PNG fixtures (about 3 s of encoding). Unit tests must not read
  * image fixtures from disk; they import the generators above instead. The e2e setup keeps them.
  */
@@ -674,6 +748,7 @@ export function makeFixtures({ images = true }: { images?: boolean } = {}): void
   write('leaflet-name.pdf', save(leafletName(), 'compress'));
   write('embedded-fonts.pdf', save(embeddedFonts(), 'compress'));
   write('edit.pdf', save(edit(), 'compress'));
+  write('type3.pdf', save(type3(), 'compress'));
   write('tagged.pdf', save(tagged(), 'compress'));
   write('markup.pdf', save(markup(), 'compress'));
   write('redact.pdf', save(redact(), 'compress'));

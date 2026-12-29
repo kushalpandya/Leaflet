@@ -10,6 +10,7 @@ import { fontInfo, type FontFamilyId } from '../text/fonts';
 import { direct, numberOf, release, subtypeOf } from './pdfobj';
 import { renderPage } from './render';
 import { sha256Hex } from './sha256';
+import { CHARPROC_MAX, TYPE3_MAX, fontMatrixOk, readCharProc } from './type3';
 import { PAGE_GLYPHS_MAX, type EmbeddedFont, type PageRuns, type TextAnchor, type TextRun } from './types';
 
 /** Runs at most this wide between one glyph's advance end and the next origin (em), ... */
@@ -47,6 +48,10 @@ const TRACKING_PAIR_MAX = 100;
 export const PROGRAM_MAX = 16 * 1024 * 1024;
 /** At most this many distinct fonts in one page's answer. */
 export const FONTS_MAX = 64;
+/** A Type 3 face lists at most this many parts (what `parseSource` accepts). */
+export const FACE_PARTS_MAX = 16;
+/** A Type 3 font has codes 0 to 255. */
+const CODES_MAX = 256;
 /** Float noise allowed in comparisons. */
 const EPS = 1e-9;
 
@@ -295,11 +300,14 @@ const FAMILIES: readonly [string, FontFamilyId][] = [
 ];
 
 const SUBSET_TAG = /^[A-Z]{6}\+/;
+/** Names (lower case, no spaces) of Apple's system fonts: San Francisco in its text, display, UI and compact cuts. */
+const APPLE_SYSTEM = /^(\.?sfns|sfpro|sfui|sfcompact|\.applesystemuifont|-apple-?system|system-ui|sanfrancisco)/;
 const stripTag = (name: string): string => name.replace(SUBSET_TAG, '');
 
 /**
- * The bundled family and style closest to a font: by name first (a name that starts with a bundled family's name, which then
- * ends at punctuation or a capital), else by kind
+ * The bundled family and style closest to a font: by name first (Apple's system font names, `.SFNS`, `SFPro`, `SFUI`,
+ * `SFCompact`, `.AppleSystemUIFont`, `-apple-system`, `system-ui` and `SanFrancisco`, are Inter and `SFMono` Roboto Mono;
+ * otherwise a name that starts with a bundled family's name, which then ends at punctuation or a capital), else by kind
  * (monospace is Cousine, serif Tinos, anything else Arimo, metric-compatible with Helvetica and Arial); bold and
  * italic from the descriptor's `/Flags` (ForceBold bit 19, Italic bit 7) or the name. A family without italic gets none.
  */
@@ -308,6 +316,10 @@ export function standInFor(names: string[], flags: number): { font: FontFamilyId
   let font: FontFamilyId | null = null;
   for (const name of cleaned.map((n) => n.replace(/\s/g, ''))) {
     const lower = name.toLowerCase();
+    // Apple's system font (what Chrome writes as Type 3 fonts) is Inter's nearest relative, its monospace Roboto Mono.
+    if (/^\.?sfmono/.test(lower)) font = 'roboto-mono';
+    else if (APPLE_SYSTEM.test(lower)) font = 'inter';
+    if (font) break;
     // The name starts with the family's, which then ends there, at a punctuation mark or at a capital (`Interstate` is no Inter).
     font = FAMILIES.find(([part]) => lower.startsWith(part) && !/[a-z0-9]/.test(name[part.length] ?? ' '))?.[1] ?? null;
     if (font) break;
@@ -349,25 +361,56 @@ export function mapEntries(glyphs: { gid: number; text: string; advance: number 
 type FontKind = 'truetype' | 'cff' | 'opentype' | 'type1' | 'type3' | 'none';
 
 /** One font dictionary: the names MuPDF may call it (cut to 31 characters), what its program is, and the descriptor's flags. */
-type FontEntry = { name: string; names: string[]; kind: FontKind; flags: number; program: PDFObject | null; programNumber: number | null };
-
-/** An embedded font program in this document, by id: its names (no subset tag, lower case) and what the document draws with it. */
-type Program = {
-  id: string;
-  program: PDFObject;
+type FontEntry = {
   name: string;
-  names: Set<string>;
-  /** Character to `[gid, advance]`, the advance in 1/1000 em as the document draws it (learnt from pitches, else the program's). */
-  glyphs: Map<string, [number, number]>;
-  /** The program's own advance per character (1/1000 em): what pitches are judged against. */
+  names: string[];
+  kind: FontKind;
+  flags: number;
+  program: PDFObject | null;
+  programNumber: number | null;
+  /** The font dictionary and, when it is an indirect object, its number (what a Type 3 part is found by). */
+  dict: PDFObject;
+  number: number | null;
+};
+
+/** What the document draws with a font, learnt from its glyphs: shared by programs and Type 3 faces. */
+type Mapped = {
+  /** Character to `[gid, advance]` (a Type 3 face: `[code, advance, part]`, the part's object number), the advance in 1/1000 em as the document draws it (learnt from pitches, else the font's). */
+  glyphs: Map<string, number[]>;
+  /** The font's own advance per character (1/1000 em): what pitches are judged against. */
   base: Map<string, number>;
   /** The pitches seen after each character (1/1000 em, rounded) and how often. */
   pitches: Map<string, Map<number, number>>;
+  /** Its names (no subset tag, lower case). */
+  names: Set<string>;
 };
 
-/** What a glyph's font turned out to be, found by name among the page's font dictionaries. */
-/** `face`: a key for glyphs of one face drawn through several font dictionaries (see `splitType3`), else absent. */
+/** An embedded font program in this document, by id: its names (no subset tag, lower case) and what the document draws with it. */
+type Program = Mapped & { id: string; program: PDFObject; name: string };
+
+/**
+ * A Type 3 face: the eligible parts (font dictionaries) that share one full descriptor `/FontName` (or one dictionary
+ * with none), by key `type3:<FontName>` or `type3:#<object number>`. Its map is as a program's, but a character's entry
+ * also names the part its code lives in: a code means a letter only within its part.
+ */
+type Face = Mapped & { key: string; name: string };
+
+/**
+ * What a glyph's font turned out to be, found by name among the page's font dictionaries. `face`: a key for glyphs of one
+ * face drawn through several font dictionaries (see `type3Resolved`), else absent; `program` is then that key too.
+ */
 type Resolved = { names: string[]; flags: number; embedded: boolean; program: string | null; skip: boolean; face?: string };
+
+/** One eligible Type 3 font dictionary ("part"): see `readType3Part`. `procs`: code to decoded char proc bytes, eligible codes only. */
+export type Type3Part = {
+  id: string;
+  number: number;
+  dict: PDFObject;
+  matrix: number[];
+  firstChar: number;
+  widths: number[];
+  procs: Map<number, Uint8Array>;
+};
 
 const textOf = (obj: PDFObject): string | null => {
   const d = direct(obj);
@@ -404,7 +447,7 @@ function readEntry(ref: PDFObject): FontEntry | null {
     } else if (!f1.isNull()) [kind, program] = ['type1', f1];
   }
   const flags = descriptor.isDictionary() && direct(descriptor.get('Flags')).isNumber() ? direct(descriptor.get('Flags')).asNumber() : 0;
-  return { name: described ?? faceBase ?? base ?? '', names, kind, flags, program, programNumber: program ? numberOf(program) : null };
+  return { name: described ?? faceBase ?? base ?? '', names, kind, flags, program, programNumber: program ? numberOf(program) : null, dict: font, number: numberOf(ref) };
 }
 
 const reusable = (e: FontEntry): boolean => (e.kind === 'truetype' || e.kind === 'cff' || e.kind === 'opentype') && e.programNumber !== null;
@@ -434,6 +477,12 @@ export class TextFonts {
   readonly ids = new Map<number, string | null>();
   /** Programs by id. */
   readonly programs = new Map<string, Program>();
+  /** Type 3 parts by object number (null: not eligible). */
+  readonly parts = new Map<number, Type3Part | null>();
+  /** Eligible Type 3 parts by id. */
+  readonly partsById = new Map<string, Type3Part>();
+  /** Type 3 faces by key. */
+  readonly faces = new Map<string, Face>();
   /** `Font`s made from programs, by id. */
   readonly loaded = new Map<string, Font>();
   /** Pages whose glyphs are in the maps. */
@@ -442,6 +491,9 @@ export class TextFonts {
   indexed = false;
   /** Every page past the first 300 has had its fonts made known (the last resort of `fontFor`). */
   fullyIndexed = false;
+  /** The same two steps for Type 3 parts (`type3PartFor`). */
+  partsIndexed = false;
+  partsFullyIndexed = false;
 
   constructor(readonly doc: PDFDocument) {}
 
@@ -452,6 +504,9 @@ export class TextFonts {
     this.pages.clear();
     this.ids.clear();
     this.programs.clear();
+    this.parts.clear();
+    this.partsById.clear();
+    this.faces.clear();
     this.mapped.clear();
     release(...fonts);
   }
@@ -538,33 +593,48 @@ function programOf(fonts: TextFonts, entry: FontEntry): Program | null {
   return program;
 }
 
-/** Finds a walked font among a page's dictionaries by its name. A name two programs share, or none, has no program. */
 /**
- * A Type 3 font that names the face it was made from. Chrome's Save as PDF writes a font it may not embed (Apple's
- * system font) as Type 3 fonts of about 250 glyphs each, one face split across several dictionaries that share the
- * descriptor's `/FontName`, and a word's letters move between them. MuPDF names such a font `Type3 (<n> 0 R)`; the
- * dictionary's `/FontName` joins its glyphs into one face, drawn in the stand-in (a Type 3 font can't be re-embedded).
- * Null for any other name, or a Type 3 font with no `/FontName`.
+ * A Type 3 font dictionary of the page's drawing. Chrome's Save as PDF writes a font it may not embed (Apple's system
+ * font) as Type 3 fonts of about 250 glyphs each, one face split across several dictionaries that share the descriptor's
+ * `/FontName`, and a word's letters move between them. MuPDF names such a font `Type3 (<n> 0 R)`; the full `/FontName`
+ * (subset tag included) joins the glyphs into one face (a dictionary with none is a face of its own, `type3:#<n>`).
+ * An eligible dictionary (`readType3Part`) is a part of that face and its glyphs can be drawn again; `part` is its
+ * object number, null for one that is not eligible (its glyphs still make runs, but belong to no candidate).
+ * Null for any other name.
  */
-function splitType3(doc: PDFDocument, name: string): Resolved | null {
+function type3Resolved(fonts: TextFonts, name: string): (Resolved & { part: number | null }) | null {
   const ref = /^Type3 \((\d+) 0 R\)$/.exec(name);
   if (!ref) return null;
   try {
-    const font = direct(doc.newIndirect(Number(ref[1])));
+    const number = Number(ref[1]);
+    const font = direct(fonts.doc.newIndirect(number));
     if (!font.isDictionary() || subtypeOf(font) !== 'Type3') return null;
     const descriptor = direct(font.get('FontDescriptor'));
-    if (!descriptor.isDictionary()) return null;
-    const described = textOf(descriptor.get('FontName'));
-    if (!described) return null;
-    const flags = direct(descriptor.get('Flags'));
-    return { names: [described.slice(0, NAME_MAX)], flags: flags.isNumber() ? flags.asNumber() : 0, embedded: true, program: null, skip: false, face: `type3:${described}` };
+    const described = descriptor.isDictionary() ? textOf(descriptor.get('FontName')) : null;
+    const flags = descriptor.isDictionary() ? direct(descriptor.get('Flags')) : null;
+    const key = described ? `type3:${described}` : `type3:#${number}`;
+    const part = partOf(fonts, number, font);
+    if (part && !fonts.faces.has(key)) {
+      fonts.faces.set(key, { key, name: described ?? 'Type 3', names: new Set(), glyphs: new Map(), base: new Map(), pitches: new Map() });
+    }
+    if (part && described) fonts.faces.get(key)!.names.add(nameKey(described.slice(0, NAME_MAX)));
+    return {
+      names: [described ? described.slice(0, NAME_MAX) : name],
+      flags: flags?.isNumber() ? flags.asNumber() : 0,
+      embedded: true,
+      program: key,
+      skip: false,
+      face: key,
+      part: part ? number : null,
+    };
   } catch {
     return null;
   }
 }
 
-function resolveFont(fonts: TextFonts, entries: FontEntry[], name: string): Resolved {
-  const split = splitType3(fonts.doc, name);
+/** Finds a walked font among a page's dictionaries by its name. A name two programs share, or none, has no program. */
+function resolveFont(fonts: TextFonts, entries: FontEntry[], name: string): Resolved & { part?: number | null } {
+  const split = type3Resolved(fonts, name);
   if (split) return split;
   const matches = entries.filter((e) => e.names.includes(name.slice(0, NAME_MAX)));
   if (matches.length === 0) return { names: [name], flags: 0, embedded: true, program: null, skip: false };
@@ -572,6 +642,147 @@ function resolveFont(fonts: TextFonts, entries: FontEntry[], name: string): Reso
   const only = ids.size === 1 ? [...ids][0] : null;
   const names = [...new Set(matches.flatMap((e) => e.names))];
   return { names, flags: matches[0].flags, embedded: matches[0].kind !== 'none', program: only, skip: matches.every((e) => e.kind === 'type3') };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Type 3 parts
+
+/** The numbers of an array object (null when it isn't an array of numbers, or is longer than `max`). */
+function numbersOf(obj: PDFObject, max: number): number[] | null {
+  const a = direct(obj);
+  if (!a.isArray() || a.length > max) return null;
+  const out: number[] = [];
+  for (let i = 0; i < a.length; i++) {
+    const n = direct(a.get(i));
+    if (!n.isNumber() || !Number.isFinite(n.asNumber())) return null;
+    out.push(n.asNumber());
+  }
+  return out;
+}
+
+/** The codes `/Differences` gives names to, and those names (a later entry for a code wins); null when it can't be read. */
+function differencesOf(encoding: PDFObject): Map<number, string> | null {
+  const list = direct(encoding.get('Differences'));
+  if (!list.isArray() || list.length > 4 * CODES_MAX) return null;
+  const out = new Map<number, string>();
+  let code = -1;
+  for (let i = 0; i < list.length; i++) {
+    const item = direct(list.get(i));
+    if (item.isNumber()) {
+      code = item.asNumber();
+      if (!Number.isInteger(code)) return null;
+    } else if (item.isName()) {
+      if (code < 0) return null;
+      if (code < CODES_MAX) out.set(code, item.asName());
+      code++;
+    } else return null;
+  }
+  return out;
+}
+
+const encoder = new TextEncoder();
+
+/**
+ * A Type 3 font dictionary as a part that Edit text can redraw, with its id; null when it is not eligible (never
+ * throws). Eligible: `/Subtype /Type3`; `/FontMatrix` with no skew; `/Resources` absent or empty; `/CharProcs` a dictionary;
+ * `/Encoding` a dictionary whose `/Differences` names the codes (a code whose name has no char proc is skipped);
+ * `/FirstChar` an integer and `/Widths` numbers; every char proc of the used codes decoding to at most `CHARPROC_MAX`
+ * bytes (all of them at most `TYPE3_MAX`) and passing `readCharProc`. The id is the first 32 hex characters of the SHA-256
+ * of a canonical header (matrix, first char, widths) and, for each used code ascending, its length and char proc bytes,
+ * so it survives a re-save and renumbering.
+ */
+export function readType3Part(dict: PDFObject, number: number): Type3Part | null {
+  try {
+    const font = direct(dict);
+    if (!font.isDictionary() || subtypeOf(font) !== 'Type3') return null;
+    const matrix = numbersOf(font.get('FontMatrix'), 6);
+    if (!matrix || !fontMatrixOk(matrix)) return null;
+    const resources = direct(font.get('Resources'));
+    if (!resources.isNull()) {
+      if (!resources.isDictionary()) return null;
+      let any = false;
+      resources.forEach(() => (any = true));
+      if (any) return null;
+    }
+    const procDict = direct(font.get('CharProcs'));
+    if (!procDict.isDictionary()) return null;
+    const encoding = direct(font.get('Encoding'));
+    if (!encoding.isDictionary()) return null;
+    const names = differencesOf(encoding);
+    if (!names) return null;
+    const first = direct(font.get('FirstChar'));
+    if (!first.isNumber() || !Number.isInteger(first.asNumber())) return null;
+    const widths = numbersOf(font.get('Widths'), CODES_MAX);
+    if (!widths) return null;
+    const procs = new Map<number, Uint8Array>();
+    let total = 0;
+    for (const code of [...names.keys()].sort((a, b) => a - b)) {
+      const entry = procDict.get(names.get(code)!);
+      if (entry.isNull()) continue;
+      // Asked of the reference: a resolved stream is only its dictionary.
+      if (!entry.isStream()) return null;
+      const bytes = readProgram(entry, CHARPROC_MAX);
+      total += bytes.length;
+      if (total > TYPE3_MAX) return null;
+      if (!readCharProc(bytes, matrix)) return null;
+      procs.set(code, bytes);
+    }
+    if (procs.size === 0) return null;
+    const num = (n: number): string => String(Math.fround(n));
+    const chunks: Uint8Array[] = [encoder.encode(`FM:${matrix.map(num).join(',')}\nFC:${first.asNumber()}\nW:${widths.map(num).join(',')}\n`)];
+    for (const [code, bytes] of procs) chunks.push(encoder.encode(`C${code}:${bytes.length}\n`), bytes);
+    const all = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+    let at = 0;
+    for (const c of chunks) {
+      all.set(c, at);
+      at += c.length;
+    }
+    return { id: sha256Hex(all).slice(0, 32), number, dict: font, matrix, firstChar: first.asNumber(), widths, procs };
+  } catch {
+    return null;
+  }
+}
+
+/** The part of the Type 3 dictionary with object number `number` (read once, then remembered; null when it is not eligible). */
+function partOf(fonts: TextFonts, number: number, dict: PDFObject): Type3Part | null {
+  if (fonts.parts.has(number)) return fonts.parts.get(number)!;
+  const part = readType3Part(dict, number);
+  fonts.parts.set(number, part);
+  if (part && !fonts.partsById.has(part.id)) fonts.partsById.set(part.id, part);
+  return part;
+}
+
+/** Makes the eligible Type 3 parts of page `index` known. */
+function indexPageParts(fonts: TextFonts, index: number): void {
+  try {
+    for (const entry of pageFontEntries(fonts, index)) if (entry.kind === 'type3' && entry.number !== null) partOf(fonts, entry.number, entry.dict);
+  } catch {
+    // A page that can't be read has no fonts here.
+  }
+}
+
+/**
+ * The Type 3 part with id `partId` in this document, whose id is computed again from the dictionary as it is now; null
+ * when there is none. Found like `fontFor` finds programs: the parts of the first 300 pages, then those of `page` (0-based),
+ * then those of every other page, once.
+ */
+export function type3PartFor(fonts: TextFonts, partId: string, page?: number): Type3Part | null {
+  const found = (): Type3Part | null => fonts.partsById.get(partId) ?? null;
+  if (found()) return found();
+  if (!fonts.partsIndexed) {
+    fonts.partsIndexed = true;
+    for (let i = 0, n = Math.min(fonts.doc.countPages(), SCAN_PAGES); i < n; i++) indexPageParts(fonts, i);
+    if (found()) return found();
+  }
+  if (page !== undefined && Number.isInteger(page) && page >= 0 && page < fonts.doc.countPages()) {
+    indexPageParts(fonts, page);
+    if (found()) return found();
+  }
+  if (!fonts.partsFullyIndexed) {
+    fonts.partsFullyIndexed = true;
+    for (let i = SCAN_PAGES, n = fonts.doc.countPages(); i < n; i++) indexPageParts(fonts, i);
+  }
+  return found();
 }
 
 /** Makes every reusable program of the first 300 pages known (so an id from stored edits can be found in a fresh session). */
@@ -632,7 +843,8 @@ export function fontFor(fonts: TextFonts, id: string, page?: number): Font | nul
 // ---------------------------------------------------------------------------------------------------------------
 // Reading a page
 
-type ScanGlyph = RunGlyph & { program: string | null };
+/** `program`: the program's id or the Type 3 face's key whose map this glyph teaches; `part`: for a face, the object number of the part its code lives in. */
+type ScanGlyph = RunGlyph & { program: string | null; part: number | null };
 type Stext = { quad: number[]; color: number[] };
 type Scan = { glyphs: ScanGlyph[]; resolved: Map<string, Resolved>; stext: Map<string, Stext[]> | null; width: number };
 
@@ -653,7 +865,7 @@ function scanPage(fonts: TextFonts, doc: PDFDocument, index: number, withText: b
     const [left, , right] = page.getBounds();
     const glyphs: ScanGlyph[] = [];
     const resolved = new Map<string, Resolved>();
-    const byPointer = new Map<number, string>();
+    const byPointer = new Map<number, { key: string; part: number | null }>();
     device = new Device({
       fillText(text, ctm, colorspace, color) {
         try {
@@ -670,15 +882,17 @@ function scanPage(fonts: TextFonts, doc: PDFDocument, index: number, withText: b
                 if (last) last.text += charOf(unicode);
                 return;
               }
-              let key = byPointer.get(font.pointer);
-              if (key === undefined) {
+              let seen = byPointer.get(font.pointer);
+              if (seen === undefined) {
                 const name = font.getName();
-                const info = resolveFont(fonts, entries, name);
+                const found = resolveFont(fonts, entries, name);
                 // One face split across fonts shares a key, so its glyphs join one run.
-                key = info.face ?? `${font.pointer}:${name}`;
-                byPointer.set(font.pointer, key);
-                if (!resolved.has(key)) resolved.set(key, info);
+                const key = found.face ?? `${font.pointer}:${name}`;
+                seen = { key, part: found.part ?? null };
+                byPointer.set(font.pointer, seen);
+                if (!resolved.has(key)) resolved.set(key, found);
               }
+              const { key, part } = seen;
               const info = resolved.get(key)!;
               if (info.skip) return;
               const m = Matrix.concat(trm, ctm);
@@ -695,6 +909,7 @@ function scanPage(fonts: TextFonts, doc: PDFDocument, index: number, withText: b
                 color: fill,
                 upright,
                 program: info.program,
+                part,
               });
             },
           });
@@ -756,22 +971,32 @@ function modal(counts: Map<number, number>): number {
   return best;
 }
 
+/** The map a program id or a Type 3 face key names. */
+const mappedFor = (fonts: TextFonts, key: string): Mapped | undefined => fonts.programs.get(key) ?? fonts.faces.get(key);
+
+/** True when `entry` is the map's entry for this very glyph: the same glyph id or code and, for a Type 3 face, the same part. */
+const isOwn = (entry: number[], g: ScanGlyph): boolean => entry[0] === g.gid && (entry[2] ?? null) === g.part;
+
 /**
- * Adds what the glyphs teach to their programs' maps. A character keeps the first glyph seen for it (up to 4,096 per
- * program). Its advance is what the document draws: for each pair of consecutive glyphs on one line in one font whose
- * first is that character's glyph, the pitch `(next.x - x) / size` in 1/1000 em, rounded, is counted when it is within
- * 0.5x to 1.5x of the program's advance (kerning, word gaps and TJ jumps fall outside); the most common pitch (the
- * smaller on a tie) is the advance, the program's own while there is none.
+ * Adds what the glyphs teach to their programs' and faces' maps. A character keeps the first glyph seen for it (up to 4,096
+ * per font; for a face the glyph's part must have a char proc for its code). Its advance is what the document draws: for
+ * each pair of consecutive glyphs on one line in one font whose first is that character's glyph (the same code and the
+ * same part, for a face), the pitch `(next.x - x) / size` in 1/1000 em, rounded, is counted when it is within 0.5x to
+ * 1.5x of the font's advance (kerning, word gaps and TJ jumps fall outside); the most common pitch (the smaller on a
+ * tie) is the advance, the font's own while there is none. A face's advance is exact already (MuPDF reads it from
+ * `/Widths`), so a pitch within one unit of it, which is only the rounding of the pitch, leaves it as it is.
  */
 function addToMaps(fonts: TextFonts, glyphs: ScanGlyph[]): void {
   for (const g of glyphs) {
     if (g.program === null) continue;
-    const program = fonts.programs.get(g.program);
-    if (!program) continue;
+    const font = mappedFor(fonts, g.program);
+    if (!font) continue;
+    const face = fonts.faces.has(g.program);
+    if (face && (g.part === null || !fonts.parts.get(g.part)?.procs.has(g.gid))) continue;
     for (const [ch, gid, advance] of mapEntries([g])) {
-      if (!program.glyphs.has(ch) && program.glyphs.size < MAP_GLYPHS_MAX) {
-        program.glyphs.set(ch, [gid, advance]);
-        program.base.set(ch, advance);
+      if (!font.glyphs.has(ch) && font.glyphs.size < MAP_GLYPHS_MAX) {
+        font.glyphs.set(ch, face ? [gid, advance, g.part!] : [gid, advance]);
+        font.base.set(ch, advance);
       }
     }
   }
@@ -779,25 +1004,26 @@ function addToMaps(fonts: TextFonts, glyphs: ScanGlyph[]): void {
     const g = glyphs[i];
     const next = glyphs[i + 1];
     if (g.program === null || !g.upright || !next.upright || g.font !== next.font || !sameLine(g, next)) continue;
-    const program = fonts.programs.get(g.program);
-    const entry = program?.glyphs.get(g.text);
-    const base = program?.base.get(g.text);
-    if (!program || !entry || entry[0] !== g.gid || !base || base <= 0) continue;
+    const font = mappedFor(fonts, g.program);
+    const entry = font?.glyphs.get(g.text);
+    const base = font?.base.get(g.text);
+    if (!font || !entry || !isOwn(entry, g) || !base || base <= 0) continue;
     const pitch = Math.round(((next.x - g.x) / g.size) * 1000);
     if (!(pitch >= 0.5 * base && pitch <= 1.5 * base)) continue;
-    let seen = program.pitches.get(g.text);
-    if (!seen) program.pitches.set(g.text, (seen = new Map()));
+    let seen = font.pitches.get(g.text);
+    if (!seen) font.pitches.set(g.text, (seen = new Map()));
     seen.set(pitch, (seen.get(pitch) ?? 0) + 1);
-    entry[1] = modal(seen);
+    const learnt = modal(seen);
+    entry[1] = fonts.faces.has(g.program) && Math.abs(learnt - base) <= 1 ? base : learnt;
   }
 }
 
-/** Gives each glyph the advance its program's map has learnt for its character (em), where the map's glyph is its own. */
+/** Gives each glyph the advance its font's map has learnt for its character (em), where the map's glyph is its own (code and part). */
 function applyLearnt(fonts: TextFonts, glyphs: ScanGlyph[]): void {
   for (const g of glyphs) {
     if (g.program === null) continue;
-    const entry = fonts.programs.get(g.program)?.glyphs.get(g.text);
-    if (entry && entry[0] === g.gid) g.advance = entry[1] / 1000;
+    const entry = mappedFor(fonts, g.program)?.glyphs.get(g.text);
+    if (entry && isOwn(entry, g)) g.advance = entry[1] / 1000;
   }
 }
 
@@ -885,13 +1111,18 @@ export function prepareRuns(fonts: TextFonts, doc: PDFDocument, index: number, s
   };
 }
 
-/** The candidate font ids for a run: its own program first, then other programs with the same name, most characters first. */
+/**
+ * The candidate fonts for a run, as program ids and Type 3 face keys: its own first (a program, or a face that has
+ * glyphs), then the other programs and faces that share a name with it, most characters first.
+ */
 function candidatesFor(fonts: TextFonts, own: string | null, names: string[]): string[] {
   const wanted = new Set(names.map(nameKey));
-  const others = [...fonts.programs.values()]
-    .filter((p) => p.id !== own && p.glyphs.size > 0 && [...p.names].some((n) => wanted.has(n)))
-    .sort((a, b) => b.glyphs.size - a.glyphs.size);
-  return [...(own ? [own] : []), ...others.map((p) => p.id)].slice(0, CANDIDATES_MAX);
+  const ownKept = own !== null && (fonts.programs.has(own) || (fonts.faces.get(own)?.glyphs.size ?? 0) > 0);
+  const others: [string, Mapped][] = [...fonts.programs.entries(), ...fonts.faces.entries()].filter(
+    ([key, f]) => key !== own && f.glyphs.size > 0 && [...f.names].some((n) => wanted.has(n)),
+  );
+  others.sort((a, b) => b[1].glyphs.size - a[1].glyphs.size);
+  return [...(ownKept ? [own!] : []), ...others.map(([key]) => key)].slice(0, CANDIDATES_MAX);
 }
 
 const bounds = (quad: number[]): [number, number, number, number] => [
@@ -908,6 +1139,34 @@ function renderMask(doc: PDFDocument, index: number) {
   } catch {
     return null;
   }
+}
+
+/**
+ * A Type 3 face as the answer names it: `kind: 'type3'`, the ids of the parts its map uses sorted ascending (at most 16:
+ * a face with more keeps the 16 with the most characters, the characters of the others left out), glyphs as
+ * `[code, advance, index into parts]`, and the id, the first 32 hex characters of the SHA-256 of `type3:` and the part
+ * ids joined. Null for a face with nothing to draw with.
+ */
+function faceAnswer(fonts: TextFonts, face: Face): EmbeddedFont | null {
+  const counts = new Map<string, number>();
+  const idOfEntry = (entry: number[]): string | null => fonts.parts.get(entry[2])?.id ?? null;
+  for (const entry of face.glyphs.values()) {
+    const part = idOfEntry(entry);
+    if (part) counts.set(part, (counts.get(part) ?? 0) + 1);
+  }
+  const kept = [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
+    .slice(0, FACE_PARTS_MAX)
+    .map(([id]) => id)
+    .sort();
+  if (kept.length === 0) return null;
+  const glyphs: Record<string, [number, number, number]> = {};
+  for (const [ch, entry] of face.glyphs) {
+    const index = kept.indexOf(idOfEntry(entry) ?? '');
+    if (index >= 0) glyphs[ch] = [entry[0], entry[1], index];
+  }
+  const id = sha256Hex(encoder.encode(`type3:${kept.join('')}`)).slice(0, 32);
+  return { id, name: face.name.slice(0, 128), kind: 'type3', parts: kept, glyphs };
 }
 
 /**
@@ -953,7 +1212,7 @@ export function pageRuns(doc: PDFDocument, index: number, fonts: TextFonts): Pag
     let candidates = candidateCache.get(cacheKey);
     if (!candidates) candidateCache.set(cacheKey, (candidates = candidatesFor(fonts, info.program, info.names)));
     const separator = separatorOf(text, xs);
-    const fontSpace = (info.program && fonts.programs.get(info.program)?.glyphs.get(' ')?.[1]) || null;
+    const fontSpace = (info.program && mappedFor(fonts, info.program)?.glyphs.get(' ')?.[1]) || null;
     const { space, tracking } = spacingOf(group, fontSpace);
     draft.push({
       run: {
@@ -991,14 +1250,33 @@ export function pageRuns(doc: PDFDocument, index: number, fonts: TextFonts): Pag
     scan.width,
   );
   const capped = capFonts(draft.map((d) => d.run.fonts));
-  const runs: TextRun[] = draft.map((d, i) => ({ ...d.run, ...anchors[i], fonts: capped[i] }));
+  // A candidate is named by its id: a program's, or for a Type 3 face the hash of the ids of the parts its map uses.
   const used: Record<string, EmbeddedFont> = {};
-  for (const run of runs) {
-    for (const id of run.fonts) {
-      const program = fonts.programs.get(id);
-      if (program && !used[id]) used[id] = { id, name: program.name.slice(0, 128), glyphs: Object.fromEntries(program.glyphs) };
+  const idOf = new Map<string, string | null>();
+  const answerFor = (key: string): string | null => {
+    const known = idOf.get(key);
+    if (known !== undefined) return known;
+    let id: string | null = null;
+    const program = fonts.programs.get(key);
+    if (program) {
+      id = program.id;
+      if (!used[id]) used[id] = { id, name: program.name.slice(0, 128), glyphs: Object.fromEntries(program.glyphs) as EmbeddedFont['glyphs'] };
+    } else {
+      const face = fonts.faces.get(key);
+      const made = face ? faceAnswer(fonts, face) : null;
+      if (made) {
+        id = made.id;
+        used[id] ??= made;
+      }
     }
-  }
+    idOf.set(key, id);
+    return id;
+  };
+  const runs: TextRun[] = draft.map((d, i) => ({
+    ...d.run,
+    ...anchors[i],
+    fonts: [...new Set(capped[i].map(answerFor).filter((id): id is string => id !== null))],
+  }));
   return { runs, fonts: used };
 }
 
