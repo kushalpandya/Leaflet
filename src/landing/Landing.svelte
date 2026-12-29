@@ -429,6 +429,22 @@
     gap: 0.3em;
     min-height: 44px;
     color: var(--text);
+    /* A drawn rule, not text-decoration: an underline skips or misses the flag emoji. */
+    position: relative;
+    text-decoration: none;
+  }
+
+  .foot a::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: calc(50% - 0.95em);
+    border-bottom: 1px solid currentColor;
+  }
+
+  .foot a:hover::after {
+    border-bottom-width: 2px;
   }
 
   .sep {
