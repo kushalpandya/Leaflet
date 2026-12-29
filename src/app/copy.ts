@@ -270,9 +270,9 @@ const copy = {
   pasteUseKeysOther: 'To paste, press Ctrl+V.',
   noticeFallbackFont: (font: string, fallback: string) => `Some characters aren't in ${font}, so this text uses ${fallback}.`,
   noticeUnsupportedScript: "Leaflet can't add text in this script yet.",
-  noticeSubstituteFont: "Some edited text uses a substitute font, because this PDF doesn't include every character it needs.",
+  substituteUnusable: (font: string) => `This PDF's font can't be used for new text, so this line uses ${font}.`,
+  substituteMissing: (font: string) => `The PDF's font doesn't have every character you typed, so this line uses ${font}.`,
   editOverlapDescription: 'Overlaps other text on the page',
-  noticeEditOverlap: 'Some edited text now overlaps other text on the page.',
 } as const;
 
 export default copy;

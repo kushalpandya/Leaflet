@@ -187,3 +187,15 @@ export function caretIndex(layout: Layout, x: number, prefix?: (n: number) => nu
   }
   return best;
 }
+
+/**
+ * Why an edited line is drawn in a bundled stand-in rather than the page's own font, for the format bar's note: `'unusable'`
+ * when no font of the file can draw new text (none was reusable, such as Chrome's Type 3 fonts), `'missing'` when one can
+ * but lacks a character typed. Null while the page's font draws it, for a font the file never had (every viewer draws a
+ * stand-in then, so it is no substitution) and for a blank line.
+ */
+export function substituteReason(obj: TextObject, layout: Layout): 'unusable' | 'missing' | null {
+  const source = obj.source;
+  if (!source || layout.embedded || source.standIn || obj.text.trim() === '') return null;
+  return source.fonts.length === 0 ? 'unusable' : 'missing';
+}

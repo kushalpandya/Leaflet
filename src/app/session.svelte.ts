@@ -6,7 +6,7 @@ import copy from './copy';
 import { choosePages, samePages } from './restore';
 import { SvelteMap } from 'svelte/reactivity';
 import { editor, layoutFor, typingKey } from '../edit/editor.svelte';
-import { originFor, overlapsOthers, removeOnLeave } from '../edit/edittext';
+import { originFor, removeOnLeave } from '../edit/edittext';
 import { EditModel } from '../edit/model.svelte';
 import { createEngine, EngineError, type EngineClient } from '../engine/client';
 import { imagesFor } from '../engine/objects';
@@ -1209,7 +1209,7 @@ class Session {
     if (info.wasEncrypted) all.push(copy.noticeUnlocked);
     if (info.xfa === 'hybrid' && info.fields.length > 0) all.push(copy.noticeXfaHybrid);
     if (this.#notRemembered === state.docId) all.push(copy.noticeNotRemembered);
-    all.push(...textNotices(this.#edits.objects, (page) => this.peekRuns(page)));
+    all.push(...textNotices(this.#edits.objects));
     for (const n of RAISED) if (this.#raised.includes(n)) all.push(n);
     const shown = all.filter((n) => !this.#dismissed.includes(n));
     // A save error comes first: it is the newest and needs action.
@@ -2274,37 +2274,18 @@ class Session {
 
 /**
  * Notices about the text boxes' and comments' characters: a box drawn in a fallback font names both fonts, and
- * characters no bundled font has get one notice for the whole document. An edited line of the page's own text drawn in
- * a bundled stand-in, though its original font is in the file, gets the substitute font notice (a font the file doesn't
- * have is drawn in a stand-in by every viewer, so that is no substitution), and one that has grown into other text
- * (`runsOf` gives the runs read for a page, if they have been) the overlap notice. Each message once.
+ * characters no bundled font has get one notice for the whole document. Edited lines of the page's own text get none: a
+ * line drawn in a stand-in says so in its format bar, and one that has grown into other text is outlined.
  */
-function textNotices(objects: readonly PageObject[], runsOf: (page: number) => PageRuns | null): string[] {
+function textNotices(objects: readonly PageObject[]): string[] {
   const out = new Set<string>();
   let unsupported = false;
-  let substitute = false;
-  let overlap = false;
-  // The sources of each page's edited lines: their original text is masked, so it is never what a line overlaps.
-  const keys = new Map<number, Set<string>>();
-  for (const obj of objects) {
-    if (obj.type !== 'text' || !obj.source) continue;
-    const set = keys.get(obj.page) ?? new Set<string>();
-    set.add(obj.source.key);
-    keys.set(obj.page, set);
-  }
   for (const obj of objects) {
     if (obj.type !== 'text' && obj.type !== 'comment') continue;
     const layout = layoutFor(obj);
     if (layout.missing.length > 0) unsupported = true;
     if (layout.font !== obj.style.font) out.add(copy.noticeFallbackFont(fontInfo(obj.style.font).name, fontInfo(layout.font).name));
-    if (obj.type === 'text' && obj.source) {
-      if (!layout.embedded && !obj.source.standIn && obj.text.trim() !== '') substitute = true;
-      const runs = runsOf(obj.page);
-      if (!overlap && runs && overlapsOthers(obj, layout, runs.runs, keys.get(obj.page) ?? new Set())) overlap = true;
-    }
   }
-  if (substitute) out.add(copy.noticeSubstituteFont);
-  if (overlap) out.add(copy.noticeEditOverlap);
   return unsupported ? [...out, copy.noticeUnsupportedScript] : [...out];
 }
 

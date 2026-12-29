@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
-import { anchoredX, caretIndex, isUnchanged, originFor, originOf, overlapsOthers, removeOnLeave, runAt } from '../../src/edit/edittext';
+import { anchoredX, caretIndex, isUnchanged, originFor, originOf, overlapsOthers, removeOnLeave, runAt, substituteReason } from '../../src/edit/edittext';
 import { textLayout } from '../../src/engine/objects';
 import type { EmbeddedFont, TextObject, TextRun, TextSource } from '../../src/engine/types';
 import { layoutText } from '../../src/text/layout';
@@ -342,5 +342,26 @@ describe('removeOnLeave and originFor', () => {
     expect(originFor(base, new Map(), [r])).toEqual(originOf(r));
     expect(originFor(base, new Map(), [run('other', [0, 0, 1, 1])])).toBeNull();
     expect(originFor(base, new Map(), null)).toBeNull();
+  });
+});
+
+describe('substituteReason', () => {
+  const reason = (o: TextObject) => substituteReason(o, textLayout(o));
+
+  it('is null while the line is drawn in the page font', () => {
+    expect(reason(edited('1275.0'))).toBeNull();
+  });
+
+  it("is 'missing' when the page font lacks a character typed", () => {
+    expect(reason(edited('1275.0Q'))).toBe('missing');
+  });
+
+  it("is 'unusable' when the page font can't be used at all", () => {
+    expect(reason(edited('1275.0', { fonts: [] }))).toBe('unusable');
+  });
+
+  it('is null for a font the file never had, and for an empty line', () => {
+    expect(reason(edited('1275.0', { fonts: [], standIn: true }))).toBeNull();
+    expect(reason(edited('  ', { fonts: [] }))).toBeNull();
   });
 });

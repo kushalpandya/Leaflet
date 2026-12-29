@@ -226,16 +226,23 @@ test('save writes the new text and not the old, and the neighbours stay', async 
   expect(opened.outcome.status).toBe('ok');
 });
 
-test('a character the page font lacks shows the substitute font notice', async ({ page }, info) => {
+test('a character the page font lacks names the substitute font in the bar, with no notice', async ({ page }, info) => {
   await openDoc(page);
   await pick(page, '980.50', info);
-  await expect(page.getByText(/substitute font/)).toHaveCount(0);
+  const note = bar(page).locator('[data-font-note]');
+  await expect(note).toHaveCount(0);
+  const pageTop = (await page.locator('[data-page="0"]').boundingBox())!.y;
   await page.keyboard.type('Q');
-  await expect(page.getByText("Some edited text uses a substitute font, because this PDF doesn't include every character it needs.")).toBeVisible();
+  await expect(note).toBeVisible();
+  await expect(note).toHaveText(/^\S+/);
+  await expect(note).toHaveAttribute('title', /^The PDF's font doesn't have every character you typed, so this line uses \S+\.$/);
   await expect.poll(() => lines(page).locator('svg.glyphs path').count()).toBe(0);
-  // Taking it out brings the page's font back and the notice goes.
+  // Nothing above the page: it stays where it was.
+  await expect(page.getByRole('status').filter({ hasText: /font/ })).toHaveCount(0);
+  expect((await page.locator('[data-page="0"]').boundingBox())!.y).toBe(pageTop);
+  // Taking it out brings the page's font back and the note goes.
   await page.keyboard.press('Backspace');
-  await expect(page.getByText(/substitute font/)).toHaveCount(0);
+  await expect(note).toHaveCount(0);
   await expect.poll(() => lines(page).locator('svg.glyphs path').count()).toBe(6);
 });
 
@@ -270,7 +277,7 @@ test('a size change keeps the baseline and the right edge', async ({ page }, inf
   expect(o.y + o.source!.ascent * 13).toBeCloseTo(run.baseline, 1);
 });
 
-test('a line that grows into a neighbour is outlined and noticed', async ({ page }, info) => {
+test('a line that grows into a neighbour is outlined and described', async ({ page }, info) => {
   await openDoc(page);
   await pick(page, '3.5', info);
   await expect(lines(page)).not.toHaveAttribute('data-overlap', '');
@@ -278,15 +285,15 @@ test('a line that grows into a neighbour is outlined and noticed', async ({ page
   await size.fill('72');
   await expect.poll(async () => (await edits(page))[0]?.style.size).toBe(72);
   await expect(lines(page)).toHaveAttribute('data-overlap', '');
-  await expect(page.getByText('Some edited text now overlaps other text on the page.')).toBeVisible();
+  // The outline says it on the line itself; there is no notice above the page.
+  await expect(page.getByText('Some edited text now overlaps other text on the page.')).toHaveCount(0);
   // The outline is described to assistive technology.
   await expect(lines(page)).toHaveAccessibleDescription('Overlaps other text on the page');
-  // Back at its own size the outline and the notice go.
+  // Back at its own size the outline and its description go.
   await size.fill('12');
   await expect.poll(async () => (await edits(page))[0]?.style.size).toBe(12);
   await expect(lines(page)).not.toHaveAttribute('data-overlap', '');
   await expect(lines(page)).not.toHaveAttribute('aria-describedby', /.*/);
-  await expect(page.getByText(/overlaps other text/)).toHaveCount(0);
 });
 
 test('a decimal line keeps its point where it was', async ({ page }, info) => {

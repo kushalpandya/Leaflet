@@ -8,7 +8,8 @@
   import type { TextStyle } from '../text/layout';
   import { nudge, removeSelected, rotateBy, sealHistory, setColor, setBubbleFill, setInkColor, setMarkupColor, setPenStyle, setRedactFill, setShapeStyle, setStyle, SIZE_MAX, SIZE_MIN, toggleUnderline } from './actions';
   import ColourPicker, { BUBBLE_SWATCHES, HIGHLIGHT_SWATCHES, TEXT_SWATCHES } from './ColourPicker.svelte';
-  import { editor } from './editor.svelte';
+  import { editor, layoutFor } from './editor.svelte';
+  import { substituteReason } from './edittext';
   import FontMenu from './FontMenu.svelte';
   import ThicknessMenu from './ThicknessMenu.svelte';
   import { rovingItems, rovingKeydown, useWide } from './roving.svelte';
@@ -47,6 +48,15 @@
   const style = $derived(text?.style ?? null);
   /** An edited line of the page's own text: it keeps the original's look, so its bar has only size and colour, and Restore original in place of Delete. */
   const edited = $derived(obj.type === 'text' && obj.source ? obj : null);
+  /** Why an edited line is drawn in a bundled font, and which: shown beside its size, in place of a notice that would move the page. */
+  const substitute = $derived.by(() => {
+    if (!edited) return null;
+    const layout = layoutFor(edited);
+    const reason = substituteReason(edited, layout);
+    if (!reason) return null;
+    const font = fontInfo(layout.font).name;
+    return { font, text: reason === 'unusable' ? copy.substituteUnusable(font) : copy.substituteMissing(font) };
+  });
   const italicAvailable = $derived(style ? fontInfo(style.font).hasItalic : false);
   /** A line or arrow has no rotation (its ends are the rotation). */
   const line = $derived(obj.type === 'line');
@@ -329,6 +339,10 @@
     <div class="group">
       {#if !edited}
         <FontMenu value={style.font} tabindex={tab('font')} onpick={(font) => setStyle({ font })} />
+      {:else if substitute}
+        <span class="font-note" data-font-note title={substitute.text}
+          >{substitute.font}<span class="visually-hidden">: {substitute.text}</span></span
+        >
       {/if}
       <div class="size">
         <button
@@ -887,5 +901,29 @@
     .nudge-sep {
       display: none;
     }
+  }
+
+  /* The font an edited line is drawn in when it isn't the page's own: text, not a control. */
+  .font-note {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--control, 36px);
+    padding: 0 0.375rem;
+    font-size: 0.8125rem;
+    color: var(--muted);
+    white-space: nowrap;
+    cursor: help;
+  }
+
+  .visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
   }
 </style>
