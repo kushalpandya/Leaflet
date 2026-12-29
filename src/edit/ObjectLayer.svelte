@@ -314,12 +314,16 @@
       void markPage(index, pointOf(e));
       return;
     }
-    // Edit text: a click or tap on a run of the page's own text edits it; anywhere else nothing happens.
+    // Edit text: a click or tap on a run of the page's own text edits it; anywhere else ends typing and clears the
+    // selection, the tool staying armed (Firefox doesn't move focus off the line for a press on the layer).
     if (editor.tool === 'edittext') {
       const at = pointOf(e);
       const runs = session.peekRuns(index);
       const run = runs && runAt(runs.runs, at.x, at.y);
-      if (!runs || !run) return;
+      if (!runs || !run) {
+        deselect();
+        return;
+      }
       forgetMouse();
       const id = editRun(index, run, runs.fonts, at.x);
       if (id === '') return;

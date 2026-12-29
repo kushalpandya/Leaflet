@@ -116,8 +116,8 @@ test('Edit text picks a line, shows it in the page font over a mask and keeps th
   await openDoc(page);
   await expect(editButton(page)).toHaveAttribute('aria-pressed', 'false');
   const run = await pick(page, '1,250.00', info);
-  // The tool returns to Select after one pick.
-  await expect(editButton(page)).toHaveAttribute('aria-pressed', 'false');
+  // The tool stays armed after a pick, so the next line is one click away.
+  await expect(editButton(page)).toHaveAttribute('aria-pressed', 'true');
   await expect(lines(page)).toHaveCount(1);
   await expect(masks(page)).toHaveCount(1);
   await expect.poll(() => lines(page).locator('svg.glyphs path').count()).toBe(8);
@@ -328,9 +328,9 @@ test('E arms Edit text and picks a line', async ({ page }, info) => {
   await expect(page.getByRole('textbox', { name: 'Edited text' })).toBeFocused();
 });
 
-test('a click on no run does nothing and keeps the tool; a double click keeps it after a pick', async ({ page }, info) => {
+test('a click on no run does nothing and keeps the tool, and one click on the button keeps it after a pick', async ({ page }, info) => {
   await openDoc(page);
-  const runs = await arm(page, { double: true });
+  const runs = await arm(page);
   const p = await screenPoint(page, { x: 300, y: 700 });
   if (isTouch(info)) await page.touchscreen.tap(p.x, p.y);
   else await page.mouse.click(p.x, p.y);
@@ -338,6 +338,14 @@ test('a click on no run does nothing and keeps the tool; a double click keeps it
   await expect(editButton(page)).toHaveAttribute('aria-pressed', 'true');
   await clickEnd(page, runText(runs, 'Total due'), info);
   await expect(page.getByRole('textbox', { name: 'Edited text' })).toBeFocused();
+  await expect(editButton(page)).toHaveAttribute('aria-pressed', 'true');
+  // A click outside any line (the margin beside this one, on screen) ends typing and leaves Edit text armed; the button
+  // or Escape disarms it.
+  const total = runText(runs, 'Total due');
+  const away = await screenPoint(page, { x: 4, y: total.baseline - 3 });
+  if (isTouch(info)) await page.touchscreen.tap(away.x, away.y);
+  else await page.mouse.click(away.x, away.y);
+  await expect(page.getByRole('textbox', { name: 'Edited text' })).toHaveCount(0);
   await expect(editButton(page)).toHaveAttribute('aria-pressed', 'true');
 });
 

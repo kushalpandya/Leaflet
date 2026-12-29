@@ -168,9 +168,9 @@ function originOfEdit(obj: TextObject): Origin | null {
 /**
  * Starts editing the page's own text `run` of `page` (0-based; `fonts` are that page's `PageRuns.fonts`): the line that
  * already replaces it is selected and typed in, else a new edited line (see `editedTextObject`) is added, selected and
- * typed in, with the typing's merge key so adding it and typing in it are one step. The tool returns to Select unless it
- * was kept. `caretX` (points from the page's left) puts the caret at the character nearest it. Returns the line's id, or
- * '' when the model wouldn't take it.
+ * typed in, with the typing's merge key so adding it and typing in it are one step. The tool stays armed, so the next
+ * line is one click away. `caretX` (points from the page's left) puts the caret at the character nearest it. Returns
+ * the line's id, or '' when the model wouldn't take it.
  */
 export function editRun(page: number, run: TextRun, fonts: Record<string, EmbeddedFont>, caretX?: number): string {
   endEditing();
@@ -192,7 +192,6 @@ export function editRun(page: number, run: TextRun, fonts: Record<string, Embedd
   editor.caretHint = caretX === undefined ? null : { id, x: caretX };
   editor.selected = id;
   editor.editing = id;
-  if (!editor.keepTool) editor.setTool('select');
   return id;
 }
 
