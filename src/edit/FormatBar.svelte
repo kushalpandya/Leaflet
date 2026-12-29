@@ -55,7 +55,7 @@
     const reason = substituteReason(edited, layout);
     if (!reason) return null;
     const font = fontInfo(layout.font).name;
-    return { font, text: reason === 'unusable' ? copy.substituteUnusable(font) : copy.substituteMissing(font) };
+    return { font, text: reason.kind === 'all' ? copy.substituteUnusable(font) : copy.substituteSome(font, reason.letters) };
   });
   const italicAvailable = $derived(style ? fontInfo(style.font).hasItalic : false);
   /** A line or arrow has no rotation (its ends are the rotation). */

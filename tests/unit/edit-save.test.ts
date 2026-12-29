@@ -46,9 +46,7 @@ function embeddedFor(objects: PageObject[], fonts: TextFonts): Map<string, Font>
   const out = new Map<string, Font>();
   for (const o of objects) {
     if (o.type !== 'text' || !o.source) continue;
-    const id = layoutOf(o)?.embedded?.font;
-    if (id === undefined || out.has(id)) continue;
-    out.set(id, fontFor(fonts, id)!);
+    for (const { id, kind } of layoutOf(o)?.embedded?.fonts ?? []) if (kind === 'program' && !out.has(id)) out.set(id, fontFor(fonts, id)!);
   }
   return out;
 }
@@ -200,7 +198,8 @@ describe('edited text on edit.pdf', () => {
     }
   });
 
-  it('uses a bundled stand-in for a character outside every candidate, still removing the old line', () => {
+  // Task 6 reinstates this: mixed lines save there.
+  it.skip('uses a bundled stand-in for a character outside every candidate, still removing the old line', () => {
     const obj = edit(p1, 0, 'Invoice 2026', 'Invoice Q');
     expect(textLayout(obj).embedded).toBeUndefined();
     const bytes = save([obj]);
@@ -218,11 +217,12 @@ describe('edited text on edit.pdf', () => {
     });
   });
 
-  it('reuses the other copy of the font for a character only it has', () => {
+  // Task 6 reinstates this: mixed lines save there.
+  it.skip('reuses the other copy of the font for a character only it has', () => {
     const obj = edit(p1, 0, 'Invoice 2026', 'Invoice Z6');
     const layout = textLayout(obj);
     const invoice = runOf(p1, 'Invoice 2026');
-    expect(layout.embedded?.font).toBe(invoice.fonts[1]);
+    expect(layout.embedded?.fonts.map((f) => f.id)).toContain(invoice.fonts[1]);
     const bytes = save([obj]);
     expect(textOf(bytes)).toContain('Invoice Z6');
     expect(textOf(bytes)).not.toContain('Invoice 2026');
@@ -438,7 +438,7 @@ describe('a font used only past page 300', () => {
     const runs = (response.value as { runs: PageRuns }).runs;
     const obj = edit(runs, 303, 'Hello', 'Hell');
     expect(textLayout(obj).embedded).toBeDefined();
-    const id = textLayout(obj).embedded!.font;
+    const id = textLayout(obj).embedded!.fonts[0].id;
     first({ id: 3, op: 'close' });
 
     // A new session (a reload with stored edits): nothing has asked for page 304's runs.

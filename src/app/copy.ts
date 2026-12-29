@@ -271,7 +271,19 @@ const copy = {
   noticeFallbackFont: (font: string, fallback: string) => `Some characters aren't in ${font}, so this text uses ${fallback}.`,
   noticeUnsupportedScript: "Leaflet can't add text in this script yet.",
   substituteUnusable: (font: string) => `This PDF's font can't be used for new text, so this line uses ${font}.`,
-  substituteMissing: (font: string) => `The PDF's font doesn't have every character you typed, so this line uses ${font}.`,
+  substituteSome: (font: string, letters: string[]) => {
+    const quoted = letters.slice(0, 5).map((l) => `\u201c${l}\u201d`);
+    const rest = letters.length - quoted.length;
+    const list =
+      rest > 0
+        ? `${quoted.join(', ')} and ${rest} more`
+        : quoted.length === 1
+          ? quoted[0]
+          : `${quoted.slice(0, -1).join(', ')} and ${quoted[quoted.length - 1]}`;
+    return letters.length === 1
+      ? `This PDF doesn't have ${list}, so that letter uses ${font}.`
+      : `This PDF doesn't have ${list}, so those letters use ${font}.`;
+  },
   editOverlapDescription: 'Overlaps other text on the page',
 } as const;
 

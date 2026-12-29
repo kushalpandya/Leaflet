@@ -188,14 +188,21 @@ export function caretIndex(layout: Layout, x: number, prefix?: (n: number) => nu
   return best;
 }
 
+export type SubstituteReason = { kind: 'some'; letters: string[] } | { kind: 'all' } | null;
+
 /**
- * Why an edited line is drawn in a bundled stand-in rather than the page's own font, for the format bar's note: `'unusable'`
- * when no font of the file can draw new text (none was reusable, such as Chrome's Type 3 fonts), `'missing'` when one can
- * but lacks a character typed. Null while the page's font draws it, for a font the file never had (every viewer draws a
- * stand-in then, so it is no substitution) and for a blank line.
+ * Why an edited line uses a bundled stand-in rather than only the page's own fonts, for the format bar's note:
+ * `{ kind: 'some', letters }` when some characters are borrowed (the distinct letters, in order of first use),
+ * `{ kind: 'all' }` when no character comes from the page's fonts though the file had one (none could be used, or none
+ * has anything typed). Null while the page's fonts draw every letter, for a font the file never had (every viewer draws
+ * a stand-in then, so it is no substitution) and for a blank line.
  */
-export function substituteReason(obj: TextObject, layout: Layout): 'unusable' | 'missing' | null {
+export function substituteReason(obj: TextObject, layout: Layout): SubstituteReason {
   const source = obj.source;
-  if (!source || layout.embedded || source.standIn || obj.text.trim() === '') return null;
-  return source.fonts.length === 0 ? 'unusable' : 'missing';
+  if (!source || obj.text.trim() === '') return null;
+  if (layout.embedded) {
+    const letters = [...new Set(layout.embedded.glyphs.filter((g) => g.font === -1).map((g) => g.ch))];
+    return letters.length > 0 ? { kind: 'some', letters } : null;
+  }
+  return source.standIn ? null : { kind: 'all' };
 }

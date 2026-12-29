@@ -4,6 +4,7 @@ import { anchoredX, caretIndex, isUnchanged, originFor, originOf, overlapsOthers
 import { textLayout } from '../../src/engine/objects';
 import type { EmbeddedFont, TextObject, TextRun, TextSource } from '../../src/engine/types';
 import { layoutText } from '../../src/text/layout';
+import copy from '../../src/app/copy';
 
 const FONT = 'a'.repeat(32);
 
@@ -127,15 +128,23 @@ describe('anchoredX', () => {
     expect(anchoredX(before, { ...before, text: '123456.0' })).toBeCloseTo(100 + 20 - 30, 9);
   });
 
+  it('decimal keeps the separator where it was when a letter before it is borrowed', () => {
+    const before = edited('1,2Z5.00', { anchor: 'decimal', point: '.' });
+    const after = { ...before, text: '1,2Z55.00' };
+    const a = textLayout(before).embedded!.glyphs.find((g) => g.ch === '.')!;
+    const b = textLayout(after).embedded!.glyphs.find((g) => g.ch === '.')!;
+    expect(anchoredX(before, after) + b.x).toBeCloseTo(before.x + a.x, 9);
+  });
+
   it('decimal uses the last separator', () => {
     const before = edited('1.250.0', { anchor: 'decimal', point: '.' });
     const after = { ...before, text: '9.5' };
     expect(anchoredX(before, after)).toBeCloseTo(100 + 25 - 5, 9);
   });
 
-  it('decimal measures the stand-in font when no candidate has the text', () => {
-    // `Z` is in no candidate: the whole line is drawn in the stand-in.
-    const before = edited('1250.0', { anchor: 'decimal', point: '.' }, { text: 'Z1250.0' });
+  it('decimal measures the stand-in font when no candidate has any of the text', () => {
+    // The file has no usable font: the whole line is drawn in the stand-in.
+    const before = edited('Z1250.0', { anchor: 'decimal', point: '.', fonts: [] });
     const after = { ...before, text: 'Z12.5' };
     const style = { ...before.style, underline: false };
     const pointBefore = layoutText('Z1250', style, null).width;
@@ -296,7 +305,7 @@ describe('caretIndex', () => {
   });
 
   it('measures a stand-in line through the given prefix width', () => {
-    const z = { ...o, text: 'Z1250' }; // no candidate has `Z`: a stand-in layout
+    const z = { ...o, text: 'ZZZZZ' }; // no candidate has `Z`: a stand-in layout
     const standIn = textLayout(z);
     expect(standIn.embedded).toBeUndefined();
     const style = { ...z.style, underline: false };
@@ -308,8 +317,18 @@ describe('caretIndex', () => {
   });
 
   it('without a way to measure, a stand-in line puts the caret at the end', () => {
-    const standIn = textLayout({ ...o, text: 'Z1250' });
+    const standIn = textLayout({ ...o, text: 'ZZZZZ' });
     expect(caretIndex(standIn, 3)).toBe(5);
+  });
+
+  it('works over mixed glyphs, a borrowed one included', () => {
+    const mixed = textLayout({ ...o, text: '12Z50' }); // 5 pt each, Z a little wider
+    expect(mixed.embedded).toBeDefined();
+    const z = mixed.embedded!.glyphs[2];
+    expect(caretIndex(mixed, 0)).toBe(0);
+    expect(caretIndex(mixed, 5)).toBe(1);
+    expect(caretIndex(mixed, z.x + 0.1)).toBe(2);
+    expect(caretIndex(mixed, mixed.width + 10)).toBe(5);
   });
 });
 
@@ -348,20 +367,35 @@ describe('removeOnLeave and originFor', () => {
 describe('substituteReason', () => {
   const reason = (o: TextObject) => substituteReason(o, textLayout(o));
 
-  it('is null while the line is drawn in the page font', () => {
+  it("is 'some' with the distinct borrowed letters in order of first use", () => {
+    expect(reason(edited('1275.0Q'))).toEqual({ kind: 'some', letters: ['Q'] });
+    expect(reason(edited('1ZQ2Z'))).toEqual({ kind: 'some', letters: ['Z', 'Q'] });
+  });
+
+  it("is 'all' when no letter comes from the page fonts though the file had one", () => {
+    expect(reason(edited('1275.0', { fonts: [] }))).toEqual({ kind: 'all' });
+    expect(reason(edited('ZZ'))).toEqual({ kind: 'all' });
+  });
+
+  it('is null when the page fonts draw every letter, for a font the file never had, and for a blank line', () => {
     expect(reason(edited('1275.0'))).toBeNull();
-  });
-
-  it("is 'missing' when the page font lacks a character typed", () => {
-    expect(reason(edited('1275.0Q'))).toBe('missing');
-  });
-
-  it("is 'unusable' when the page font can't be used at all", () => {
-    expect(reason(edited('1275.0', { fonts: [] }))).toBe('unusable');
-  });
-
-  it('is null for a font the file never had, and for an empty line', () => {
     expect(reason(edited('1275.0', { fonts: [], standIn: true }))).toBeNull();
+    expect(reason(edited('ZZ', { standIn: true }))).toBeNull();
     expect(reason(edited('  ', { fonts: [] }))).toBeNull();
+    expect(reason(edited('', { fonts: [] }))).toBeNull();
+  });
+});
+
+describe('copy.substituteSome', () => {
+  it('names up to five letters, quoted, and counts the rest', () => {
+    const q = (l: string) => `\u201c${l}\u201d`;
+    expect(copy.substituteSome('Inter', ['Z'])).toBe(`This PDF doesn't have ${q('Z')}, so that letter uses Inter.`);
+    expect(copy.substituteSome('Inter', ['Y', 'Z'])).toBe(`This PDF doesn't have ${q('Y')} and ${q('Z')}, so those letters use Inter.`);
+    expect(copy.substituteSome('Inter', ['A', 'B', 'C', 'D', 'E'])).toBe(
+      `This PDF doesn't have ${q('A')}, ${q('B')}, ${q('C')}, ${q('D')} and ${q('E')}, so those letters use Inter.`,
+    );
+    expect(copy.substituteSome('Inter', ['A', 'B', 'C', 'D', 'E', 'F', 'G'])).toBe(
+      `This PDF doesn't have ${q('A')}, ${q('B')}, ${q('C')}, ${q('D')}, ${q('E')} and 2 more, so those letters use Inter.`,
+    );
   });
 });

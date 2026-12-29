@@ -104,7 +104,10 @@ function plan(obj: TextObject | CommentObject, fonts: Map<string, Font>, embedde
   const layout = layoutOf(obj);
   if (!layout) return null;
   if (layout.embedded) {
-    const { font: id, glyphs: laid } = layout.embedded;
+    const { fonts: draws, glyphs: laid } = layout.embedded;
+    // Task 6 draws lines that borrow letters or use Type 3 parts; until then only one program's glyphs (and gaps) are drawn.
+    if (draws.length !== 1 || draws[0].kind !== 'program' || laid.some((g) => g.font === -1)) throw new Error('mixed-lines-not-yet');
+    const id = draws[0].id;
     if (!embedded.has(id)) throw new Error(`missing-font:${id}`);
     const unit = 1000 / obj.style.size;
     const glyphs = laid.map(({ gid, x }, i) => ({ gid, advance: ((i + 1 < laid.length ? laid[i + 1].x : layout.width) - x) * unit }));

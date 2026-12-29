@@ -39,10 +39,13 @@ export type Layout = {
   missing: string[];
   underline: { offset: number; thickness: number } | null;
   /**
-   * An edited line drawn in an embedded font of the document (see `textLayout`): `font` the program's id, and per
-   * character its glyph id (-1 for a gap with no glyph), its `x` from the line's start in points and the character.
+   * An edited line drawn letter by letter in the document's own fonts (see `textLayout`). `fonts` lists each font the
+   * line draws candidate glyphs from, once, in first-use order: a program's id (`kind` `'program'`) or a Type 3 part's
+   * id (`'type3'`). Per character: its glyph id (a Type 3 part's character code), its `x` from the line's start in
+   * points, the character, and `font`, an index into `fonts`, `-1` for a stand-in glyph (borrowed: drawn in `font`
+   * above, its glyph id resolved at save) or `-2` for a gap (a space no candidate has, `gid` -1).
    */
-  embedded?: { font: string; glyphs: { gid: number; x: number; ch: string }[] };
+  embedded?: { fonts: { id: string; kind: 'program' | 'type3' }[]; glyphs: { gid: number; x: number; ch: string; font: number }[] };
 };
 
 /** As written by scripts/font-metrics.mjs. Widths are in font units; `runs` are `[first, ...widths]`. */
@@ -148,7 +151,7 @@ export function hasGlyphs(font: FontFamilyId, style: FontStyle, text: string): b
  * same kind that does, else the first of any kind. Characters no font has are left out of the check
  * (and reported as missing), so one unsupported character doesn't stop the fallback for the rest.
  */
-function chooseFont(text: string, style: TextStyle): { font: FontFamilyId; missing: string[] } {
+export function chooseFont(text: string, style: TextStyle): { font: FontFamilyId; missing: string[] } {
   const chars = new Set<string>();
   for (const ch of drawableText(text)) if (!isNewLine(ch.codePointAt(0) ?? 0)) chars.add(ch);
   const missing = [...chars].filter((ch) => !FONT_MENU.some((f) => hasGlyphs(f.id, style, ch)));

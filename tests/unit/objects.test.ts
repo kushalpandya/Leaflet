@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { commentHeight, editedTextObject, fontsFor, layoutOf, parseFormValue, parseObject, parseSource, sourceFromRun, textLayout, textOrigin } from '../../src/engine/objects';
 import { isComment, isItem, isLine, isMarkup, isRedact, isTextual, type EmbeddedFont, type TextObject, type TextRun, type TextSource } from '../../src/engine/types';
-import { layoutText, verticalMetrics } from '../../src/text/layout';
+import { advance, chooseFont, layoutText, verticalMetrics } from '../../src/text/layout';
 
 const good = () => ({
   id: 'abc123',
@@ -803,7 +803,7 @@ describe('textLayout', () => {
 
   it('draws an edited line in a font that has every character: one line, advances summed, glyph ids', () => {
     const layout = textLayout(edited('Hello'));
-    expect(layout.embedded?.font).toBe(FONT_A);
+    expect(layout.embedded?.fonts).toEqual([{ id: FONT_A, kind: 'program' }]);
     expect(layout.embedded?.glyphs.map((g) => g.ch).join('')).toBe('Hello');
     // H e l l o: 500/1000 em each at 12 pt.
     expect(layout.width).toBeCloseTo(5 * 6, 9);
@@ -850,26 +850,10 @@ describe('textLayout', () => {
     expect(layoutOf(edited(''))).toBeNull();
     const layout = textLayout(edited(''));
     expect(layout.width).toBe(0);
-    expect(layout.lineHeight).toBeCloseTo(1.1 * 12, 9);
-  });
-
-  it('takes the first candidate that has every character, the second for a character only it has', () => {
-    const first = embeddedFont(FONT_A, 'Helo ');
-    const second = embeddedFont(FONT_B, 'HeloZ ');
-    const fonts = [first, second];
-    expect(textLayout(edited('Hello', { fonts })).embedded?.font).toBe(FONT_A);
-    expect(textLayout(edited('Hello Z', { fonts })).embedded?.font).toBe(FONT_B);
-    // The second candidate's glyph ids and advances are what is used.
-    expect(textLayout(edited('Z', { fonts })).embedded?.glyphs[0].gid).toBe(second.glyphs['Z'][0]);
-  });
-
-  it('falls back to the stand-in font for a character no candidate has, or when there are none', () => {
-    for (const layout of [textLayout(edited('Hello Q')), textLayout(edited('Hello', { fonts: [] }))]) {
-      expect(layout.embedded).toBeUndefined();
-      expect(layout.font).toBe('arimo');
-      expect(layout.lines).toHaveLength(1);
-    }
-    expect(textLayout(edited('Hello Q')).width).toBeCloseTo(layoutText('Hello Q', edited('x').style, null).width, 9);
+    // A blank line is in stand-in mode (nothing comes from a candidate): its box keeps the original's baseline.
+    expect(layout.embedded).toBeUndefined();
+    expect(layout.ascent).toBeCloseTo(0.9 * 12, 9);
+    expect(layout.lineHeight).toBeGreaterThan(0);
   });
 
   it('keeps the baseline of the original in both modes', () => {
@@ -902,10 +886,106 @@ describe('textLayout', () => {
   });
 });
 
+describe('textLayout letter by letter', () => {
+  const P1 = '1'.repeat(32);
+  const P2 = '2'.repeat(32);
+  const A = embeddedFont(FONT_A, 'ab ', 500);
+  const B = embeddedFont(FONT_B, 'ac', 400);
+  const line = (text: string, over: Partial<TextSource> = {}) =>
+    edited(text, { fonts: [A, B], tracking: 0, ...over }, { style: { font: 'arimo', bold: false, italic: false, size: 10, align: 'left', underline: false } });
+
+  it('takes each character from the first candidate that has it', () => {
+    const layout = textLayout(line('abc'));
+    expect(layout.embedded?.fonts).toEqual([
+      { id: FONT_A, kind: 'program' },
+      { id: FONT_B, kind: 'program' },
+    ]);
+    expect(layout.embedded?.glyphs.map((g) => [g.ch, g.font, g.gid])).toEqual([
+      ['a', 0, A.glyphs['a'][0]],
+      ['b', 0, A.glyphs['b'][0]],
+      ['c', 1, B.glyphs['c'][0]],
+    ]);
+    // 500, 500 and 400 thousandths of a 10 pt em.
+    expect(layout.embedded?.glyphs.map((g) => g.x)).toEqual([0, 5, 10]);
+    expect(layout.width).toBeCloseTo(14, 9);
+  });
+
+  it('borrows a character no candidate has from the stand-in, at its metrics width plus tracking', () => {
+    const o = line('aZ', { tracking: 20 });
+    const layout = textLayout(o);
+    const z = layout.embedded!.glyphs[1];
+    expect(z).toMatchObject({ ch: 'Z', font: -1 });
+    expect(layout.font).toBe(chooseFont('Z', o.style).font);
+    const style = { ...o.style, underline: false };
+    expect(layout.width - z.x).toBeCloseTo(((advance(layout.font, style, 'Z') + 20) * 10) / 1000, 9);
+    expect(layout.lines[0].inkWidth).toBeCloseTo(layout.width, 9);
+    expect(fontsFor([o]).map((f) => f.key)).toEqual(['arimo-regular']);
+    expect(fontsFor([line('ab')])).toEqual([]);
+  });
+
+  it('draws the borrowed characters in one bundled font and reports ones no bundled font has', () => {
+    const o = line('a\u4e2dZ');
+    const layout = textLayout(o);
+    expect(layout.missing).toEqual(['\u4e2d']);
+    expect(layout.embedded!.glyphs.map((g) => g.font)).toEqual([0, -1, -1]);
+  });
+
+  it('takes a space from the first candidate that has one, else a gap of source.space', () => {
+    const withSpace = textLayout(line('a c'));
+    expect(withSpace.embedded?.glyphs[1]).toMatchObject({ ch: ' ', font: 0, gid: A.glyphs[' '][0] });
+    const none = textLayout(line('a c', { fonts: [embeddedFont(FONT_A, 'ab'), B] }));
+    expect(none.embedded?.glyphs[1]).toMatchObject({ ch: ' ', font: -2, gid: -1 });
+    // The gap is source.space (300) wide, with no tracking.
+    expect(none.embedded!.glyphs[2].x - none.embedded!.glyphs[1].x).toBeCloseTo(3, 9);
+  });
+
+  it('keeps the original ascent and line height when mixing', () => {
+    const layout = textLayout(line('abZ'));
+    expect(layout.ascent).toBeCloseTo(0.9 * 10, 9);
+    expect(layout.lineHeight).toBeCloseTo((0.9 + 0.2) * 10, 9);
+    expect(layout.height).toBeCloseTo(layout.lineHeight, 9);
+  });
+
+  it('is the stand-in layout exactly when no character comes from a candidate, or there are none', () => {
+    // A space that a candidate has does not make a glyphs line on its own.
+    for (const o of [line('ZZ'), line('ZZ', { fonts: [] }), line('  '), line(''), line('Z Z')]) {
+      expect(textLayout(o).embedded).toBeUndefined();
+    }
+    for (const o of [line('ZZ'), line('ZZ', { fonts: [] })]) {
+      const stand = textLayout(o);
+      const base = layoutText('ZZ', { ...o.style, underline: false }, null);
+      expect(stand.lines).toHaveLength(1);
+      expect(stand.width).toBeCloseTo(base.width, 9);
+      expect(stand.font).toBe(base.font);
+    }
+  });
+
+  it('a Type 3 candidate draws from its parts', () => {
+    const face: EmbeddedFont = { id: 'f'.repeat(32), name: 'Face', kind: 'type3', parts: [P1, P2], glyphs: { H: [1, 537.11, 0], e: [1, 537.11, 1] } };
+    const layout = textLayout(line('He', { fonts: [face] }));
+    expect(layout.embedded?.fonts).toEqual([
+      { id: P1, kind: 'type3' },
+      { id: P2, kind: 'type3' },
+    ]);
+    expect(layout.embedded?.glyphs.map((g) => [g.font, g.gid])).toEqual([[0, 1], [1, 1]]);
+    expect(layout.width).toBeCloseTo((2 * 537.11 * 10) / 1000, 9);
+  });
+
+  it('mixes all three kinds on one line with advances summed in order', () => {
+    const face: EmbeddedFont = { id: 'f'.repeat(32), name: 'Face', kind: 'type3', parts: [P1], glyphs: { H: [7, 600, 0] } };
+    const o = line('HaZ', { fonts: [A, face], tracking: 10 });
+    const layout = textLayout(o);
+    expect(layout.embedded?.glyphs.map((g) => g.font)).toEqual([0, 1, -1]);
+    expect(layout.embedded?.fonts).toEqual([{ id: P1, kind: 'type3' }, { id: FONT_A, kind: 'program' }]);
+    expect(layout.embedded?.glyphs.map((g) => g.x)).toEqual([0, (610 * 10) / 1000, (610 * 10) / 1000 + (510 * 10) / 1000]);
+  });
+});
+
 describe('fontsFor with edited lines', () => {
-  it('asks for the stand-in font only in stand-in mode', () => {
+  it('asks for the stand-in font only when a glyph is borrowed or the line is in stand-in mode', () => {
     expect(fontsFor([edited('Hello')])).toEqual([]);
     expect(fontsFor([edited('Hello Q')]).map((f) => f.key)).toEqual(['arimo-regular']);
+    expect(fontsFor([edited('QQ')]).map((f) => f.key)).toEqual(['arimo-regular']);
     expect(fontsFor([edited('Hello', { fonts: [] })]).map((f) => f.key)).toEqual(['arimo-regular']);
   });
 });

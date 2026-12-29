@@ -66,11 +66,12 @@ export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDoc
     const out = new Map<string, Font>();
     for (const obj of objects) {
       if (obj.type !== 'text' || !obj.source) continue;
-      const id = layoutOf(obj)?.embedded?.font;
-      if (id === undefined || out.has(id)) continue;
-      const font = fontFor(textFontsOf(), id, obj.page);
-      if (!font) throw new Error(`missing-font:${id}`);
-      out.set(id, font);
+      for (const { id, kind } of layoutOf(obj)?.embedded?.fonts ?? []) {
+        if (kind !== 'program' || out.has(id)) continue;
+        const font = fontFor(textFontsOf(), id, obj.page);
+        if (!font) throw new Error(`missing-font:${id}`);
+        out.set(id, font);
+      }
     }
     return out;
   }

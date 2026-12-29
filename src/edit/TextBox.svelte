@@ -55,7 +55,6 @@
   const source = $derived(obj.type === 'text' ? obj.source : undefined);
   /** The line is drawn in an embedded font of the document: its glyphs, from the session's outlines. */
   const glyphs = $derived(source ? layout.embedded : undefined);
-  const outlines = $derived(glyphs ? session.glyphOutlines(glyphs.font) : null);
   /** The sources of the page's edited lines: the text under them is masked, so it is never what a line overlaps. */
   const editedKeys = $derived(
     source ? new Set(session.edits.objects.flatMap((o) => (o.type === 'text' && o.page === obj.page && o.source ? [o.source.key] : []))) : null,
@@ -82,11 +81,12 @@
 
   // The glyphs of an edited line drawn in the document's font are loaded as the line needs them; until they are, they draw nothing.
   $effect(() => {
-    if (glyphs) session.requestGlyphs(glyphs.font, glyphs.glyphs.map((g) => g.gid), obj.page);
+    if (!glyphs) return;
+    glyphs.fonts.forEach((f, i) => session.requestGlyphs(f.id, glyphs.glyphs.filter((g) => g.font === i).map((g) => g.gid), obj.page));
   });
 
-  /** The outline of glyph `gid` of the line's font, or '' while it is loading (or has none, as a space). */
-  const outlineOf = (gid: number): string => (gid >= 0 ? (outlines?.get(gid) ?? '') : '');
+  /** The outline of glyph `g`, or '' while it is loading, has none (a space) or is borrowed (a stand-in glyph, drawn in a later task). */
+  const outlineOf = (g: { gid: number; font: number }): string => (g.font >= 0 ? (session.glyphOutlines(glyphs!.fonts[g.font].id).get(g.gid) ?? '') : '');
 
   type Piece = { text: string; width: number | null };
 
@@ -546,8 +546,8 @@
         <!-- The line in the document's own font: one path per glyph, the outlines the worker read from its font program, y flipped and scaled to the size. -->
         <svg class="glyphs" aria-hidden="true" focusable="false" width={layout.width * scale} height={layout.lineHeight * scale} viewBox="0 0 {layout.width} {layout.lineHeight}">
           {#each glyphs.glyphs as g, i (i)}
-            {#if outlineOf(g.gid)}
-              <path d={outlineOf(g.gid)} transform="translate({g.x} {layout.ascent}) scale({obj.style.size} {-obj.style.size})" fill="currentColor" />
+            {#if outlineOf(g)}
+              <path d={outlineOf(g)} transform="translate({g.x} {layout.ascent}) scale({obj.style.size} {-obj.style.size})" fill="currentColor" />
             {/if}
           {/each}
         </svg>

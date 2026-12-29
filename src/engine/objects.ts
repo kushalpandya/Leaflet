@@ -3,7 +3,7 @@
 // picture lists a save needs, and the strict parsers for objects, form values and edited-line sources.
 import { newDocId } from '../recents/address';
 import { FONT_MENU, fontFileUrl, fontKey } from '../text/fonts';
-import { drawableText, inputText, layoutText, verticalMetrics, type Layout, type TextStyle } from '../text/layout';
+import { advance, chooseFont, drawableText, inputText, layoutText, verticalMetrics, type Layout, type TextStyle } from '../text/layout';
 import { ITEM_MIN, normalizeRotation, REDACT_MIN } from './geometry';
 import { MARKUP_QUADS_MAX } from './markup';
 import { BUBBLE_PAD, LINE_MIN, THICKNESS_MAX, THICKNESS_MIN } from './shapes';
@@ -33,7 +33,7 @@ export type FontFile = { key: string; url: string };
 /** The width a comment's text is laid out at: the bubble's width less its padding on both sides. */
 const textWidth = (obj: CommentObject): number => obj.width - 2 * BUBBLE_PAD;
 
-/** The layout of a text box's or comment's text, the one entry point for screen and save. An edited line (a box with a source) is one line that never wraps, in the document's own font when a candidate covers every character, else in the stand-in font. */
+/** The layout of a text box's or comment's text, the one entry point for screen and save. An edited line (a box with a source) is one line that never wraps, drawn letter by letter in the document's own fonts, borrowing the stand-in font only for characters none has. */
 export function textLayout(obj: TextObject | CommentObject): Layout {
   const style: TextStyle = { ...obj.style, underline: obj.style.underline === true };
   if (obj.type === 'comment') return layoutText(obj.text, style, textWidth(obj));
@@ -41,30 +41,59 @@ export function textLayout(obj: TextObject | CommentObject): Layout {
   return sourceLayout(obj.text, { ...style, underline: false, align: 'left' }, obj.source);
 }
 
-/** An edited line's layout (see `textLayout`). */
+/** What lays one character of an edited line out: a candidate font's entry, a gap (a space no candidate has), or null (borrowed from the stand-in). */
+type Pick = { font: EmbeddedFont; entry: EmbeddedFont['glyphs'][string] } | 'gap' | null;
+
+/** The draw font of a candidate's glyph: a program's id, or the Type 3 part its entry names. */
+function drawFont(font: EmbeddedFont, entry: EmbeddedFont['glyphs'][string]): { id: string; kind: 'program' | 'type3' } {
+  if (font.kind === 'type3') return { id: font.parts![(entry as [number, number, number])[2]], kind: 'type3' };
+  return { id: font.id, kind: 'program' };
+}
+
+/**
+ * An edited line's layout (see `textLayout`). Each character comes from the first candidate font that has it (a space
+ * from the first that has a space glyph, else a gap of `source.space`); one no candidate has is borrowed from a bundled
+ * stand-in, at its metrics width plus tracking. Glyphs mode needs at least one non-space character from a candidate;
+ * otherwise the line is laid out in the stand-in alone.
+ */
 function sourceLayout(raw: string, style: TextStyle, source: TextSource): Layout {
-  // One character per code unit, so a line's `text` still indexes into the object's text.
+  // New lines become spaces one for one, so the line's `text` still indexes into the object's.
   const flat = raw.replace(/[\r\n]/g, ' ');
   const chars = [...drawableText(flat)];
   const size = style.size;
-  const covers = (f: EmbeddedFont) => chars.every((ch) => ch === ' ' || Object.hasOwn(f.glyphs, ch));
-  const font = source.fonts.find(covers);
   const above = source.ascent * size;
-  if (font) {
-    const glyphs: { gid: number; x: number; ch: string }[] = [];
+  const picks: Pick[] = chars.map((ch) => {
+    for (const font of source.fonts) if (Object.hasOwn(font.glyphs, ch)) return { font, entry: font.glyphs[ch] };
+    return ch === ' ' ? 'gap' : null;
+  });
+  if (chars.some((ch, i) => ch !== ' ' && picks[i] !== null)) {
+    const borrowed = chooseFont(chars.filter((_, i) => picks[i] === null).join(''), style);
+    const fonts: { id: string; kind: 'program' | 'type3' }[] = [];
+    const glyphs: { gid: number; x: number; ch: string; font: number }[] = [];
     let x = 0;
     let ink = 0;
-    for (const ch of chars) {
-      const entry = Object.hasOwn(font.glyphs, ch) ? font.glyphs[ch] : null;
-      if (ch === ' ') {
-        glyphs.push({ gid: entry ? entry[0] : -1, x, ch });
-        x += ((entry ? entry[1] : source.space) * size) / 1000;
-      } else {
-        glyphs.push({ gid: entry![0], x, ch });
-        x += ((entry![1] + source.tracking) * size) / 1000;
+    chars.forEach((ch, i) => {
+      const pick = picks[i];
+      if (pick === null) {
+        glyphs.push({ gid: -1, x, ch, font: -1 });
+        x += ((advance(borrowed.font, style, ch) + source.tracking) * size) / 1000;
         ink = x;
+      } else if (pick === 'gap') {
+        glyphs.push({ gid: -1, x, ch, font: -2 });
+        x += (source.space * size) / 1000;
+      } else {
+        const draw = drawFont(pick.font, pick.entry);
+        let index = fonts.findIndex((f) => f.id === draw.id && f.kind === draw.kind);
+        if (index < 0) index = fonts.push(draw) - 1;
+        glyphs.push({ gid: pick.entry[0], x, ch, font: index });
+        if (ch === ' ') {
+          x += (pick.entry[1] * size) / 1000;
+        } else {
+          x += ((pick.entry[1] + source.tracking) * size) / 1000;
+          ink = x;
+        }
       }
-    }
+    });
     const lineHeight = (source.ascent + source.descent) * size;
     return {
       lines: [{ text: raw, start: 0, x: 0, width: x, inkWidth: ink }],
@@ -72,10 +101,10 @@ function sourceLayout(raw: string, style: TextStyle, source: TextSource): Layout
       height: lineHeight,
       lineHeight,
       ascent: above,
-      font: style.font,
-      missing: [],
+      font: borrowed.font,
+      missing: borrowed.missing,
       underline: null,
-      embedded: { font: font.id, glyphs },
+      embedded: { fonts, glyphs },
     };
   }
   const base = layoutText(flat, style, null);
@@ -110,8 +139,8 @@ export function fontsFor(objects: PageObject[]): FontFile[] {
   for (const obj of objects) {
     if (obj.type !== 'text' && obj.type !== 'comment') continue;
     const layout = layoutOf(obj);
-    // An edited line drawn in the document's own font needs no bundled one.
-    if (!layout || layout.embedded) continue;
+    // An edited line drawn in the document's own fonts needs a bundled one only for letters it borrows.
+    if (!layout || (layout.embedded && !layout.embedded.glyphs.some((g) => g.font === -1))) continue;
     const key = fontKey(layout.font, obj.style);
     if (!files.has(key)) files.set(key, { key, url: fontFileUrl(layout.font, obj.style) });
   }
@@ -331,7 +360,8 @@ function parseEmbeddedFont(value: unknown): EmbeddedFont | null {
  * The source of an edited line read from untrusted data (stored edits, another tab), or null when anything is out of
  * range: key 1 to 64 characters, text at most 10,000, a box of finite ordered numbers within `ITEM_LIMIT`, a colour, 1 to
  * 2,000 targets, ascent and descent in 0 to 2 with a positive sum, a known anchor and point, at most 8 fonts of at most
- * 4,096 glyphs each (program fonts, or Type 3 faces with 1 to 16 parts and three-element glyphs), space 0 to 2,000, tracking -500 to 500 and a boolean `standIn`. Unknown fields are dropped.
+ * 4,096 glyphs each (see `parseEmbeddedFont`), space 0 to 2,000, tracking -500 to 500 and a boolean `standIn`. Unknown
+ * fields are dropped.
  */
 export function parseSource(value: unknown): TextSource | null {
   if (!isRecord(value)) return null;
