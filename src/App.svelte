@@ -4,7 +4,7 @@
   import { onMount, tick } from 'svelte';
   import { startRouter } from './app/router';
   import { session } from './app/session.svelte';
-  import { addImageFile, armMarkup, armTool, deselect, endEditing, forgetMissing, nudge, objectById, redo, removeSelected, rotateBy, toggleUnderline, undo } from './edit/actions';
+  import { addImageFile, armMarkup, armTool, deselect, endEditing, forgetMissing, nudge, objectById, redo, removeSelected, resetToOriginal, rotateBy, toggleUnderline, undo } from './edit/actions';
   import { copyButton, installClipboard, keyCopy, pasteButton, preparePicture } from './edit/copypaste';
   import { canCopy } from './edit/clipboard';
   import { editor } from './edit/editor.svelte';
@@ -19,6 +19,7 @@
   import Notice from './ui/Notice.svelte';
   import PasswordDialog from './ui/PasswordDialog.svelte';
   import PwaStatus from './ui/PwaStatus.svelte';
+  import ResetWarning from './ui/ResetWarning.svelte';
   import SaveWarning from './ui/SaveWarning.svelte';
   import Viewer from './viewer/Viewer.svelte';
 
@@ -53,6 +54,20 @@
     warning = null;
     await tick();
     document.querySelector<HTMLElement>('.editor-bar .save')?.focus();
+  }
+
+  /** The Reset to original dialog is open. */
+  let resetting = $state(false);
+
+  // Leaving the document (Back, Forward) closes it.
+  $effect(() => {
+    if (!viewing) resetting = false;
+  });
+
+  async function closeReset() {
+    resetting = false;
+    await tick();
+    document.querySelector<HTMLElement>('.editor-bar .reset')?.focus();
   }
 
   /** The file picker couldn't open at all (the system picker failed and so did the file input): shown on the landing page, or as a notice over a document. */
@@ -259,6 +274,10 @@
       saving={session.saving || session.newerEdits}
       bind:zoom
       onsave={() => save()}
+      canReset={session.canReset}
+      onreset={() => {
+        if (session.canReset) resetting = true;
+      }}
       hasFields={session.fields.length > 0}
       onsaveflattened={() => save(true)}
       onfit={() => viewer?.fitWidth()}
@@ -377,6 +396,15 @@
         void closeWarning();
       }}
       oncancel={() => void closeWarning()}
+    />
+  {/if}
+  {#if resetting}
+    <ResetWarning
+      onconfirm={() => {
+        resetToOriginal();
+        void closeReset();
+      }}
+      oncancel={() => void closeReset()}
     />
   {/if}
   {#if current.kind === 'password'}

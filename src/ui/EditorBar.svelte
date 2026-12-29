@@ -18,6 +18,10 @@
     saving: boolean;
     zoom: number;
     onsave: () => void;
+    /** The document has unsaved changes and this tab may edit it: Reset to original has something to do. */
+    canReset?: boolean;
+    /** Reset to original was pressed (the app asks first). */
+    onreset?: () => void;
     /** The open document has fillable fields: Save options offers a flattened copy. */
     hasFields?: boolean;
     /** Save and flatten form was picked. */
@@ -58,6 +62,8 @@
     saving,
     zoom = $bindable(1),
     onsave,
+    canReset = false,
+    onreset = () => {},
     hasFields = false,
     onsaveflattened = () => {},
     onfit,
@@ -282,6 +288,21 @@
   </div>
 
   <ZoomMenu bind:zoom {onfit} />
+
+  <!-- Takes the document back to how it was last saved; the app asks first. -->
+  <button
+    type="button"
+    class="icon reset"
+    aria-label={copy.resetButton}
+    title={copy.resetButton}
+    aria-disabled={!canReset}
+    onclick={() => canReset && onreset()}
+  >
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+      <path d="M9 4.5 4.5 9 9 13.5" />
+      <path d="M5 9h8.5a5.5 5.5 0 0 1 0 11H10" />
+    </svg>
+  </button>
 
   <div class="save-group">
     <button

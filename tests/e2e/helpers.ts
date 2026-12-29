@@ -135,6 +135,10 @@ export type StoredEdits = {
   fields?: { name: string; value: string }[];
   dirty: boolean;
   at: number;
+  /** The document as last saved, kept while the edits are unsaved (Reset to original goes back to it). */
+  saved?: { objects: unknown[]; fields?: unknown[] };
+  /** The lowest edits level that can edit the row without losing anything. */
+  needs?: number;
 };
 
 /**

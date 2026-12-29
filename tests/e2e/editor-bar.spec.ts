@@ -281,13 +281,16 @@ test('phone tab order walks the header and the bottom tools, with no stop of the
   await page.setViewportSize({ width: 390, height: 844 });
   await openFixture(page, 'plain.pdf');
   await page.getByRole('button', { name: 'Back to start' }).focus();
-  // The tools come before the zoom menu and Save in the page, as on wide screens.
+  // The tools come before the zoom menu, Reset and Save in the page, as on wide screens.
   for (const name of ['Undo', 'Redo', 'Cut', 'Copy', 'Paste', 'Select', 'Text', 'Edit text', 'Image', 'Shapes', 'Pen', 'Highlighter', 'Markup', 'Comment', 'Redact']) {
     await page.keyboard.press('Tab');
     await expect(page.getByRole('button', { name, exact: true }), name).toBeFocused();
   }
   await page.keyboard.press('Tab');
   await expect(zoomButton(page)).toBeFocused();
+  await page.keyboard.press('Tab');
+  // Reset is disabled but still a Tab stop (aria-disabled), as Undo and Redo are.
+  await expect(page.getByRole('button', { name: 'Reset to original', exact: true })).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeFocused();
 });
@@ -413,12 +416,12 @@ const buttonNames = (page: Page) =>
     .getByRole('button')
     .evaluateAll((els) => els.map((el) => el.getAttribute('aria-label') ?? el.textContent!.trim()));
 
-test('wide screens: Back, name, tools, then the zoom menu directly before Save, in the page and on screen', async ({ page }) => {
+test('wide screens: Back, name, tools, then the zoom menu and Reset directly before Save, in the page and on screen', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await openFixture(page, 'plain.pdf');
   const bar = page.getByRole('toolbar', { name: 'Document toolbar' });
   await expect(bar.getByRole('button', { name: 'Save' })).toBeVisible();
-  const expected = ['Back to start', 'Undo', 'Redo', 'Cut', 'Copy', 'Paste', 'Select', 'Text', 'Edit text', 'Image', 'Shapes', 'Pen', 'Highlighter', 'Markup', 'Comment', 'Redact', 'Zoom', 'Save'];
+  const expected = ['Back to start', 'Undo', 'Redo', 'Cut', 'Copy', 'Paste', 'Select', 'Text', 'Edit text', 'Image', 'Shapes', 'Pen', 'Highlighter', 'Markup', 'Comment', 'Redact', 'Zoom', 'Reset to original', 'Save'];
   // The zoom menu's name carries the percentage.
   expect((await buttonNames(page)).map((n) => n.replace(/^Zoom, \d+%$/, 'Zoom'))).toEqual(expected);
   // The same left to right on screen, with the file name after Back to start and before the tools.
@@ -430,21 +433,23 @@ test('wide screens: Back, name, tools, then the zoom menu directly before Save, 
   // One row: every button sits on the same line.
   const tops = await bar.getByRole('button').evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)));
   expect(new Set(tops).size).toBeLessThanOrEqual(2);
-  // The zoom menu ends right where Save begins (a gap, not other controls).
+  // The zoom menu, then Reset, then Save, close together (a gap, not other controls).
   const zoom = (await zoomButton(page).boundingBox())!;
+  const reset = (await bar.getByRole('button', { name: 'Reset to original' }).boundingBox())!;
   const save = (await bar.getByRole('button', { name: 'Save' }).boundingBox())!;
-  expect(save.x - (zoom.x + zoom.width)).toBeLessThan(40);
+  expect(reset.x - (zoom.x + zoom.width)).toBeLessThan(40);
+  expect(save.x - (reset.x + reset.width)).toBeLessThan(40);
 });
 
 for (const [width, height] of [[375, 667], [360, 640]]) {
-  test(`phones at ${width} px: the slim header holds Back, the name, the zoom menu and Save; the bottom row the tools`, async ({ page }) => {
+  test(`phones at ${width} px: the slim header holds Back, the name, the zoom menu, Reset and Save; the bottom row the tools`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await openFixture(page, 'plain.pdf');
     const bar = page.getByRole('toolbar', { name: 'Document toolbar' });
     const tools = bar.locator('.tools');
     await expect(tools).toBeVisible();
 
-    const header = ['Back to start', zoomButton(page), 'Save'];
+    const header = ['Back to start', zoomButton(page), 'Reset to original', 'Save'];
     let previousRight = 0;
     for (const entry of header) {
       const name = typeof entry === 'string' ? entry : 'Zoom';
