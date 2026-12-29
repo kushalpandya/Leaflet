@@ -3,7 +3,7 @@ import { test, expect, type Page, type TestInfo } from '@playwright/test';
 import { PDFDocument } from 'mupdf';
 import { openPdf } from '../../src/engine/document';
 import type { PageObject, PageRuns, TextObject, TextRun } from '../../src/engine/types';
-import { captureSaves, openFixture, savedBytes } from './helpers';
+import { captureSaves, openFixture, savedBytes, zoomButton } from './helpers';
 
 // Edit text: click a line of the page's own text and change it in place. edit.pdf's page 1 has an amount column
 // right aligned at 500 pt (`1,250.00`, `980.50`, `12.75`), a decimal pair (`3.5` over `14.25`), `Total due` and more, in
@@ -393,10 +393,13 @@ test('the outline follows the page under a still mouse when the viewer scrolls a
 
   // Zooming moves the run under the still mouse: the outline is the run that is there now (or none).
   const before = (await hover.boundingBox())!;
-  // By keyboard: a click would move the mouse to the button.
-  const zoom = async (name: string) => {
-    await page.getByRole('button', { name }).focus();
+  // By keyboard: a click would move the mouse to the button. ArrowDown opens the menu on Zoom in; one more reaches Zoom out.
+  const zoom = async (item: 'Zoom in' | 'Zoom out') => {
+    await zoomButton(page).focus();
+    await page.keyboard.press('ArrowDown');
+    if (item === 'Zoom out') await page.keyboard.press('ArrowDown');
     await page.keyboard.press('Enter');
+    await page.keyboard.press('Escape');
   };
   await zoom('Zoom in');
   await expect.poll(follows).toBe(true);

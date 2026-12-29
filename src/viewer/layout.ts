@@ -11,6 +11,8 @@ export type PageBox = { index: number; top: number; left: number; width: number;
 export const ZOOM_MIN = 0.25;
 export const ZOOM_MAX = 4;
 export const ZOOM_STEPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
+/** The zoom menu's presets, a subset of the steps. */
+export const ZOOM_PRESETS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
 export function clampZoom(zoom: number): number {
   return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom));

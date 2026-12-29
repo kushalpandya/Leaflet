@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { test, expect, type Browser, type Page, type TestInfo } from '@playwright/test';
 import type { CommentObject, PageObject } from '../../src/engine/types';
-import { captureSaves, openBytes, openFixture, savedBytes } from './helpers';
+import { captureSaves, openBytes, openFixture, savedBytes, zoomBy } from './helpers';
 
 // Comment bubbles: a text box with a bubble and an aimable tail. The model is read through the test hook
 // (positions in points); every change goes through the UI. plain.pdf is a single US Letter page. Points are chosen to be on screen at every viewport.
@@ -232,7 +232,7 @@ test('the tip stays on the page when dragged past its edge', async ({ page }, in
   test.skip(isTouch(info), 'drags with a mouse');
   await openDoc(page);
   // Zoomed out, so the pointer can go past the page's edge without leaving the window.
-  for (let i = 0; i < 3; i++) await button(page, 'Zoom out').click();
+  for (let i = 0; i < 3; i++) await zoomBy(page, 'Zoom out');
   const { width } = await pageSize(page);
   await addComment(page, { x: 300, y: 150 }, 'Edge', info);
   await page.keyboard.press('Escape');

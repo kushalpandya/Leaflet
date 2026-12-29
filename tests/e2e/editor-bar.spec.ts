@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { test, expect, type Page } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
-import { dropFixture, leaveDrag, openFixture } from './helpers';
+import { ZOOM_STEPS } from '../../src/viewer/layout';
+import { dropFixture, leaveDrag, openFixture, zoomBy, zoomButton, zoomPercent } from './helpers';
 
 /**
  * Records the `op` of every request the page sends to the engine worker in `window.__engineOps`.
@@ -31,7 +32,7 @@ test('open document shows the editor bar', async ({ page }) => {
   await expect(bar.getByText('plain.pdf')).toBeVisible();
   await expect(bar.getByRole('button', { name: 'Select', pressed: true })).toBeVisible();
   await expect(bar.getByRole('button', { name: 'Save' })).toBeEnabled();
-  await expect(bar.getByRole('button', { name: 'Zoom in' })).toBeVisible();
+  await expect(zoomButton(page)).toBeVisible();
   await expect(page.getByRole('heading', { level: 1 })).toHaveCount(0); // landing gone
 });
 
@@ -73,17 +74,154 @@ test('dropping a PDF on an open document replaces it', async ({ page }) => {
   await expect(page.locator('[data-page]')).toHaveCount(2);
 });
 
-test('focus stays on Zoom in when it reaches the maximum', async ({ page }) => {
+test('zoom menu button shows the percentage', async ({ page }) => {
   await openFixture(page, 'plain.pdf');
-  const zoomIn = page.getByRole('button', { name: 'Zoom in' });
-  await zoomIn.focus();
+  const button = zoomButton(page);
+  await expect(button).toBeVisible();
+  await expect(button).toHaveAttribute('aria-label', /^Zoom, \d+%$/);
+  await expect(button).toHaveAttribute('aria-haspopup', 'menu');
+  const percent = await zoomPercent(page);
+  await expect(button).toContainText(`${percent}%`);
+  // The percentage is always visible, phones included.
+  const label = (await button.getByText(`${percent}%`).boundingBox())!;
+  expect(label.width).toBeGreaterThan(20);
+  const box = (await button.boundingBox())!;
+  expect(box.height).toBeGreaterThanOrEqual(43.9);
+  expect(box.width).toBeGreaterThanOrEqual(43.9);
+});
+
+test('zoom menu steps and stays open', async ({ page }) => {
+  await openFixture(page, 'plain.pdf');
+  await zoomBy(page, '100%');
+  const start = ZOOM_STEPS.indexOf(1);
+  await zoomButton(page).click();
+  const menu = page.getByRole('menu', { name: 'Zoom' });
+  await expect(menu).toBeVisible();
+  await menu.getByRole('menuitem', { name: 'Zoom in', exact: true }).click();
+  await menu.getByRole('menuitem', { name: 'Zoom in', exact: true }).click();
+  await expect(menu).toBeVisible();
+  await expect(zoomButton(page)).toHaveAttribute('aria-label', `Zoom, ${ZOOM_STEPS[start + 2] * 100}%`);
+  await menu.getByRole('menuitem', { name: 'Zoom out', exact: true }).click();
+  await expect(menu).toBeVisible();
+  await expect(zoomButton(page)).toHaveAttribute('aria-label', `Zoom, ${ZOOM_STEPS[start + 1] * 100}%`);
+});
+
+test('zoom changes are announced by a live region outside the button', async ({ page }) => {
+  await openFixture(page, 'plain.pdf');
+  await zoomBy(page, '100%');
+  const status = page.locator('.zoom-status');
+  await expect(status).toHaveAttribute('role', 'status');
+  await expect(status).toHaveAttribute('aria-live', 'polite');
+  await expect(status).toHaveText('100%');
+  // Not inside the button, whose own name is read once, as focus arrives.
+  await expect(zoomButton(page).locator('.zoom-status')).toHaveCount(0);
+  await zoomButton(page).click();
+  await page.getByRole('menu', { name: 'Zoom' }).getByRole('menuitem', { name: 'Zoom in', exact: true }).click();
+  await expect(status).toHaveText(`${ZOOM_STEPS[ZOOM_STEPS.indexOf(1) + 1] * 100}%`);
+  // The status is visually hidden: it takes no room in the bar.
+  const box = (await status.boundingBox())!;
+  expect(box.width).toBeLessThanOrEqual(2);
+  expect(box.height).toBeLessThanOrEqual(2);
+});
+
+test('zoom presets are radio items and close the menu', async ({ page }) => {
+  await openFixture(page, 'plain.pdf');
+  await zoomButton(page).click();
+  const menu = page.getByRole('menu', { name: 'Zoom' });
+  const presets = menu.getByRole('menuitemradio');
+  await expect(presets).toHaveCount(6);
+  expect(await presets.evaluateAll((els) => els.map((el) => el.textContent!.trim()))).toEqual(['50%', '75%', '100%', '125%', '150%', '200%']);
+  await menu.getByRole('menuitemradio', { name: '150%', exact: true }).click();
+  await expect(menu).toBeHidden();
+  await expect(zoomButton(page)).toHaveAttribute('aria-label', 'Zoom, 150%');
+  await zoomButton(page).click();
+  await expect(menu.getByRole('menuitemradio', { name: '150%', exact: true })).toHaveAttribute('aria-checked', 'true');
+  await expect(menu.locator('[aria-checked="true"]')).toHaveCount(1);
+});
+
+test('Fit width closes the menu and goes back to the fitted percentage', async ({ page }) => {
+  await openFixture(page, 'plain.pdf');
+  await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
+  const menu = page.getByRole('menu', { name: 'Zoom' });
+  const fit = async () => {
+    await zoomButton(page).click();
+    await menu.getByRole('menuitem', { name: 'Fit width', exact: true }).click();
+    await expect(menu).toBeHidden();
+    return zoomPercent(page);
+  };
+  const fitted = await fit();
+  await zoomBy(page, fitted === 50 ? '200%' : '50%');
+  expect(await zoomPercent(page)).not.toBe(fitted);
+  await zoomButton(page).click();
+  await menu.getByRole('menuitem', { name: 'Fit width', exact: true }).click();
+  await expect(menu).toBeHidden();
+  await expect(zoomButton(page)).toHaveAttribute('aria-label', `Zoom, ${fitted}%`);
+});
+
+test('Zoom in is disabled at 400% and Zoom out at 25%', async ({ page }, testInfo) => {
+  test.skip(!!testInfo.project.use.isMobile || testInfo.project.name === 'ipad', 'no keyboard on touch devices');
+  await openFixture(page, 'plain.pdf');
+  const button = zoomButton(page);
+  const menu = page.getByRole('menu', { name: 'Zoom' });
+  const zoomIn = menu.getByRole('menuitem', { name: 'Zoom in', exact: true });
+  await button.focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(zoomIn).toBeFocused();
   for (let i = 0; i < 12; i++) await page.keyboard.press('Enter');
-  await expect(page.locator('output')).toHaveText('400%');
+  await expect(button).toHaveAttribute('aria-label', 'Zoom, 400%');
   await expect(zoomIn).toHaveAttribute('aria-disabled', 'true');
   await expect(zoomIn).toBeFocused();
-  // Pressing again at the limit changes nothing.
+  // Pressing again at the limit changes nothing, and the menu stays open.
   await page.keyboard.press('Enter');
-  await expect(page.locator('output')).toHaveText('400%');
+  await expect(button).toHaveAttribute('aria-label', 'Zoom, 400%');
+  await expect(menu).toBeVisible();
+  await expect(zoomIn).toBeFocused();
+  // The other limit.
+  const zoomOut = menu.getByRole('menuitem', { name: 'Zoom out', exact: true });
+  await zoomOut.focus();
+  for (let i = 0; i < 12; i++) await page.keyboard.press('Enter');
+  await expect(button).toHaveAttribute('aria-label', 'Zoom, 25%');
+  await expect(zoomOut).toHaveAttribute('aria-disabled', 'true');
+  await expect(zoomIn).not.toHaveAttribute('aria-disabled', 'true');
+  await page.keyboard.press('Enter');
+  await expect(button).toHaveAttribute('aria-label', 'Zoom, 25%');
+  await expect(zoomOut).toBeFocused();
+});
+
+test('zoom menu keyboard', async ({ page }, testInfo) => {
+  test.skip(!!testInfo.project.use.isMobile || testInfo.project.name === 'ipad', 'no keyboard on touch devices');
+  await openFixture(page, 'plain.pdf');
+  const button = zoomButton(page);
+  const menu = page.getByRole('menu', { name: 'Zoom' });
+  const items = menu.getByRole('menuitem');
+  const radios = menu.getByRole('menuitemradio');
+  await button.focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(items.nth(0)).toBeFocused();
+  await expect(items.nth(0)).toHaveAccessibleName('Zoom in');
+  // The separator is skipped: Fit width is followed by the first preset.
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await expect(items.nth(2)).toBeFocused();
+  await expect(menu.getByRole('separator')).toHaveCount(1);
+  await page.keyboard.press('ArrowDown');
+  await expect(radios.nth(0)).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(items.nth(2)).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(radios.nth(5)).toBeFocused();
+  await page.keyboard.press('Home');
+  await expect(items.nth(0)).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(radios.nth(5)).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  await expect(button).toBeFocused();
+  // ArrowUp opens it too; Tab closes it.
+  await page.keyboard.press('ArrowUp');
+  await expect(menu).toBeVisible();
+  await page.keyboard.press('Tab');
+  await expect(menu).toBeHidden();
 });
 
 test('dragging over an open document shows the drop overlay', async ({ page }) => {
@@ -143,16 +281,21 @@ test('phone tab order walks the header and the bottom tools, with no stop of the
   await page.setViewportSize({ width: 390, height: 844 });
   await openFixture(page, 'plain.pdf');
   await page.getByRole('button', { name: 'Back to start' }).focus();
-  // The tools come before the zoom group and Save in the page, as on wide screens.
-  for (const name of ['Undo', 'Redo', 'Cut', 'Copy', 'Paste', 'Select', 'Text', 'Edit text', 'Image', 'Shapes', 'Pen', 'Highlighter', 'Markup', 'Comment', 'Redact', 'Zoom out', 'Zoom in', 'Fit width', 'Save']) {
+  // The tools come before the zoom menu and Save in the page, as on wide screens.
+  for (const name of ['Undo', 'Redo', 'Cut', 'Copy', 'Paste', 'Select', 'Text', 'Edit text', 'Image', 'Shapes', 'Pen', 'Highlighter', 'Markup', 'Comment', 'Redact']) {
     await page.keyboard.press('Tab');
     await expect(page.getByRole('button', { name, exact: true }), name).toBeFocused();
   }
+  await page.keyboard.press('Tab');
+  await expect(zoomButton(page)).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeFocused();
 });
 
 /** Renders CSS colours through a canvas, so any syntax the browser computes (rgb, color(), color-mix) reads as sRGB. */
-async function hoverColours(page: Page, name: string) {
-  const button = page.getByRole('toolbar', { name: 'Document toolbar' }).getByRole('button', { name, exact: true });
+async function hoverColours(page: Page, name: string | RegExp) {
+  const bar = page.getByRole('toolbar', { name: 'Document toolbar' });
+  const button = typeof name === 'string' ? bar.getByRole('button', { name, exact: true }) : bar.getByRole('button', { name });
   await button.hover();
   // Let any background transition finish.
   await page.waitForTimeout(250);
@@ -178,8 +321,7 @@ async function hoverColours(page: Page, name: string) {
       const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
       return (hi + 0.05) / (lo + 0.05);
     };
-    // What the button sits on: every ancestor's background up to the bar, outermost painted first
-    // (Zoom in sits on the zoom group's --bg, not the bar's --surface).
+    // What the button sits on: every ancestor's background up to the bar, outermost painted first.
     const under: string[] = [];
     for (let node = el.parentElement; node; node = node.parentElement) {
       under.unshift(getComputedStyle(node).backgroundColor);
@@ -215,11 +357,11 @@ for (const scheme of ['light', 'dark'] as const) {
     test('other buttons show a visible hover', async ({ page }, testInfo) => {
       test.skip(!!testInfo.project.use.isMobile || testInfo.project.name === 'ipad', 'no hover on touch devices');
       await openFixture(page, 'plain.pdf');
-      for (const name of ['Zoom in', 'Back to start', 'Save']) {
+      for (const name of [/^Zoom, \d+%$/, 'Back to start', 'Save']) {
         const hover = await hoverColours(page, name);
         // A tint you can actually see: at least a 1.12:1 step from what it sits on.
-        expect(hover.tint, name).toBeGreaterThanOrEqual(1.12);
-        expect(hover.iconContrast, name).toBeGreaterThanOrEqual(3);
+        expect(hover.tint, String(name)).toBeGreaterThanOrEqual(1.12);
+        expect(hover.iconContrast, String(name)).toBeGreaterThanOrEqual(3);
       }
     });
   });
@@ -271,13 +413,14 @@ const buttonNames = (page: Page) =>
     .getByRole('button')
     .evaluateAll((els) => els.map((el) => el.getAttribute('aria-label') ?? el.textContent!.trim()));
 
-test('wide screens: Back, name, tools, then zoom directly before Save, in the page and on screen', async ({ page }) => {
+test('wide screens: Back, name, tools, then the zoom menu directly before Save, in the page and on screen', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await openFixture(page, 'plain.pdf');
   const bar = page.getByRole('toolbar', { name: 'Document toolbar' });
   await expect(bar.getByRole('button', { name: 'Save' })).toBeVisible();
-  const expected = ['Back to start', 'Undo', 'Redo', 'Cut', 'Copy', 'Paste', 'Select', 'Text', 'Edit text', 'Image', 'Shapes', 'Pen', 'Highlighter', 'Markup', 'Comment', 'Redact', 'Zoom out', 'Zoom in', 'Fit width', 'Save'];
-  expect(await buttonNames(page)).toEqual(expected);
+  const expected = ['Back to start', 'Undo', 'Redo', 'Cut', 'Copy', 'Paste', 'Select', 'Text', 'Edit text', 'Image', 'Shapes', 'Pen', 'Highlighter', 'Markup', 'Comment', 'Redact', 'Zoom', 'Save'];
+  // The zoom menu's name carries the percentage.
+  expect((await buttonNames(page)).map((n) => n.replace(/^Zoom, \d+%$/, 'Zoom'))).toEqual(expected);
   // The same left to right on screen, with the file name after Back to start and before the tools.
   const lefts = await bar.getByRole('button').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().left));
   expect(lefts).toEqual([...lefts].sort((a, b) => a - b));
@@ -287,24 +430,26 @@ test('wide screens: Back, name, tools, then zoom directly before Save, in the pa
   // One row: every button sits on the same line.
   const tops = await bar.getByRole('button').evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)));
   expect(new Set(tops).size).toBeLessThanOrEqual(2);
-  // The zoom group ends right where Save begins (a gap, not other controls).
-  const fit = (await bar.getByRole('button', { name: 'Fit width' }).boundingBox())!;
+  // The zoom menu ends right where Save begins (a gap, not other controls).
+  const zoom = (await zoomButton(page).boundingBox())!;
   const save = (await bar.getByRole('button', { name: 'Save' }).boundingBox())!;
-  expect(save.x - (fit.x + fit.width)).toBeLessThan(40);
+  expect(save.x - (zoom.x + zoom.width)).toBeLessThan(40);
 });
 
 for (const [width, height] of [[375, 667], [360, 640]]) {
-  test(`phones at ${width} px: the slim header holds Back, the name, the zoom buttons and Save; the bottom row the tools`, async ({ page }) => {
+  test(`phones at ${width} px: the slim header holds Back, the name, the zoom menu and Save; the bottom row the tools`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await openFixture(page, 'plain.pdf');
     const bar = page.getByRole('toolbar', { name: 'Document toolbar' });
     const tools = bar.locator('.tools');
     await expect(tools).toBeVisible();
 
-    const header = ['Back to start', 'Zoom out', 'Zoom in', 'Fit width', 'Save'];
+    const header = ['Back to start', zoomButton(page), 'Save'];
     let previousRight = 0;
-    for (const name of header) {
-      const box = (await bar.getByRole('button', { name, exact: true }).boundingBox())!;
+    for (const entry of header) {
+      const name = typeof entry === 'string' ? entry : 'Zoom';
+      const button = typeof entry === 'string' ? bar.getByRole('button', { name: entry, exact: true }) : entry;
+      const box = (await button.boundingBox())!;
       expect(box.width, name).toBeGreaterThanOrEqual(43.9);
       expect(box.height, name).toBeGreaterThanOrEqual(43.9);
       expect(box.y + box.height, name).toBeLessThan(100);
@@ -317,12 +462,8 @@ for (const [width, height] of [[375, 667], [360, 640]]) {
     const nameBox = (await name.boundingBox())!;
     expect(nameBox.width).toBeGreaterThanOrEqual(40);
     expect(await name.evaluate((el) => getComputedStyle(el).textOverflow)).toBe('ellipsis');
-    // The percentage is announced but takes no room.
-    const percent = bar.locator('output');
-    await expect(percent).toHaveText(/^\d+%$/);
-    const small = (await percent.boundingBox())!;
-    expect(small.width).toBeLessThanOrEqual(1);
-    expect(await percent.getAttribute('aria-live')).toBe('polite');
+    // The percentage is always visible: it is the zoom menu's label.
+    await expect(zoomButton(page)).toContainText(/\d+%/);
 
     // The bottom row: the fifteen tools, each a full 44 px target, scrolling sideways (the page itself never does).
     expect(await tools.getByRole('button').evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')))).toEqual([
@@ -392,20 +533,17 @@ test('the bottom row scrolls sideways when it holds more than fits, and focus sc
   expect(await tools.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
 });
 
-test('the zoom buttons change the zoom on wide and on phone layouts', async ({ page }) => {
+test('the zoom menu changes the zoom on wide and on phone layouts', async ({ page }) => {
   for (const [width, height] of [[1280, 800], [390, 844]]) {
     await page.setViewportSize({ width, height });
     await page.goto('/');
     await openFixture(page, 'plain.pdf');
-    const bar = page.getByRole('toolbar', { name: 'Document toolbar' });
-    const percent = bar.locator('output');
-    await expect(percent).toHaveText(/^\d+%$/);
-    const level = async () => Number.parseInt((await percent.textContent())!, 10);
-    const start = await level();
-    await bar.getByRole('button', { name: 'Zoom in' }).click();
-    await expect.poll(level).toBeGreaterThan(start);
-    await bar.getByRole('button', { name: 'Zoom out' }).click();
-    await bar.getByRole('button', { name: 'Zoom out' }).click();
-    await expect.poll(level).toBeLessThan(start);
+    await expect(zoomButton(page)).toBeVisible();
+    await zoomBy(page, '100%');
+    await zoomBy(page, 'Zoom in');
+    await expect.poll(() => zoomPercent(page)).toBeGreaterThan(100);
+    await zoomBy(page, 'Zoom out');
+    await zoomBy(page, 'Zoom out');
+    await expect.poll(() => zoomPercent(page)).toBeLessThan(100);
   }
 });

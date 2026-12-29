@@ -3,7 +3,7 @@ import { test, expect, type Locator, type Page, type TestInfo } from '@playwrigh
 import { PDFDocument } from 'mupdf';
 import type { TextObject } from '../../src/engine/types';
 import { layoutText } from '../../src/text/layout';
-import { captureSaves, expectUnclipped, openFixture, savedBytes, storedRecentIds } from './helpers';
+import { captureSaves, expectUnclipped, openFixture, savedBytes, storedRecentIds, zoomBy } from './helpers';
 
 // Reading the model (positions in points) goes through the test-only hook; every action is the UI.
 test.beforeEach(async ({ page }) => {
@@ -504,13 +504,13 @@ test('the bar follows its box when zooming and when scrolling', async ({ page },
       .toBeLessThanOrEqual(1);
   await attached();
   const before = await boxRect(page);
-  await page.getByRole('button', { name: 'Zoom in' }).click();
+  await zoomBy(page, 'Zoom in');
   await expect.poll(async () => (await boxRect(page)).width).toBeGreaterThan(before.width + 1);
   await expect(row(page)).toBeVisible();
   await attached();
   await viewerOf(page).evaluate((el) => (el.scrollTop += 100));
   await attached();
-  await page.getByRole('button', { name: 'Zoom out' }).click();
+  await zoomBy(page, 'Zoom out');
   await attached();
 });
 

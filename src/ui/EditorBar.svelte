@@ -9,7 +9,7 @@
   import type { MarkupKind, RedactKind } from '../engine/types';
   import { isApple } from '../landing/shortcut';
   import SaveMenu from './SaveMenu.svelte';
-  import { ZOOM_MAX, ZOOM_MIN, zoomInStep, zoomOutStep } from '../viewer/layout';
+  import ZoomMenu from '../viewer/ZoomMenu.svelte';
 
   type Props = {
     /** The open file's name. */
@@ -85,12 +85,6 @@
   const canRedo = $derived(redoable && !readOnly);
   const apple = isApple(navigator.platform);
 
-  // Gestures can leave the zoom between steps, so round for display.
-  const percent = $derived(`${Math.round(zoom * 100)}%`);
-  // aria-disabled rather than disabled, so a button reaching its limit keeps keyboard focus.
-  const atMin = $derived(zoom <= ZOOM_MIN + 1e-6);
-  const atMax = $derived(zoom >= ZOOM_MAX - 1e-6);
-
   /** A mouse press on Cut, Copy or Paste leaves focus on the selected object, so the keys and the selection stay as they were. */
   function keepFocus(e: PointerEvent) {
     if (e.pointerType === 'mouse') e.preventDefault();
@@ -103,8 +97,8 @@
 </script>
 
 <!--
-  One toolbar. Wide screens: a single row across the top, the zoom group and Save at its end. Narrow
-  screens: the close button, file name, zoom group and Save stay on top, and the tools move to a bar
+  One toolbar. Wide screens: a single row across the top, the zoom menu and Save at its end. Narrow
+  screens: the close button, file name, zoom menu and Save stay on top, and the tools move to a bar
   fixed to the bottom of the window.
 -->
 <div class={['editor-bar', { 'has-fields': hasFields }]} role="toolbar" aria-label={copy.editorBarLabel}>
@@ -287,38 +281,7 @@
     </div>
   </div>
 
-  <div class="group zoom" role="group" aria-label={copy.zoomLevel}>
-    <button
-      type="button"
-      class="icon"
-      aria-label={copy.zoomOut}
-      title={copy.zoomOut}
-      aria-disabled={atMin}
-      onclick={() => !atMin && (zoom = zoomOutStep(zoom))}
-    >
-      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
-        <path d="M3 8h10" />
-      </svg>
-    </button>
-    <output class="percent" aria-live="polite">{percent}</output>
-    <button
-      type="button"
-      class="icon"
-      aria-label={copy.zoomIn}
-      title={copy.zoomIn}
-      aria-disabled={atMax}
-      onclick={() => !atMax && (zoom = zoomInStep(zoom))}
-    >
-      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
-        <path d="M3 8h10M8 3v10" />
-      </svg>
-    </button>
-    <button type="button" class="icon" aria-label={copy.zoomFit} title={copy.zoomFit} onclick={onfit}>
-      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
-        <path d="M1.5 8h13M1.5 8l3-3M1.5 8l3 3M14.5 8l-3-3M14.5 8l-3 3" />
-      </svg>
-    </button>
-  </div>
+  <ZoomMenu bind:zoom {onfit} />
 
   <div class="save-group">
     <button
@@ -523,20 +486,6 @@
     stroke-width: 2;
   }
 
-  .zoom {
-    border-radius: 12px;
-    background: var(--bg);
-  }
-
-  .percent {
-    min-width: 2.75rem;
-    text-align: center;
-    font-size: 0.875rem;
-    font-weight: 500;
-    font-variant-numeric: tabular-nums;
-    color: var(--muted);
-  }
-
   /* Save, and when the document has fields the Save options button joined to it. */
   .save-group {
     flex: none;
@@ -584,22 +533,8 @@
     opacity: 0.6;
   }
 
-  /* Narrow phones: the zoom level is still announced, but its room goes to the file name. */
+  /* Save options takes 44 px more on narrow phones: tighter gaps keep the name's room. */
   @media (max-width: 459px) {
-    .percent {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      min-width: 0;
-      overflow: hidden;
-      clip-path: inset(50%);
-    }
-
-    .zoom {
-      gap: 0;
-    }
-
-    /* Save options takes 44 px more: tighter gaps keep the name's room. */
     .has-fields {
       gap: 0.25rem;
     }
@@ -656,11 +591,6 @@
 
     .tools .group > .sep {
       margin: 0 0.375rem;
-    }
-
-    /* The zoom group and Save end the row. */
-    .zoom {
-      margin-left: auto;
     }
   }
 </style>

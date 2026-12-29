@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { test, expect } from '@playwright/test';
 import { PDFDocument } from 'mupdf';
-import { currentAddress, openBytes, openFixture, scrollToPage } from './helpers';
+import { currentAddress, openBytes, openFixture, scrollToPage, zoomBy, zoomButton, zoomPercent } from './helpers';
 import { saveWithObjects } from '../../src/engine/document';
 import type { ShapeObject } from '../../src/engine/types';
 
@@ -545,24 +545,23 @@ test.describe('saving', () => {
 
 test('reload refits the width unless the zoom was changed', async ({ page }, testInfo) => {
   test.skip(!!testInfo.project.use.isMobile || testInfo.project.name === 'ipad', 'fixed device viewports');
-  const percent = page.locator('output');
   await page.setViewportSize({ width: 1280, height: 800 });
   await openFixture(page, 'plain.pdf');
   await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
-  const wide = await percent.textContent();
+  const wide = await zoomPercent(page);
   // Stored before the reload, so the reload finds it.
   await expect.poll(async () => (await storedRecents(page)).length).toBe(1);
   await page.setViewportSize({ width: 420, height: 800 });
   await page.reload();
   await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
-  await expect(percent).not.toHaveText(wide!);
+  await expect(zoomButton(page)).not.toHaveAttribute('aria-label', `Zoom, ${wide}%`);
   // A zoom the user chose is kept.
-  await page.getByRole('button', { name: 'Zoom in' }).click();
-  const chosen = await percent.textContent();
+  await zoomBy(page, 'Zoom in');
+  const chosen = await zoomPercent(page);
   await expect.poll(async () => (await storedRecents(page))[0]?.zoom).toEqual(expect.any(Number));
   await page.reload();
   await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
-  await expect(percent).toHaveText(chosen!);
+  await expect(zoomButton(page)).toHaveAttribute('aria-label', `Zoom, ${chosen}%`);
 });
 
 test('stored bytes without an entry are cleared away', async ({ page }) => {

@@ -3,7 +3,7 @@ import { test, expect, type BrowserContext, type Page, type TestInfo } from '@pl
 import { PDFDocument } from 'mupdf';
 import { readForm } from '../../src/engine/forms';
 import type { FormValue } from '../../src/engine/types';
-import { captureSaves, openBytes, openFixture, savedBytes, scrollToPage, storedEdits } from './helpers';
+import { captureSaves, openBytes, openFixture, savedBytes, scrollToPage, storedEdits, zoomBy } from './helpers';
 
 // Filling a form on the page. form.pdf (A4, see the comment above `form()` in tests/fixtures/make.ts) has
 // name, notes, zip, agree, size (S and L), color, fruit and shared on page 1, and fields left as drawn:
@@ -190,12 +190,11 @@ test('a control matches its widget rectangle at every zoom', async ({ page }) =>
     expect(Math.abs(box.height - 20 * scale)).toBeLessThan(1);
   }
   await expectBox();
-  const zoomIn = page.getByRole('button', { name: 'Zoom in' });
-  await zoomIn.click();
-  await zoomIn.click();
+  await zoomBy(page, 'Zoom in');
+  await zoomBy(page, 'Zoom in');
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await expectBox();
-  await page.getByRole('button', { name: 'Zoom out' }).click();
+  await zoomBy(page, 'Zoom out');
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await expectBox();
 });

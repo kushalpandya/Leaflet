@@ -84,8 +84,11 @@ const copy = {
   zoomIn: 'Zoom in',
   zoomOut: 'Zoom out',
   zoomFit: 'Fit width',
+  /** The zoom menu's button: its name carries the percentage it shows. */
+  zoomMenu: (percent: number) => `Zoom, ${percent}%`,
+  /** The zoom menu's own name. */
+  zoomMenuLabel: 'Zoom',
   viewerLabel: 'Document pages',
-  zoomLevel: 'Zoom level',
   opening: 'Opening PDF',
   dismiss: 'Dismiss',
   saveFailed: "Leaflet couldn't save this PDF. Try again.",

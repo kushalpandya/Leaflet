@@ -176,3 +176,28 @@ export async function storedRecentIds(page: Page): Promise<string[]> {
 export async function storedEdits(page: Page): Promise<Record<string, StoredEdits>> {
   return (await readStore(page, 'edits')) as Record<string, StoredEdits>;
 }
+
+/** An item of the zoom menu: a step, Fit width, or one of the presets. */
+export type ZoomItem = 'Zoom in' | 'Zoom out' | 'Fit width' | '50%' | '75%' | '100%' | '125%' | '150%' | '200%';
+
+/** The zoom menu's button (its name is `Zoom, <n>%`). */
+export const zoomButton = (page: Page): Locator => page.getByRole('button', { name: /^Zoom, \d+%$/ });
+
+/** The zoom level the button shows, in percent. */
+export async function zoomPercent(page: Page): Promise<number> {
+  return Number.parseInt(((await zoomButton(page).getAttribute('aria-label')) ?? '').replace(/\D/g, ''), 10);
+}
+
+/**
+ * Picks an item of the zoom menu: opens it, clicks the item, then closes the menu if it is still open
+ * (Zoom in and Zoom out keep it open).
+ */
+export async function zoomBy(page: Page, item: ZoomItem): Promise<void> {
+  const button = zoomButton(page);
+  await button.click();
+  const menu = page.getByRole('menu', { name: 'Zoom' });
+  const role = item.endsWith('%') ? 'menuitemradio' : 'menuitem';
+  await menu.getByRole(role, { name: item, exact: true }).click();
+  if (await menu.isVisible()) await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+}
