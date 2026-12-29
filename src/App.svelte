@@ -5,6 +5,7 @@
   import { startRouter } from './app/router';
   import { session } from './app/session.svelte';
   import { addImageFile, armMarkup, armTool, deselect, endEditing, forgetMissing, nudge, objectById, redo, removeSelected, rotateBy, toggleUnderline, undo } from './edit/actions';
+  import { installClipboard, preparePicture } from './edit/copypaste';
   import { editor } from './edit/editor.svelte';
   import ObjectLayer from './edit/ObjectLayer.svelte';
   import ToolOptions from './edit/ToolOptions.svelte';
@@ -185,6 +186,15 @@
     }
   }
 
+  // Cut, Copy and Paste of the selected object: the document's clipboard events, for as long as the app lives.
+  $effect(() => installClipboard());
+
+  // The selected picture's bytes are read ahead, since a copy event must write its data at once.
+  $effect(() => {
+    const selected = objectById(editor.selected);
+    if (selected?.type === 'image') preparePicture(selected.image);
+  });
+
   // An undo, a redo or another tab's edits can take the selected box away.
   $effect(() => {
     void session.edits.objects;
@@ -324,6 +334,8 @@
         </Viewer>
       </div>
     </main>
+    <!-- Tells assistive technology a Copy happened: nothing on screen changes. -->
+    <div class="visually-hidden" id="clipboard-status" role="status" aria-live="polite"></div>
     {#if dragging}
       <div class="drop-overlay" aria-hidden="true"><span class="drop-label">{copy.dropActive}</span></div>
     {/if}
@@ -391,6 +403,18 @@
     z-index: 5;
     max-width: 32rem;
     margin: 0 auto;
+  }
+
+  .visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
   }
 
   .notices {

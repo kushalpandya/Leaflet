@@ -14,6 +14,7 @@
   import { ensureFont } from '../text/fontface';
   import { advance, drawableText, hasGlyphs, type LaidLine } from '../text/layout';
   import { endEditing, moveTail, moveTo, resize, select, setText, snapText, startEditing } from './actions';
+  import { htmlText } from './copypaste';
   import { editor, layoutFor, outerSize } from './editor.svelte';
   import { caretIndex, overlapsOthers, prefixWidth } from './edittext';
   import { DRAG_SLOP } from './gesture';
@@ -230,19 +231,6 @@
     if (!range || (type.startsWith('delete') && range.start === range.end)) return;
     e.preventDefault();
     replace(el, Math.min(range.start, range.end), Math.max(range.start, range.end), insert);
-  }
-
-  /** Plain text from pasted HTML: its text, with a new line after each line break and block. */
-  function htmlText(html: string): string {
-    const doc = new DOMParser().parseFromString(html, 'text/html');
-    let out = '';
-    const walk = (node: Node) => {
-      if (node.nodeType === Node.TEXT_NODE) out += (node as Text).data.replace(/\s+/g, ' ');
-      for (const child of node.childNodes) walk(child);
-      if (node.nodeName === 'BR' || /^(P|DIV|LI|H[1-6]|TR|BLOCKQUOTE|PRE)$/.test(node.nodeName)) out += '\n';
-    };
-    walk(doc.body);
-    return out.replace(/ *\n */g, '\n').replace(/^\s+|\s+$/g, '');
   }
 
   // Pastes are always plain: the clipboard's plain text, or the text of its HTML when that is all it

@@ -44,10 +44,12 @@ import {
   type TextObject,
   type TextRun,
 } from '../engine/types';
+import { images } from '../images/cache.svelte';
 import { prepareImage, prepareSignaturePhoto, type PreparedImage } from '../images/prepare';
 import { newDocId } from '../recents/address';
 import { getImage, putImage, rememberSignature, forgetSignature, type RememberedSignature } from '../recents/store';
 import { inputText, layoutText, type TextStyle } from '../text/layout';
+import { placeCopy, type Payload } from './clipboard';
 import { editor, layoutFor, outerSize, typingKey, type Tool } from './editor.svelte';
 import { anchoredX, originFor, originOf, removeOnLeave, type Origin } from './edittext';
 import { newTextObject } from './model.svelte';
@@ -325,21 +327,120 @@ export function watchDocument(): () => boolean {
   return () => session.docToken !== token || session.readOnly;
 }
 
-/** A picked file as a picture on the page; a file that can't be used shows a notice instead. */
-export async function addImageFile(file: Blob): Promise<void> {
+/** A picked file as a picture on the page; a file that can't be used shows a notice instead. Resolves the new object's id, or null when nothing was placed. */
+export async function addImageFile(file: Blob): Promise<string | null> {
   // Preparing takes a while: a picture is only for the document that was open when it was picked,
   // and only while this tab may still edit it.
   const changed = watchDocument();
-  if (changed()) return;
+  if (changed()) return null;
   let prepared: PreparedImage;
   try {
     prepared = await prepareImage(file);
   } catch {
     if (!changed()) session.imageUnreadable();
-    return;
+    return null;
   }
-  if (changed()) return;
-  await placeImage(prepared, { signature: false });
+  if (changed()) return null;
+  return placeImage(prepared, { signature: false });
+}
+
+/** A picture from the clipboard (a screenshot, a copied image) as a picture on the page, as an image picked from a file. */
+export function pastePicture(file: Blob): Promise<string | null> {
+  return addImageFile(file);
+}
+
+/** The last copy this tab made, for the offset of the pastes of it (see `pasteObject`). */
+let lastCopy: { copyId: string; docToken: number; page: number; pastes: number } | null = null;
+
+/**
+ * Remembers that this tab just put copy `copyId` of an object of `page` (0-based) on the clipboard. The pastes of that copy
+ * in this document move 12 pt each from where it was; after a cut the first one lands exactly there.
+ */
+export function rememberCopy(copyId: string, page: number, cut: boolean): void {
+  lastCopy = { copyId, docToken: session.docToken, page, pastes: cut ? -1 : 0 };
+}
+
+/**
+ * The hash of a picture of a payload as this document can use it: the picture is kept (memory, and storage where edits are
+ * stored) when this browser already holds that hash, else the payload's bytes (anyone can write anything there, a matching
+ * hash proves nothing) are prepared as a picked file is, which gives them a hash of their own. Null when there is no picture
+ * to use or the document changed meanwhile.
+ */
+async function pictureFor(picture: NonNullable<Payload['picture']>, changed: () => boolean): Promise<string | null> {
+  const known = images.blob(picture.hash) ?? (await getImage(picture.hash).catch(() => null));
+  if (changed()) return null;
+  if (known) {
+    const type = known.type === 'image/png' || known.type === 'image/jpeg' ? known.type : picture.type;
+    const bytes = new Uint8Array(await known.arrayBuffer());
+    if (changed()) return null;
+    return (await session.storeImage({ hash: picture.hash, type, bytes })) && !changed() ? picture.hash : null;
+  }
+  if (!picture.data) return null;
+  let prepared: PreparedImage;
+  try {
+    prepared = await prepareImage(new Blob([picture.data.slice()], { type: picture.type }));
+  } catch {
+    if (!changed()) session.imageUnreadable();
+    return null;
+  }
+  if (changed()) return null;
+  return (await session.storeImage(prepared)) && !changed() ? prepared.hash : null;
+}
+
+/**
+ * Pastes a copied object (`readPayload`'s) as a new one: a fresh id, selected, the tool back to Select, one step to undo. It lands
+ * 12 pt right and down from where it was when it is the last copy this tab made and its page is the one under the view's
+ * centre (each paste of it a further 12 pt), else centred on the view; either way kept on the page and, when larger,
+ * scaled down to it. A picture is found in memory or storage by its hash, else made from the payload's bytes. Resolves the new
+ * id, or null when nothing was pasted (read-only, no picture, another document opened meanwhile, the model refused it).
+ */
+export async function pasteObject(p: Payload): Promise<string | null> {
+  if (session.readOnly) return null;
+  const changed = watchDocument();
+  endEditing();
+  let object = { ...p.object, id: newDocId() } as PageObject;
+  if (object.type === 'image') {
+    if (!p.picture) return null;
+    const hash = await pictureFor(p.picture, changed);
+    if (hash === null) return null;
+    object = { ...object, image: hash };
+  }
+  if (changed()) return null;
+  const spot = placementSpot();
+  const size = spot && pageSize(spot.page);
+  if (!spot || !size) return null;
+  const cascade = lastCopy !== null && lastCopy.copyId === p.copyId && lastCopy.docToken === session.docToken && lastCopy.page === spot.page;
+  const at = cascade ? { step: ++lastCopy!.pastes } : { x: spot.x, y: spot.y };
+  let placed = placeCopy(object, spot.page, size, at, object.type === 'text' || object.type === 'comment' ? outerSize(object) : undefined);
+  if (placed.type === 'text' || placed.type === 'comment') placed = { ...placed, ...fitOnPage(placed) } as PageObject;
+  if (!session.edits.add(placed)) return null;
+  session.edits.seal();
+  editor.selected = placed.id;
+  editor.setTool('select');
+  return placed.id;
+}
+
+/**
+ * Pastes text as a new text box in the last used style, centred on the view, wrapped at the page's edge, selected (not typed
+ * in). Resolves its id, or null for white space only, no document or a read-only tab.
+ */
+export function pasteText(text: string): string | null {
+  if (session.readOnly) return null;
+  const clean = inputText(text);
+  if (clean.trim() === '') return null;
+  const spot = placementSpot();
+  const size = spot && pageSize(spot.page);
+  if (!spot || !size) return null;
+  endEditing();
+  const { style, color } = editor.lastStyle;
+  const box = { ...newTextObject(spot.page, 0, 0), text: clean, style: { ...style }, color };
+  let placed = placeCopy(box, spot.page, size, { x: spot.x, y: spot.y }, outerSize(box)) as TextObject;
+  placed = { ...placed, ...fitOnPage(placed) };
+  if (!session.edits.add(placed)) return null;
+  session.edits.seal();
+  editor.selected = placed.id;
+  editor.setTool('select');
+  return placed.id;
 }
 
 /**

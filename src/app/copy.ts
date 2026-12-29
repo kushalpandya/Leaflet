@@ -244,6 +244,11 @@ const copy = {
   errorImageMissing:
     "This document can't be saved: an image in it isn't on this device any more. Delete it and add it again.",
   errorImageUnreadable: "That file can't be used as an image.",
+  copied: 'Copied',
+  copyFailedMac: "Couldn't copy. Try ⌘C.",
+  copyFailedOther: "Couldn't copy. Try Ctrl+C.",
+  pasteUseKeysMac: 'To paste, press ⌘V.',
+  pasteUseKeysOther: 'To paste, press Ctrl+V.',
   noticeFallbackFont: (font: string, fallback: string) => `Some characters aren't in ${font}, so this text uses ${fallback}.`,
   noticeUnsupportedScript: "Leaflet can't add text in this script yet.",
   noticeSubstituteFont: "Some edited text uses a substitute font, because this PDF doesn't include every character it needs.",

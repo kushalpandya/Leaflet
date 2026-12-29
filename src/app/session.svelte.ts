@@ -50,8 +50,21 @@ import {
   type StoredEdits,
 } from '../recents/store';
 import { encodeThumbnail, makeThumbnail, THUMBNAIL_SIZE } from '../recents/thumbnail';
+import { isApple } from '../landing/shortcut';
 import { fontInfo } from '../text/fonts';
 import { Lru } from '../viewer/lru';
+
+/** The notices the editing tools raise (see `#raise`), in the order they show. */
+const RAISED: string[] = [
+  copy.errorImageUnreadable,
+  copy.noInkFound,
+  copy.noTextToMark,
+  copy.errorImageMissing,
+  copy.copyFailedMac,
+  copy.copyFailedOther,
+  copy.pasteUseKeysMac,
+  copy.pasteUseKeysOther,
+];
 
 export type SessionState =
   | { kind: 'empty' }
@@ -952,10 +965,10 @@ class Session {
     if (info.xfa === 'hybrid' && info.fields.length > 0) all.push(copy.noticeXfaHybrid);
     if (this.#notRemembered === state.docId) all.push(copy.noticeNotRemembered);
     all.push(...textNotices(this.#edits.objects, (page) => this.peekRuns(page)));
-    for (const n of [copy.errorImageUnreadable, copy.noInkFound, copy.noTextToMark]) if (this.#raised.includes(n)) all.push(n);
+    for (const n of RAISED) if (this.#raised.includes(n)) all.push(n);
     const shown = all.filter((n) => !this.#dismissed.includes(n));
     // A save error comes first: it is the newest and needs action.
-    return this.#saveError ? [this.#saveError, ...shown] : shown;
+    return this.#saveError ? [this.#saveError, ...shown.filter((n) => n !== this.#saveError)] : shown;
   }
 
   /** Hides a notice until another document is opened. */
@@ -1032,6 +1045,21 @@ class Session {
   /** Shows the notice for a page with no text to mark, until it is dismissed. */
   noTextToMark(): void {
     this.#raise(copy.noTextToMark);
+  }
+
+  /** Shows the notice for a Copy or Cut the browser refused, until it is dismissed. */
+  copyFailed(): void {
+    this.#raise(isApple(navigator.platform) ? copy.copyFailedMac : copy.copyFailedOther);
+  }
+
+  /** Shows the notice for a Paste the browser refused to read for a button, until it is dismissed. */
+  pasteUseKeys(): void {
+    this.#raise(isApple(navigator.platform) ? copy.pasteUseKeysMac : copy.pasteUseKeysOther);
+  }
+
+  /** Shows the notice for a picture to copy that this device no longer has, until it is dismissed. */
+  imageMissing(): void {
+    this.#raise(copy.errorImageMissing);
   }
 
   /** Shows `text` (one of the editing tools' notices) until it is dismissed, even if it was before. */
