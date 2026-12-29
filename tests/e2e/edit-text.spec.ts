@@ -226,17 +226,22 @@ test('save writes the new text and not the old, and the neighbours stay', async 
   expect(opened.outcome.status).toBe('ok');
 });
 
-test('a character the page font lacks names the substitute font in the bar, with no notice', async ({ page }, info) => {
+test('a character the page font lacks is borrowed alone and named in the bar, with no notice', async ({ page }, info) => {
   await openDoc(page);
   await pick(page, '980.50', info);
   const note = bar(page).locator('[data-font-note]');
   await expect(note).toHaveCount(0);
+  await expect.poll(() => lines(page).locator('svg.glyphs path').count()).toBe(6);
+  await expect(lines(page).locator('svg.glyphs text')).toHaveCount(0);
   const pageTop = (await page.locator('[data-page="0"]').boundingBox())!.y;
   await page.keyboard.type('Q');
   await expect(note).toBeVisible();
   await expect(note).toHaveText(/^\S+/);
-  await expect(note).toHaveAttribute('title', /^The PDF's font doesn't have every character you typed, so this line uses \S+\.$/);
-  await expect.poll(() => lines(page).locator('svg.glyphs path').count()).toBe(0);
+  await expect(note).toHaveAttribute('title', /^This PDF doesn't have \u201cQ\u201d, so that letter uses \S+(?: \S+)*\.$/);
+  // The page's own letters stay; only the Q is borrowed.
+  await expect.poll(() => lines(page).locator('svg.glyphs path').count()).toBe(6);
+  await expect(lines(page).locator('svg.glyphs text')).toHaveCount(1);
+  await expect(lines(page).locator('svg.glyphs text')).toHaveText('Q');
   // Nothing above the page: it stays where it was.
   await expect(page.getByRole('status').filter({ hasText: /font/ })).toHaveCount(0);
   expect((await page.locator('[data-page="0"]').boundingBox())!.y).toBe(pageTop);
@@ -244,6 +249,60 @@ test('a character the page font lacks names the substitute font in the bar, with
   await page.keyboard.press('Backspace');
   await expect(note).toHaveCount(0);
   await expect.poll(() => lines(page).locator('svg.glyphs path').count()).toBe(6);
+  await expect(lines(page).locator('svg.glyphs text')).toHaveCount(0);
+});
+
+test('a Type 3 line is shown in its own letters', async ({ page }, info) => {
+  await openDoc(page, 'type3.pdf');
+  await pick(page, 'Hello world', info);
+  await expect(lines(page)).toHaveCount(1);
+  // Ten letters across the face's two parts; the space has no outline.
+  await expect.poll(() => lines(page).locator('svg.glyphs path').count()).toBe(10);
+  await expect(lines(page).locator('svg.glyphs text')).toHaveCount(0);
+  await expect(bar(page).locator('[data-font-note]')).toHaveCount(0);
+});
+
+test('a letter the face lacks is borrowed alone and named in the bar', async ({ page }, info) => {
+  await openDoc(page, 'type3.pdf');
+  await pick(page, 'Hello world', info);
+  await expect.poll(() => lines(page).locator('svg.glyphs path').count()).toBe(10);
+  const note = bar(page).locator('[data-font-note]');
+  await page.keyboard.type('Z');
+  await expect(lines(page).locator('svg.glyphs text')).toHaveCount(1);
+  await expect(lines(page).locator('svg.glyphs text')).toHaveText('Z');
+  await expect(lines(page).locator('svg.glyphs path')).toHaveCount(10);
+  await expect(note).toBeVisible();
+  await expect(note).toHaveAttribute('title', "This PDF doesn't have \u201cZ\u201d, so that letter uses Inter.");
+  await page.keyboard.press('Backspace');
+  await expect(lines(page).locator('svg.glyphs text')).toHaveCount(0);
+  await expect(note).toHaveCount(0);
+  await expect(lines(page).locator('svg.glyphs path')).toHaveCount(10);
+});
+
+test('saving a Type 3 edit writes the new words in the face', async ({ page }, info) => {
+  await openDoc(page, 'type3.pdf');
+  await pick(page, 'Hello world', info);
+  await expect.poll(() => lines(page).locator('svg.glyphs path').count()).toBe(10);
+  for (let i = 0; i < 'Hello world'.length; i++) await page.keyboard.press('Backspace');
+  await page.keyboard.type('Held Zero');
+  await expect.poll(async () => (await edits(page))[0]?.text).toBe('Held Zero');
+  const bytes = await savedBytes(page);
+  const doc = new PDFDocument(bytes);
+  const pdfPage = doc.loadPage(0);
+  const text = pdfPage.toStructuredText('preserve-whitespace').asText();
+  expect(text).toContain('Held Zero');
+  expect(text).not.toContain('Hello world');
+  expect(text).toContain('Bold');
+  const fonts = pdfPage.getObject().get('Resources').get('Font');
+  const found: { name: string; subtype: string; base: string }[] = [];
+  fonts.forEach((value: { resolve(): { get(key: string): { asName(): string; isName(): boolean } } }, key: string | number) => {
+    const font = value.resolve();
+    const subtype = font.get('Subtype');
+    const base = font.get('BaseFont');
+    found.push({ name: String(key), subtype: subtype.isName() ? subtype.asName() : '', base: base.isName() ? base.asName() : '' });
+  });
+  expect(found.some((f) => f.name.startsWith('LeafletE') && f.subtype === 'Type3')).toBe(true);
+  expect(found.some((f) => f.base.includes('Inter'))).toBe(true);
 });
 
 test('Restore original removes the edit from the format bar', async ({ page }, info) => {

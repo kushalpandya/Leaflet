@@ -79,14 +79,21 @@
     void ensureFont(layout.font, obj.style).catch(() => {});
   });
 
+  /** The session's outlines of each font the line draws with, by the layout's font index. */
+  const outlines = $derived(glyphs ? glyphs.fonts.map((f) => session.glyphOutlines(f.id)) : []);
+
   // The glyphs of an edited line drawn in the document's font are loaded as the line needs them; until they are, they draw nothing.
   $effect(() => {
     if (!glyphs) return;
     glyphs.fonts.forEach((f, i) => session.requestGlyphs(f.id, glyphs.glyphs.filter((g) => g.font === i).map((g) => g.gid), obj.page));
   });
 
-  /** The outline of glyph `g`, or '' while it is loading, has none (a space) or is borrowed (a stand-in glyph, drawn in a later task). */
-  const outlineOf = (g: { gid: number; font: number }): string => (g.font >= 0 ? (session.glyphOutlines(glyphs!.fonts[g.font].id).get(g.gid) ?? '') : '');
+  /** The outline of glyph `g`, or '' while it is loading, has none (a space) or is borrowed (a stand-in glyph, drawn as text). */
+  const outlineOf = (g: { gid: number; font: number }): string => (g.font >= 0 ? (outlines[g.font]?.get(g.gid) ?? '') : '');
+
+  /** A path string from the worker: a leading `!` marks a glyph filled even-odd (a Type 3 `f*`); the rest is the path data. */
+  const evenOdd = (d: string): boolean => d.startsWith('!');
+  const pathData = (d: string): string => (evenOdd(d) ? d.slice(1) : d);
 
   type Piece = { text: string; width: number | null };
 
@@ -543,11 +550,31 @@
   <div class="content" style:clip-path={pageClip} style:inset="{pad * scale}px">
     <div class="lines" aria-hidden={editing}>
       {#if glyphs}
-        <!-- The line in the document's own font: one path per glyph, the outlines the worker read from its font program, y flipped and scaled to the size. -->
+        <!-- The line in the document's own letters: one path per glyph, the outlines the worker read from its fonts, y flipped and scaled to the size; a letter the PDF lacks is borrowed from the stand-in as text, or as an empty box where no bundled font has it. -->
         <svg class="glyphs" aria-hidden="true" focusable="false" width={layout.width * scale} height={layout.lineHeight * scale} viewBox="0 0 {layout.width} {layout.lineHeight}">
           {#each glyphs.glyphs as g, i (i)}
-            {#if outlineOf(g)}
-              <path d={outlineOf(g)} transform="translate({g.x} {layout.ascent}) scale({obj.style.size} {-obj.style.size})" fill="currentColor" />
+            {#if g.font === -1}
+              {#if layout.missing.includes(g.ch)}
+                <rect
+                  class="missing-glyph"
+                  x={g.x}
+                  y={layout.ascent - obj.style.size * 0.75}
+                  width={(advance(layout.font, obj.style, g.ch) * obj.style.size) / 1000}
+                  height={obj.style.size * 0.75}
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width={Math.max(0.5, obj.style.size * 0.06)}
+                />
+              {:else}
+                <text x={g.x} y={layout.ascent} font-family={family} font-size={obj.style.size} fill="currentColor">{g.ch}</text>
+              {/if}
+            {:else if outlineOf(g)}
+              <path
+                d={pathData(outlineOf(g))}
+                fill-rule={evenOdd(outlineOf(g)) ? 'evenodd' : 'nonzero'}
+                transform="translate({g.x} {layout.ascent}) scale({obj.style.size} {-obj.style.size})"
+                fill="currentColor"
+              />
             {/if}
           {/each}
         </svg>
@@ -692,6 +719,20 @@
     left: 0;
     top: 0;
     overflow: visible;
+  }
+
+  /* A borrowed letter is measured by the layout's advances, as in the PDF: no kerning, no ligatures. */
+  .glyphs text {
+    font-kerning: none;
+    font-variant-ligatures: none;
+    font-feature-settings:
+      'kern' 0,
+      'liga' 0;
+    white-space: pre;
+  }
+
+  .glyphs .missing-glyph {
+    opacity: 0.6;
   }
 
   .content {
