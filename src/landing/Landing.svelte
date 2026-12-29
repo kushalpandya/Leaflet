@@ -425,6 +425,8 @@
   .foot a {
     display: inline-flex;
     align-items: center;
+    /* Flex drops the space between Made in and the flag. */
+    gap: 0.3em;
     min-height: 44px;
     color: var(--text);
   }

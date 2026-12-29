@@ -16,7 +16,7 @@ const copy = {
   chipTypoTitle: 'Fix a typo',
   chipTypoBody: "Retype a line of the PDF in its own font",
   chipRedactTitle: 'Redact',
-  chipRedactBody: "What's under the box is removed from the file",
+  chipRedactBody: 'Remove anything from the document, for good',
   chipMarkupTitle: 'Mark it up',
   chipMarkupBody: 'Highlight, comment, draw and add shapes',
   chipPrivateTitle: 'Nothing uploaded',
