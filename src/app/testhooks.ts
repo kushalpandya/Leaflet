@@ -33,6 +33,8 @@ export type LeafletTestHooks = {
   storageBusy(): boolean;
   /** Marks the current engine stalled, as if a request had gone unanswered for its threshold (until a later request is answered). */
   stallEngine(): void;
+  /** Stops the current engine as if its worker had died, so the document is lost (`errorEngine`). */
+  crashEngine(): void;
   /** Resolves once every queued storage write of the session has finished. */
   settled(): Promise<void>;
   /** What the update prompt's Reload does before reloading: stores the edits; false when it can't. */
@@ -92,6 +94,7 @@ export function installTestHooks(): void {
     editsUnreadable: () => session.editsUnreadable,
     storageBusy,
     stallEngine: () => session.simulateEngineStall(),
+    crashEngine: () => session.simulateEngineCrash(),
     settled: () => session.settled(),
     prepareForUpdate: () => session.prepareForUpdate(),
     prepare: async (file) => forTest(await prepareImage(file)),

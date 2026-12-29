@@ -20,6 +20,7 @@
   import PasswordDialog from './ui/PasswordDialog.svelte';
   import PwaStatus from './ui/PwaStatus.svelte';
   import ResetWarning from './ui/ResetWarning.svelte';
+  import SavePreview from './ui/SavePreview.svelte';
   import SaveWarning from './ui/SaveWarning.svelte';
   import Viewer from './viewer/Viewer.svelte';
 
@@ -52,6 +53,13 @@
 
   async function closeWarning() {
     warning = null;
+    await tick();
+    document.querySelector<HTMLElement>('.editor-bar .save')?.focus();
+  }
+
+  // Download and Cancel in the Save preview return focus to Save. Leaving the document closes it too (the
+  // session drops the preview), and then focus is left where it is.
+  async function closePreview() {
     await tick();
     document.querySelector<HTMLElement>('.editor-bar .save')?.focus();
   }
@@ -396,6 +404,21 @@
         void closeWarning();
       }}
       oncancel={() => void closeWarning()}
+    />
+  {/if}
+  {#if session.savePreview}
+    <SavePreview
+      name={session.savePreview.name}
+      bytes={session.savePreview.bytes}
+      ondownload={() => {
+        // From the Download button's own click, so the file picker and permission prompts still have their gesture.
+        void session.downloadPreview();
+        void closePreview();
+      }}
+      oncancel={() => {
+        session.cancelPreview();
+        void closePreview();
+      }}
     />
   {/if}
   {#if resetting}

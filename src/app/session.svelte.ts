@@ -20,8 +20,11 @@ import {
   copyName,
   flattenedName,
   isTouchApple,
+  previewEnv,
   saveFile,
+  shouldPreview,
   unlockedName,
+  type SaveStrategy,
 } from '../files/save';
 import { images } from '../images/cache.svelte';
 import { formatAddress, newDocId, parseAddress, type Address } from '../recents/address';
@@ -159,6 +162,21 @@ const HANDOVER_TIMEOUT_MS = 3000;
 /** Messages between tabs on the `leaflet` BroadcastChannel, about one document's edit lock. */
 type TabMessage = { type: 'release'; id: string } | { type: 'released'; id: string };
 
+/** What Download hands the save waiting on the preview: the file handle's permission, asked for within the click. */
+type PreviewDecision = { permission: Promise<boolean> } | null;
+
+/** A preview on screen: its answer, and the end of the save that showed it. */
+type ShownPreview = { decision: Promise<PreviewDecision>; finish: () => void };
+
+type PreviewPending = {
+  docId: number;
+  /** The handle Download would overwrite, if the save may. */
+  handle: FileSystemFileHandle | null;
+  resolve: (decision: PreviewDecision) => void;
+  /** Settles when the save that showed the preview has ended (written, failed or dropped). */
+  finished: Promise<void>;
+};
+
 class Session {
   #state = $state<SessionState>({ kind: 'empty' });
   #fileHandle: FileSystemFileHandle | null = null;
@@ -168,6 +186,10 @@ class Session {
   #savingDocId = $state<number | null>(null);
   /** The message of the last save that failed (shown first among the notices), or null. */
   #saveError = $state<string | null>(null);
+  /** The built file the Save preview shows, until Download or Cancel (or leaving the document) answers it. */
+  #savePreview = $state.raw<{ name: string; bytes: Uint8Array } | null>(null);
+  /** What answers the open preview: the save waiting on it. */
+  #previewPending: PreviewPending | null = null;
   /** The notices raised by the editing tools (an unusable picture, no ink, no text to mark), shown until dismissed. */
   #raised = $state<string[]>([]);
   /** The open document's pages' text for marking, by page: promises, so two presses on one page share one read. */
@@ -456,6 +478,14 @@ class Session {
     return state.kind === 'ready' && state.docId === this.#savingDocId;
   }
 
+  /**
+   * The file the Save preview shows (the bytes about to be written, under the name they get), or null. Nothing
+   * is written or recorded as saved until `downloadPreview()`.
+   */
+  get savePreview(): { name: string; bytes: Uint8Array } | null {
+    return this.#savePreview;
+  }
+
   /** The engine holding the open document, for rendering. */
   get engine(): EngineClient | null {
     return this.#engine;
@@ -729,7 +759,8 @@ class Session {
   /**
    * Saves a copy of the form with its answers locked in (`report (flattened).pdf`): the fields are
    * baked into the pages. Always a new file, never over the open one, and nothing else changes: no
-   * stored entry, no saved revision, no file handle, no name. The document stays fillable.
+   * stored entry, no saved revision, no file handle, no name. The document stays fillable. Where the
+   * browser has a PDF viewer it is previewed first (see `savePreview`).
    */
   async saveFlattened(): Promise<void> {
     const state = this.#state;
@@ -739,8 +770,10 @@ class Session {
     const { docId } = state;
     const isCurrent = () => this.#isReady(docId);
     const model = this.#edits;
+    const preview = shouldPreview(previewEnv());
     this.#savingDocId = docId;
     this.#saveError = null;
+    let shown: ShownPreview | null = null;
     try {
       const strategy = chooseSaveStrategy({
         hasFileHandle: false,
@@ -751,12 +784,66 @@ class Session {
       const bytes = await engine.save([...model.objects], (hash) => images.bytes(hash), { fields: [...model.fields], flatten: true });
       // Another file was opened meanwhile; these bytes may belong to either, so drop them.
       if (!isCurrent()) return;
-      await saveFile(bytes, flattenedName(state.name), strategy);
+      const name = flattenedName(state.name);
+      if (preview) {
+        shown = this.#showPreview(docId, name, bytes, null);
+        // Cancel, or the document was left.
+        if (!(await shown.decision) || !isCurrent()) return;
+      }
+      await saveFile(bytes, name, strategy);
     } catch (err) {
       if (isCurrent()) this.#saveError = saveErrorMessage(err);
     } finally {
       if (this.#savingDocId === docId) this.#savingDocId = null;
+      shown?.finish();
     }
+  }
+
+  /**
+   * Shows the built file in the Save preview and waits for the answer: `downloadPreview` resolves the decision with
+   * what Download needs, `cancelPreview` (or leaving the document) with null. `finish` ends what `downloadPreview` returns.
+   */
+  #showPreview(
+    docId: number,
+    name: string,
+    bytes: Uint8Array,
+    handle: FileSystemFileHandle | null,
+  ): ShownPreview {
+    let resolve!: (decision: PreviewDecision) => void;
+    const decision = new Promise<PreviewDecision>((r) => (resolve = r));
+    let finish!: () => void;
+    const finished = new Promise<void>((r) => (finish = r));
+    this.#previewPending = { docId, handle, resolve, finished };
+    this.#savePreview = { name, bytes };
+    return { decision, finish };
+  }
+
+  /** Takes the preview down and answers the save waiting on it. Null when none is open. */
+  #closePreview(decision: PreviewDecision): PreviewPending | null {
+    const pending = this.#previewPending;
+    if (!pending) return null;
+    this.#previewPending = null;
+    this.#savePreview = null;
+    pending.resolve(decision);
+    return pending;
+  }
+
+  /**
+   * Download in the Save preview: writes the previewed file as a save would. Call it synchronously from the
+   * button's own click: the file handle's permission is asked for first, within the gesture, before anything
+   * else is awaited. Resolves once the file is written (or failed, with the notice).
+   */
+  downloadPreview(): Promise<void> {
+    const pending = this.#previewPending;
+    if (!pending) return Promise.resolve();
+    const permission = pending.handle ? canWriteHandle(pending.handle) : Promise.resolve(false);
+    this.#closePreview({ permission });
+    return pending.finished;
+  }
+
+  /** Cancel in the Save preview: nothing is written, and nothing is stored or counted as saved. */
+  cancelPreview(): void {
+    this.#closePreview(null);
   }
 
   async #saveNow(): Promise<void> {
@@ -777,107 +864,177 @@ class Session {
     // the saved bytes: reopening would draw them twice.
     const target = this.#editsTarget;
     const storeOriginal = hasEdits && target !== null && target.id === recentId && target.docId === docId;
+    const preview = shouldPreview(previewEnv());
     this.#savingDocId = docId;
     this.#saveError = null;
+    let shown: ShownPreview | null = null;
     try {
       const { info } = state;
       const unlocked = info.wasEncrypted || info.restricted;
       const keepOriginal = unlocked || info.signed || info.repaired;
       let name = unlocked ? unlockedName(state.name) : keepOriginal ? copyName(state.name) : state.name;
       let handle = keepOriginal ? null : this.#fileHandle;
-      // Ask for write access first, while the click still counts as a user gesture.
-      let writable = handle ? await canWriteHandle(handle) : false;
+      let writable = false;
       let asCopy = keepOriginal;
-      const check = this.#handleCheck;
-      if (handle && writable && check && !(await handleMatches(handle, check))) {
-        // Changed by another app since Leaflet stored it: never overwrite that, save a copy beside it.
-        if (!isCurrent()) return;
-        name = copyName(state.name);
-        handle = null;
-        writable = false;
-        asCopy = true;
-        this.#fileHandle = null;
-        this.#handleCheck = null;
+      // Whether the file may be overwritten in place: the user's permission (asked for while the click still
+      // counts as a user gesture) and the check that the file is still what Leaflet stored.
+      const settle = async (permission: Promise<boolean>): Promise<boolean> => {
+        writable = handle ? await permission : false;
+        const check = this.#handleCheck;
+        if (handle && writable && check && !(await handleMatches(handle, check))) {
+          // Changed by another app since Leaflet stored it: never overwrite that, save a copy beside it.
+          if (!isCurrent()) return false;
+          name = copyName(state.name);
+          handle = null;
+          writable = false;
+          asCopy = true;
+          this.#fileHandle = null;
+          this.#handleCheck = null;
+        }
+        return true;
+      };
+      const strategyNow = () =>
+        chooseSaveStrategy({
+          hasFileHandle: handle !== null,
+          canWriteHandle: writable,
+          canShareFiles: canShareFiles(),
+          isTouchApple: isTouchApple(),
+        });
+      let strategy: SaveStrategy | null = null;
+      if (!preview) {
+        // Ask for write access first, while the click still counts as a user gesture.
+        if (!(await settle(handle ? canWriteHandle(handle) : Promise.resolve(false)))) return;
+        strategy = strategyNow();
       }
-      const strategy = chooseSaveStrategy({
-        hasFileHandle: handle !== null,
-        canWriteHandle: writable,
-        canShareFiles: canShareFiles(),
-        isTouchApple: isTouchApple(),
-      });
       // The engine also renders page 1 of what it saves, for the list's thumbnail: with the boxes drawn in
       // and the fields as written. Never for a password document, whose first page isn't kept.
-      const { bytes, preview } = await engine.saveWithPreview([...objects], (hash) => images.bytes(hash), {
+      const { bytes, preview: thumb } = await engine.saveWithPreview([...objects], (hash) => images.bytes(hash), {
         fields: [...fields],
         ...(recentId && !info.wasEncrypted && !this.#readOnly ? { preview: THUMBNAIL_SIZE } : {}),
       });
       // Another file was opened meanwhile; these bytes may belong to either, so drop them.
       if (!isCurrent()) return;
-      const thumbnail = preview ? encodeThumbnail(preview).catch(() => null) : Promise.resolve(null);
+      if (preview) {
+        // Nothing is written until Download, which asks for write access from its own click.
+        shown = this.#showPreview(docId, name, bytes, handle);
+        const decision = await shown.decision;
+        if (!decision || !isCurrent()) return;
+        if (!(await settle(decision.permission))) return;
+        strategy = strategyNow();
+      }
+      const thumbnail = thumb ? encodeThumbnail(thumb).catch(() => null) : Promise.resolve(null);
       // A password document's entry becomes its unlocked original plus the edits, so the
       // boxes stay boxes. Asked for now, while this document is the one open in the engine.
       const toUnlocked = info.wasEncrypted && recentId !== null;
       const original = toUnlocked && hasEdits && !storeOriginal ? engine.original().catch(() => null) : Promise.resolve(null);
-      const result = await saveFile(bytes, name, strategy, handle ?? undefined);
+      const result = await saveFile(bytes, name, strategy!, handle ?? undefined);
       if (result !== 'saved' || !isCurrent() || this.#state.kind !== 'ready') return;
-      if (asCopy) this.#state = { ...this.#state, name };
-      const hash = await sha256(bytes).catch(() => '');
-      // Only a file written in place keeps its handle. A download or share (a copy, or write access
-      // refused) leaves the file behind the handle as it was, so it no longer matches what is stored.
-      const written = strategy === 'overwrite' ? handle : null;
-      // The file on disk now holds exactly what was saved.
-      if (written && this.#handleCheck) this.#handleCheck = [{ size: bytes.byteLength, sha256: hash }];
-      if (this.#edits === model) this.#markClean(revision, { objects, fields });
-      // Only while the document is still the one being edited: otherwise its edits weren't written now.
-      const editsWritten = this.#editsTarget === target ? this.#writeEditsNow() : Promise.resolve(false);
-      if (recentId) {
-        // An unlocked copy has no password, so its page count is no longer a secret.
-        const renamed = asCopy ? (unlocked ? { name, locked: false, pageCount: info.pages.length } : { name }) : {};
-        this.#queueHashWrite(recentId, async () => {
-          // Another tab edits this document (now, or since this save started): its entry is that tab's.
-          if (this.#handedOver.has(docId)) return;
-          // Only once the edits are stored: the original alone would lose the saved boxes.
-          if (storeOriginal && (await editsWritten)) {
-            await updateRecent(recentId, { ...renamed, savedSha256: hash || null, savedSize: bytes.byteLength }, written);
-            // The entry keeps the original bytes, so its thumbnail was the original page 1: now the saved one.
-            await this.#putPreview(recentId, await thumbnail);
-            return;
-          }
-          const unlockedOriginal = await original;
-          if (toUnlocked && (!hasEdits || unlockedOriginal)) {
-            // Without boxes the saved file is the unlocked original; with them, the worker's decrypted copy.
-            const kept = unlockedOriginal ?? bytes;
-            const keptHash = unlockedOriginal ? await sha256(unlockedOriginal).catch(() => '') : hash;
-            if (!(await replaceBytes(recentId, kept, keptHash, null))) return;
-            await updateRecent(recentId, unlockedOriginal ? { ...renamed, savedSha256: hash || null, savedSize: bytes.byteLength } : renamed);
-            await this.#startStoringEdits(recentId, docId);
-            return;
-          }
-          // The entry is about to hold the saved file, boxes drawn in. Any stored edits would draw
-          // them a second time: stop storing them, swap the bytes, and only then remove them, so a
-          // failed swap (storage full) leaves the original and its edits agreeing.
-          const stopped = hasEdits && target !== null && this.#editsTarget === target;
-          if (stopped) this.#editsTarget = null;
-          if (!(await replaceBytes(recentId, bytes, hash, written))) {
-            // The entry still holds the original, so its edits (as saved, not dirty) reopen correctly:
-            // keep storing them instead of leaving every later edit unstored.
-            if (stopped && target) this.#resumeStoring(target, docId);
-            return;
-          }
-          if (hasEdits) await removeEdits(recentId);
-          if (asCopy) await updateRecent(recentId, renamed);
-          // replaceBytes dropped the thumbnail. The engine's preview is what was saved; without one (it
-          // couldn't render) the page shown now is the best there is.
-          if (info.wasEncrypted) return;
-          const image = await thumbnail;
-          if (image) await this.#putPreview(recentId, image);
-          else this.#storeThumbnail(recentId, docId, info);
-        });
-      }
+      await this.#afterWrite({
+        docId,
+        recentId,
+        info,
+        model,
+        objects,
+        fields,
+        hasEdits,
+        revision,
+        target,
+        storeOriginal,
+        name,
+        asCopy,
+        handle,
+        strategy: strategy!,
+        bytes,
+        thumbnail,
+        original,
+        toUnlocked,
+        unlocked,
+      });
     } catch (err) {
       if (isCurrent()) this.#saveError = saveErrorMessage(err);
     } finally {
       if (this.#savingDocId === docId) this.#savingDocId = null;
+      shown?.finish();
+    }
+  }
+
+  /** What a save does once its file is written: the saved revision, the edits and the entry (see AGENTS.md, "Recent documents"). */
+  async #afterWrite(c: {
+    docId: number;
+    recentId: string | null;
+    info: DocInfo;
+    model: EditModel;
+    objects: readonly PageObject[];
+    fields: readonly FormValue[];
+    hasEdits: boolean;
+    revision: number;
+    target: { id: string; docId: number } | null;
+    storeOriginal: boolean;
+    name: string;
+    asCopy: boolean;
+    handle: FileSystemFileHandle | null;
+    strategy: SaveStrategy;
+    bytes: Uint8Array;
+    thumbnail: Promise<Blob | null>;
+    original: Promise<Uint8Array | null>;
+    toUnlocked: boolean;
+    unlocked: boolean;
+  }): Promise<void> {
+    const { docId, recentId, info, model, objects, fields, hasEdits, revision, target, storeOriginal, name, asCopy, handle, strategy, bytes, thumbnail, original, toUnlocked, unlocked } = c;
+    const current = this.#state;
+    if (asCopy && current.kind === 'ready') this.#state = { ...current, name };
+    const hash = await sha256(bytes).catch(() => '');
+    // Only a file written in place keeps its handle. A download or share (a copy, or write access
+    // refused) leaves the file behind the handle as it was, so it no longer matches what is stored.
+    const written = strategy === 'overwrite' ? handle : null;
+    // The file on disk now holds exactly what was saved.
+    if (written && this.#handleCheck) this.#handleCheck = [{ size: bytes.byteLength, sha256: hash }];
+    if (this.#edits === model) this.#markClean(revision, { objects, fields });
+    // Only while the document is still the one being edited: otherwise its edits weren't written now.
+    const editsWritten = this.#editsTarget === target ? this.#writeEditsNow() : Promise.resolve(false);
+    if (recentId) {
+      // An unlocked copy has no password, so its page count is no longer a secret.
+      const renamed = asCopy ? (unlocked ? { name, locked: false, pageCount: info.pages.length } : { name }) : {};
+      this.#queueHashWrite(recentId, async () => {
+        // Another tab edits this document (now, or since this save started): its entry is that tab's.
+        if (this.#handedOver.has(docId)) return;
+        // Only once the edits are stored: the original alone would lose the saved boxes.
+        if (storeOriginal && (await editsWritten)) {
+          await updateRecent(recentId, { ...renamed, savedSha256: hash || null, savedSize: bytes.byteLength }, written);
+          // The entry keeps the original bytes, so its thumbnail was the original page 1: now the saved one.
+          await this.#putPreview(recentId, await thumbnail);
+          return;
+        }
+        const unlockedOriginal = await original;
+        if (toUnlocked && (!hasEdits || unlockedOriginal)) {
+          // Without boxes the saved file is the unlocked original; with them, the worker's decrypted copy.
+          const kept = unlockedOriginal ?? bytes;
+          const keptHash = unlockedOriginal ? await sha256(unlockedOriginal).catch(() => '') : hash;
+          if (!(await replaceBytes(recentId, kept, keptHash, null))) return;
+          await updateRecent(recentId, unlockedOriginal ? { ...renamed, savedSha256: hash || null, savedSize: bytes.byteLength } : renamed);
+          await this.#startStoringEdits(recentId, docId);
+          return;
+        }
+        // The entry is about to hold the saved file, boxes drawn in. Any stored edits would draw
+        // them a second time: stop storing them, swap the bytes, and only then remove them, so a
+        // failed swap (storage full) leaves the original and its edits agreeing.
+        const stopped = hasEdits && target !== null && this.#editsTarget === target;
+        if (stopped) this.#editsTarget = null;
+        if (!(await replaceBytes(recentId, bytes, hash, written))) {
+          // The entry still holds the original, so its edits (as saved, not dirty) reopen correctly:
+          // keep storing them instead of leaving every later edit unstored.
+          if (stopped && target) this.#resumeStoring(target, docId);
+          return;
+        }
+        if (hasEdits) await removeEdits(recentId);
+        if (asCopy) await updateRecent(recentId, renamed);
+        // replaceBytes dropped the thumbnail. The engine's preview is what was saved; without one (it
+        // couldn't render) the page shown now is the best there is.
+        if (info.wasEncrypted) return;
+        const image = await thumbnail;
+        if (image) await this.#putPreview(recentId, image);
+        else this.#storeThumbnail(recentId, docId, info);
+      });
     }
   }
 
@@ -1340,6 +1497,8 @@ class Session {
 
   /** Forgets everything about the current document and makes results still in flight stale. */
   #reset(): void {
+    // The Save preview of the old document closes with it, writing nothing.
+    this.#closePreview(null);
     ++this.#docCounter;
     this.#pending = null;
     this.#opened = null;
@@ -1718,6 +1877,11 @@ class Session {
     return { recentId, objects: model.objects, fields: model.fields, dirty: this.dirty, saved: this.#savedTarget, pictures };
   }
 
+  /** Test hook: stops the current engine as if its worker had died (the real crash path: `onCrash`). */
+  simulateEngineCrash(): void {
+    this.#engine?.stop('The PDF engine stopped working');
+  }
+
   /** Test hook: marks the current engine stalled, since a test can't hang a real worker. */
   simulateEngineStall(): void {
     this.#engine?.simulateStall();
@@ -1926,6 +2090,8 @@ class Session {
   async #handOver(id: string): Promise<void> {
     let lock = this.#lock;
     if (!lock || lock.id !== id || lock.docId !== this.#docCounter) return;
+    // A save waiting on its preview is called off, so it doesn't hold the handover up: nothing is written.
+    if (this.#previewPending?.docId === lock.docId) this.cancelPreview();
     // A save in progress finishes first, with its entry write, so the edits handed over are stored
     // as saved and the entry records the saved file. The taker's timeout still bounds the wait.
     const run = this.#saveRun;
@@ -1967,6 +2133,8 @@ class Session {
 
   /** From here on this tab only shows the document: nothing is stored, and leaving loses nothing. */
   #becomeReadOnly(): void {
+    // Another tab owns the edits now: a file previewed from here would not be what they hold.
+    this.cancelPreview();
     if (this.#editsTimer !== null) clearTimeout(this.#editsTimer);
     this.#editsTimer = null;
     this.#editsPending = false;
@@ -2084,6 +2252,8 @@ class Session {
   }
 
   #crashed(): void {
+    // The state leaves ready without a #reset: a Save preview waiting on the document goes with it, writing nothing.
+    this.#closePreview(null);
     this.#pending = null;
     this.#fileHandle = null;
     this.#state = { kind: 'error', message: copy.errorEngine };
@@ -2096,6 +2266,7 @@ class Session {
       this.#crashed();
       return;
     }
+    this.#closePreview(null);
     this.#pending = null;
     this.#state = { kind: 'error', message: copy.errorNotPdf };
   }

@@ -61,8 +61,12 @@ export function shouldPreview(env: PreviewEnv): boolean {
 export function previewEnv(): PreviewEnv {
   return {
     pdfViewerEnabled: navigator.pdfViewerEnabled,
-    isTouchApple: isTouchApple(),
+    // A phone or tablet that says so in its user agent never previews, even where it reports no touch points
+    // (an emulated device): its save is the share sheet.
+    isTouchApple: isTouchApple() || /iPhone|iPad/.test(navigator.userAgent),
     webdriver: navigator.webdriver === true,
+    // Test only. Not gated behind `__leafletTestHooks` (as `__leafletForceInputPicker` isn't): specs that rely on real
+    // download events set this flag alone, and a page can only change its own saving, never anyone else's.
     forced: window.__leafletSavePreview,
   };
 }
