@@ -163,7 +163,7 @@ Some of these files don't exist yet; they arrive as the foundation work lands.
 - Every MuPDF object created during an operation (`Page`, `Pixmap`, `StructuredText`, temporary documents) is `destroy()`ed before the operation returns. The only long-lived objects are the open `PDFDocument`, the worker's cache of `Font`s (see "Drawing on save") and the open document's embedded-font cache for Edit text (`TextFonts`' `Font`s, destroyed in `closeDoc` before the document).
 - Supported browsers: last two major versions of Chrome, Edge, Firefox, Safari; iOS/iPadOS 17+.
 - Layout is responsive: with a document open, the editor bar is one row on top at widths of 768px and up; below that, a slim header (close, file name, zoom group, Save) and a tool bar fixed to the bottom. Touch targets are at least 44x44 px.
-- `README.md` is for people using Leaflet: plain second person, task first, no package or function names. Technical detail belongs here.
+- `README.md` is for people using Leaflet: plain second person, task first, no package or function names, except its short Architecture section, which names the tech stack and libraries. Technical detail belongs here. Its screenshot is `docs/images/hero.png` (the editor on a sample lease, light and dark split on a diagonal, 1800 px wide).
 
 ## Running checks
 
