@@ -12,6 +12,24 @@ export type SaveEnv = {
   isTouchApple: boolean;
 };
 
+export type PreviewEnv = {
+  /** `navigator.pdfViewerEnabled`: the browser has a built-in PDF viewer (undefined in older browsers). */
+  pdfViewerEnabled: boolean | undefined;
+  /** iPhone or iPad, including iPadOS reporting itself as a Mac. */
+  isTouchApple: boolean;
+  /** An automated browser (`navigator.webdriver`). */
+  webdriver: boolean;
+  /** Test only, `window.__leafletSavePreview`: true or false decides outright, 'detect' skips only the automation check. */
+  forced: boolean | 'detect' | undefined;
+};
+
+declare global {
+  interface Window {
+    /** Test only: true or false forces the Save preview on or off; 'detect' decides as a real browser would, automation aside. */
+    __leafletSavePreview?: boolean | 'detect';
+  }
+}
+
 export type SaveStrategy = 'overwrite' | 'share' | 'download';
 
 const UNLOCKED_SUFFIX = ' (unlocked)';
@@ -26,6 +44,27 @@ export function chooseSaveStrategy(env: SaveEnv): SaveStrategy {
   // iOS has no downloads folder worth the name; the share sheet offers Save to Files.
   if (env.isTouchApple && env.canShareFiles) return 'share';
   return 'download';
+}
+
+/**
+ * Whether a save shows the finished PDF in the browser's own viewer first. Desktop browsers with a
+ * viewer do; phones and tablets (share sheet) and browsers without one don't. Automated browsers
+ * don't unless a test asks, since many tests click Save and expect the file at once.
+ */
+export function shouldPreview(env: PreviewEnv): boolean {
+  if (typeof env.forced === 'boolean') return env.forced;
+  if (env.webdriver && env.forced !== 'detect') return false;
+  return env.pdfViewerEnabled === true && !env.isTouchApple;
+}
+
+/** The environment `shouldPreview` decides from, read from the browser. */
+export function previewEnv(): PreviewEnv {
+  return {
+    pdfViewerEnabled: navigator.pdfViewerEnabled,
+    isTouchApple: isTouchApple(),
+    webdriver: navigator.webdriver === true,
+    forced: window.__leafletSavePreview,
+  };
 }
 
 /** The name for a copy without the original's password or restrictions: `report.pdf` becomes `report (unlocked).pdf`. */

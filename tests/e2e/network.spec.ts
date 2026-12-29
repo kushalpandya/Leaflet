@@ -26,7 +26,7 @@ test('makes no third-party requests and no CSP violations', async ({ page, conte
 
   const response = await page.goto('/');
   // The preview server sends the production headers from public/_headers.
-  expect(response?.headers()['content-security-policy']).toContain("frame-ancestors 'none'");
+  expect(response?.headers()['content-security-policy']).toContain("frame-ancestors 'self'");
   await openFixture(page, 'user-password.pdf');
   const dialog = page.getByRole('dialog', { name: 'This PDF is password protected' });
   await dialog.getByLabel('Password').fill('open1');

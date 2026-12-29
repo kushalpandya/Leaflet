@@ -71,18 +71,28 @@ export async function leaveDrag(page: Page): Promise<void> {
 }
 
 /**
- * Makes saves capturable on every engine (call before the page loads): the downloaded Blob is kept
+ * Makes saves capturable on every engine (call before the page loads): the downloaded file is kept
  * instead of clicked and the share sheet isn't offered. Also turns on the test hooks that read the
  * edit model (`window.__leafletTest`).
+ *
+ * `window.__saved` holds the files a save wrote (a `File`, as `saveFile` makes); any other
+ * `application/pdf` Blob, such as the Save preview's, goes to `window.__previewed`. Automated browsers
+ * don't preview unless asked: `preview` sets `window.__leafletSavePreview` (`true` forces the dialog,
+ * `'detect'` decides as a real browser would, which needs the browser's PDF viewer).
  */
-export async function captureSaves(page: Page): Promise<void> {
-  await page.addInitScript(() => {
+export async function captureSaves(page: Page, options: { preview?: boolean | 'detect' } = {}): Promise<void> {
+  await page.addInitScript((preview) => {
     (window as unknown as { __leafletTestHooks: boolean }).__leafletTestHooks = true;
+    if (preview !== undefined) (window as unknown as { __leafletSavePreview: boolean | 'detect' }).__leafletSavePreview = preview;
     const saved: Blob[] = [];
+    const previewed: Blob[] = [];
     (window as unknown as { __saved: Blob[] }).__saved = saved;
+    (window as unknown as { __previewed: Blob[] }).__previewed = previewed;
     const createObjectURL = URL.createObjectURL.bind(URL);
     URL.createObjectURL = (blob: Blob | MediaSource) => {
-      if (blob instanceof Blob && blob.type === 'application/pdf') saved.push(blob);
+      if (blob instanceof Blob && blob.type === 'application/pdf') {
+        (blob instanceof File ? saved : previewed).push(blob);
+      }
       return createObjectURL(blob);
     };
     const click = HTMLAnchorElement.prototype.click;
@@ -91,7 +101,32 @@ export async function captureSaves(page: Page): Promise<void> {
       click.call(this);
     };
     Object.defineProperty(navigator, 'canShare', { value: undefined, configurable: true });
+  }, options.preview);
+}
+
+/**
+ * For `test.use(...)` in specs that show the Save preview. Playwright turns Firefox's own PDF viewer
+ * (pdf.js) off, so there is nothing to show the preview in. It is not on for every spec: with it on,
+ * a real download of a PDF opens in a new tab instead of firing Playwright's `download` event
+ * (save.spec.ts and recents.spec.ts wait for it). Other browsers ignore the pref.
+ */
+export const firefoxPdfViewer = { launchOptions: { firefoxUserPrefs: { 'pdfjs.disabled': false } } };
+
+/** The Save preview dialog. */
+export function previewDialog(page: Page): Locator {
+  return page.locator('dialog.save-preview');
+}
+
+/** Presses Download in the Save preview and returns the file it saved (needs captureSaves). */
+export async function downloadFromPreview(page: Page): Promise<Uint8Array> {
+  const count = await page.evaluate(() => (window as unknown as { __saved: Blob[] }).__saved.length);
+  await previewDialog(page).getByRole('button', { name: 'Download', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __saved: Blob[] }).__saved.length)).toBe(count + 1);
+  const bytes = await page.evaluate(async () => {
+    const saved = (window as unknown as { __saved: Blob[] }).__saved;
+    return [...new Uint8Array(await saved[saved.length - 1].arrayBuffer())];
   });
+  return new Uint8Array(bytes);
 }
 
 /** Presses Save and returns the saved file's bytes (needs captureSaves). */
