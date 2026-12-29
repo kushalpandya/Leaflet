@@ -102,8 +102,11 @@ function copied(payload: Payload, cut: boolean): void {
   else announce(copy.copied);
 }
 
-/** Copy (or Cut) of the selected object into a copy event's `data`, as `copySelected`, with the reason it wrote nothing. */
-export function copyOutcome(data: DataTransfer, cut: boolean): CopyOutcome {
+/**
+ * Copy (or Cut) of the selected object into a copy event's `data`, as `copySelected`, with the reason it wrote nothing.
+ * `written` runs once the data is set and before a cut removes the object: the event handler cancels the browser's own copy there.
+ */
+export function copyOutcome(data: DataTransfer, cut: boolean, written?: () => void): CopyOutcome {
   const c = selectedCopy();
   if (!c) return 'nothing';
   if (c.payload.object.type === 'image') {
@@ -121,6 +124,7 @@ export function copyOutcome(data: DataTransfer, cut: boolean): CopyOutcome {
   }
   data.setData('text/html', payloadHtml(c.payload, c.plain));
   if (c.plain !== '') data.setData('text/plain', c.plain);
+  written?.();
   copied(c.payload, cut);
   return 'written';
 }
@@ -134,22 +138,32 @@ export function copySelected(data: DataTransfer, cut: boolean): boolean {
   return copyOutcome(data, cut) === 'written';
 }
 
+/** What `copyViaClipboard` did: wrote, found the picture nowhere (its own notice is up), or couldn't write (the `copyFailed` notice is the caller's). */
+export type ViaOutcome = 'written' | 'missing' | 'failed';
+
+/** Shows the `copyFailed` notice for a copy that failed to write, and nothing for one that wrote or has shown its own notice. */
+function reportVia(outcome: ViaOutcome): void {
+  if (outcome === 'failed') session.copyFailed();
+}
+
 /**
  * Copy (or Cut) of the selected object through the asynchronous clipboard, for a picture whose bytes weren't ready when a
  * copy event fired and for the buttons where the browser has no copy event. The HTML is a promise, so the write starts inside
- * the gesture. Resolves whether it wrote; a picture nowhere shows its notice. A cut removes the object only if the same document is
+ * the gesture. Resolves whether it wrote; a picture nowhere shows its own notice (`missing`). A cut removes the object only if the same document is
  * still open and the same object still selected.
  */
-export async function copyViaClipboard(cut: boolean): Promise<boolean> {
+export async function copyViaClipboard(cut: boolean): Promise<ViaOutcome> {
   const c = selectedCopy();
-  if (!c || typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write) return false;
+  if (!c || typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write) return 'failed';
   const changed = watchDocument();
   const id = editor.selected;
+  let missing = false;
   const html = (async () => {
     if (c.payload.object.type === 'image') {
       const hash = c.payload.object.image;
       const bytes = pictures.get(hash)?.bytes ?? (await images.bytes(hash));
       if (!bytes) {
+        missing = true;
         session.imageMissing();
         throw new Error('missing-image');
       }
@@ -162,15 +176,15 @@ export async function copyViaClipboard(cut: boolean): Promise<boolean> {
   try {
     await navigator.clipboard.write([new ClipboardItem(items)]);
   } catch {
-    return false;
+    return missing ? 'missing' : 'failed';
   }
-  if (cut && (changed() || editor.selected !== id)) return true;
+  if (cut && (changed() || editor.selected !== id)) return 'written';
   if (cut) copied(c.payload, true);
   else {
     rememberCopy(c.payload.copyId, c.payload.fromPage, false);
     announce(copy.copied);
   }
-  return true;
+  return 'written';
 }
 
 /** Focuses the object `id` (so the keys act on it), as a newly drawn shape is: its element exists after the pending render. */
@@ -190,16 +204,24 @@ export async function pasteFrom(src: ClipSource): Promise<void> {
   if (payload) id = await pasteObject(payload);
   else if (src.image) id = await pastePicture(src.image);
   else {
-    // Longer HTML is never read (see `readPayload`): not parsed here either.
-    const fromHtml = src.html && src.html.length <= PAYLOAD_MAX ? htmlText(src.html) : '';
-    const text = src.text && src.text.trim() !== '' ? src.text : fromHtml;
+    // Longer HTML is never read (see `readPayload`): not parsed here either. Text over the limit places nothing, so it is not worked on.
+    const plain = src.text && src.text.trim() !== '' ? src.text : '';
+    const fromHtml = !plain && src.html && src.html.length <= PAYLOAD_MAX ? htmlText(src.html) : '';
+    const text = plain || fromHtml;
     if (text) id = pasteText(text);
   }
-  if (id) focusObject(id);
+  if (id) {
+    session.pasteWorked();
+    focusObject(id);
+  }
 }
 
 // The buttons call these with the guard on the event's target off (their own click is the target).
 let forced = false;
+// A Cut button asks the browser for a copy (the only command that fires an event outside an editable element): the copy
+// event's handler then cuts. And what the handler did, for the button to read after the command returns.
+let forcedCut = false;
+let handled: CopyOutcome | null = null;
 
 /** Runs `fn` with the clipboard handlers acting whatever the event's target (a button's `execCommand('copy')` fires one with focus on the button). */
 export function withForced<T>(fn: () => T): T {
@@ -211,6 +233,80 @@ export function withForced<T>(fn: () => T): T {
   }
 }
 
+/**
+ * The Cut and Copy buttons. `document.execCommand('copy')` inside the click fires the same `copy` event the keys do, so the
+ * handler does the work and keeps the click's gesture; what it did (not the command's return value, which WebKit reports false
+ * though the data was written) says whether it worked. When no handler acted (the browser fired no event, or none applied),
+ * the asynchronous clipboard writes the copy; if that fails too, the `copyFailed` notice shows.
+ */
+export function copyButton(cut: boolean): void {
+  try {
+    if (session.state.kind !== 'ready' || !session.engine || editor.editing !== null) return;
+    if (!canCopy(objectById(editor.selected)) || (cut && session.readOnly)) return;
+    handled = null;
+    forcedCut = cut;
+    try {
+      withForced(() => document.execCommand('copy'));
+    } catch {
+      // Treated as no handler having acted.
+    } finally {
+      forcedCut = false;
+    }
+    // Written, or told the user why not (picture nowhere), or waiting on the asynchronous clipboard from inside the handler.
+    if (handled !== null) return;
+    void copyViaClipboard(cut)
+      .then(reportVia)
+      .catch(() => session.copyFailed());
+  } catch {
+    session.copyFailed();
+  }
+}
+
+/** The first of the clipboard item's types that `pick` accepts, as a Blob. */
+async function itemBlob(item: ClipboardItem, pick: (type: string) => boolean): Promise<Blob | undefined> {
+  const type = item.types.find(pick);
+  return type ? item.getType(type) : undefined;
+}
+
+/**
+ * The Paste button: reads the system clipboard (`navigator.clipboard.read`, which asks the user the first time in some browsers
+ * and shows Safari's own Paste bubble) and pastes what it holds as the key does. Where reading is missing or refused it tries
+ * `readText`; when that fails too the `pasteUseKeys` notice tells the user to press the keys. Not while read-only.
+ */
+export async function pasteButton(): Promise<void> {
+  if (session.state.kind !== 'ready' || !session.engine || session.readOnly) return;
+  let src: ClipSource | null = null;
+  try {
+    if (navigator.clipboard?.read) {
+      src = {};
+      for (const item of await navigator.clipboard.read()) {
+        const html = await itemBlob(item, (t) => t === 'text/html');
+        const text = await itemBlob(item, (t) => t === 'text/plain');
+        const image = await itemBlob(item, (t) => IMAGE_TYPES.includes(t.toLowerCase()));
+        if (html && src.html === undefined) src.html = await html.text();
+        if (text && src.text === undefined) src.text = await text.text();
+        if (image && !src.image) src.image = image;
+      }
+    }
+  } catch {
+    src = null;
+  }
+  if (!src) {
+    try {
+      src = { text: await navigator.clipboard.readText() };
+    } catch {
+      session.pasteUseKeys();
+      return;
+    }
+  }
+  if (!src.html && !src.text && !src.image) return;
+  try {
+    await pasteFrom(src);
+  } catch {
+    // Nothing is placed; the clipboard itself was read.
+  }
+}
+
 /** Elements whose own copy and paste the page leaves alone, besides the typing targets. */
 const OWN_CLIPBOARD = '[data-form-field], dialog, [role="dialog"], [role="menu"], [role="listbox"]';
 
@@ -218,11 +314,11 @@ function ownsClipboard(el: EventTarget | null): boolean {
   return isTypingTarget(el) || (el instanceof Element && el.closest(OWN_CLIPBOARD) !== null);
 }
 
-/** Whether a clipboard event is for the document's objects: a document is open and nothing the user types into, or a menu or dialog, has it. */
-function applies(e: ClipboardEvent): boolean {
+/** Whether a clipboard event on `target` is for the document's objects: a document is open and nothing the user types into, or a menu or dialog, has it. */
+function applies(target: EventTarget | null): boolean {
   if (session.state.kind !== 'ready' || !session.engine) return false;
   // Firefox reports the body as an event's target whatever has focus: both are looked at.
-  if (!forced && (ownsClipboard(e.target) || ownsClipboard(document.activeElement))) return false;
+  if (!forced && (ownsClipboard(target) || ownsClipboard(document.activeElement))) return false;
   return editor.editing === null;
 }
 
@@ -232,15 +328,32 @@ function hasTextSelection(): boolean {
   return !!selection && !selection.isCollapsed && selection.toString() !== '';
 }
 
+/** Whether a copy (or cut) event on `target` would be answered: the one test the handler, `beforecopy` and the key fallback share. */
+function wouldCopy(cut: boolean, target: EventTarget | null): boolean {
+  if (!applies(target)) return false;
+  if (cut && session.readOnly) return false;
+  // A button's copy is of the selected object whatever text the page has selected.
+  return canCopy(objectById(editor.selected)) && (forced || !hasTextSelection());
+}
+
+/** Whether a paste event on `target` would be answered (what the clipboard holds is only known once it fires). */
+function wouldPaste(target: EventTarget | null): boolean {
+  return applies(target) && !session.readOnly;
+}
+
+// How many copy and cut events the handler has acted on: the key fallback compares it before and after a key press.
+let acted = 0;
+
 function onCopyOrCut(e: ClipboardEvent, cut: boolean): void {
   try {
-    if (!applies(e) || !e.clipboardData) return;
-    if (cut && session.readOnly) return;
-    if (!canCopy(objectById(editor.selected)) || hasTextSelection()) return;
-    const outcome = copyOutcome(e.clipboardData, cut);
+    if (!e.clipboardData || !wouldCopy(cut, e.target)) return;
+    acted++;
+    const asCut = cut || forcedCut;
+    const outcome = copyOutcome(e.clipboardData, asCut, () => e.preventDefault());
+    if (forced) handled = outcome;
     if (outcome === 'nothing') return;
     e.preventDefault();
-    if (outcome === 'wait') void copyViaClipboard(cut).then((ok) => ok || session.copyFailed()).catch(() => session.copyFailed());
+    if (outcome === 'wait') void copyViaClipboard(asCut).then(reportVia).catch(() => session.copyFailed());
   } catch {
     // A clipboard handler never throws: the browser's own copy or cut is then what happens.
   }
@@ -248,7 +361,7 @@ function onCopyOrCut(e: ClipboardEvent, cut: boolean): void {
 
 function onPaste(e: ClipboardEvent): void {
   try {
-    if (!applies(e) || !e.clipboardData || session.readOnly) return;
+    if (!e.clipboardData || !wouldPaste(e.target)) return;
     const src = sourceOf(e.clipboardData);
     if (!src.html && !src.text && !src.image) return;
     e.preventDefault();
@@ -258,16 +371,49 @@ function onPaste(e: ClipboardEvent): void {
   }
 }
 
+/**
+ * The key fallback for Cmd or Ctrl+C and +X (called from the `keydown`, which is not cancelled). Browsers fire a copy or cut
+ * event for the key and the handler answers it. Where one may fire none (Safari with focus on something that isn't
+ * editable and no text selected, which can leave the Edit menu's items disabled) a task later, when no handler acted since the
+ * key went down, the buttons' path does the copy. A browser that did fire the event has acted by then, so nothing is done
+ * twice. There is no such fallback for paste: reading the clipboard from a key needs a user-visible prompt or a hidden editable
+ * to receive the paste event (the Paste button covers it).
+ */
+export function keyCopy(cut: boolean, target: EventTarget | null): void {
+  if (!wouldCopy(cut, target)) return;
+  const before = acted;
+  setTimeout(() => {
+    if (acted === before) copyButton(cut);
+  }, 0);
+}
+
 /** Starts listening for the document's copy, cut and paste events. Returns the function that stops it. */
 export function installClipboard(): () => void {
   const oncopy = (e: ClipboardEvent) => onCopyOrCut(e, false);
   const oncut = (e: ClipboardEvent) => onCopyOrCut(e, true);
+  // WebKit enables its Edit menu's items for an event that isn't editable only when the matching `before` event is cancelled,
+  // and the menu item is what fires the real event: cancelled exactly when the handler would act.
+  const beforecopy = (e: Event) => {
+    if (wouldCopy(false, e.target)) e.preventDefault();
+  };
+  const beforecut = (e: Event) => {
+    if (wouldCopy(true, e.target)) e.preventDefault();
+  };
+  const beforepaste = (e: Event) => {
+    if (wouldPaste(e.target)) e.preventDefault();
+  };
   document.addEventListener('copy', oncopy);
   document.addEventListener('cut', oncut);
   document.addEventListener('paste', onPaste);
+  document.addEventListener('beforecopy', beforecopy);
+  document.addEventListener('beforecut', beforecut);
+  document.addEventListener('beforepaste', beforepaste);
   return () => {
     document.removeEventListener('copy', oncopy);
     document.removeEventListener('cut', oncut);
     document.removeEventListener('paste', onPaste);
+    document.removeEventListener('beforecopy', beforecopy);
+    document.removeEventListener('beforecut', beforecut);
+    document.removeEventListener('beforepaste', beforepaste);
   };
 }

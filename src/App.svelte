@@ -5,7 +5,8 @@
   import { startRouter } from './app/router';
   import { session } from './app/session.svelte';
   import { addImageFile, armMarkup, armTool, deselect, endEditing, forgetMissing, nudge, objectById, redo, removeSelected, rotateBy, toggleUnderline, undo } from './edit/actions';
-  import { installClipboard, preparePicture } from './edit/copypaste';
+  import { copyButton, installClipboard, keyCopy, pasteButton, preparePicture } from './edit/copypaste';
+  import { canCopy } from './edit/clipboard';
   import { editor } from './edit/editor.svelte';
   import ObjectLayer from './edit/ObjectLayer.svelte';
   import ToolOptions from './edit/ToolOptions.svelte';
@@ -101,10 +102,10 @@
   }
 
   function editingKey(event: KeyboardEvent) {
-    // Another tab edits the document: nothing here changes it.
-    if (event.defaultPrevented || session.readOnly) return;
+    if (event.defaultPrevented) return;
     const action = matchShortcut(event, navigator.platform);
-    if (!action) return;
+    // Another tab edits the document: nothing here changes it (Copy changes nothing, so it still works).
+    if (!action || (session.readOnly && action !== 'copy')) return;
     const target = event.target as Element | null;
     const inBox = target instanceof Element && target.closest('[data-text-editor]') !== null;
     const inField = target instanceof Element && target.closest('[data-form-field]') !== null;
@@ -132,6 +133,11 @@
         event.preventDefault();
         if (action === 'undo') undo();
         else redo();
+        return;
+      case 'copy':
+      case 'cut':
+        // Not cancelled: the browser's copy or cut event is how it normally happens. Only where none fires does `keyCopy` do it.
+        keyCopy(action === 'cut', target);
         return;
       case 'underline':
         // Only with a box selected: otherwise the browser's own shortcut stands.
@@ -188,6 +194,9 @@
 
   // Cut, Copy and Paste of the selected object: the document's clipboard events, for as long as the app lives.
   $effect(() => installClipboard());
+
+  /** An object that Copy can take is selected and not being typed in (a mark, or nothing, can't be copied). */
+  const copyable = $derived(editor.editing === null && canCopy(objectById(editor.selected)));
 
   // The selected picture's bytes are read ahead, since a copy event must write its data at once.
   $effect(() => {
@@ -268,6 +277,12 @@
       canRedo={session.edits.canRedo}
       onundo={undo}
       onredo={redo}
+      canCopy={copyable}
+      canCut={copyable && !session.readOnly}
+      canPaste={!session.readOnly}
+      oncut={() => copyButton(true)}
+      oncopy={() => copyButton(false)}
+      onpaste={() => void pasteButton()}
       readOnly={session.readOnly}
       onimage={(file) => void addImageFile(file)}
       onshape={(kind, keep) => {

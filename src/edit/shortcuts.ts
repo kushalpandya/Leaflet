@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Editing shortcuts. Undo and redo use the platform's modifier (Cmd on Apple, Ctrl elsewhere); the
+// Editing shortcuts. Undo, redo, underline, copy and cut use the platform's modifier (Cmd on Apple, Ctrl elsewhere); the
 // rest are plain keys (R and Shift+R turn a selected picture, T, E, P and H arm the Text, Edit text, Pen and Highlighter tools). The caller ignores everything but undo, redo and underline while the user is typing.
 import { isApple } from '../landing/shortcut';
 
@@ -7,6 +7,8 @@ export type Shortcut =
   | 'undo'
   | 'redo'
   | 'underline'
+  | 'copy'
+  | 'cut'
   | 'delete'
   | 'nudge-up'
   | 'nudge-down'
@@ -52,6 +54,9 @@ export function matchShortcut(e: ShortcutKeys, platform: string): Shortcut | nul
     if (l === 'z') return e.shiftKey ? 'redo' : 'undo';
     if (l === 'y' && !apple && !e.shiftKey) return 'redo';
     if (l === 'u' && !e.shiftKey) return 'underline';
+    // Only a fallback for browsers that fire no copy or cut event (see "Copy and paste"); paste has none.
+    if (l === 'c' && !e.shiftKey) return 'copy';
+    if (l === 'x' && !e.shiftKey) return 'cut';
     return null;
   }
   if (e.metaKey || e.ctrlKey || e.altKey) return null;

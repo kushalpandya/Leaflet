@@ -138,3 +138,25 @@ test('P arms the Pen and H the Highlighter, with no modifier', () => {
     expect(matchShortcut(key('r'), platform)).toBe('rotate-right');
   }
 });
+
+test('copy and cut are the platform modifier with C and X, no Shift, no Alt', () => {
+  expect(matchShortcut(key('c', { metaKey: true }), MAC)).toBe('copy');
+  expect(matchShortcut(key('x', { metaKey: true }), MAC)).toBe('cut');
+  expect(matchShortcut(key('C', { metaKey: true }), MAC)).toBe('copy');
+  expect(matchShortcut(key('c', { ctrlKey: true }), WIN)).toBe('copy');
+  expect(matchShortcut(key('x', { ctrlKey: true }), 'Linux x86_64')).toBe('cut');
+  // The other platform's modifier, Shift (Ctrl+Shift+C is the developer tools) and Alt are other commands.
+  expect(matchShortcut(key('c', { ctrlKey: true }), MAC)).toBeNull();
+  expect(matchShortcut(key('c', { metaKey: true }), WIN)).toBeNull();
+  expect(matchShortcut(key('c', { ctrlKey: true, shiftKey: true }), WIN)).toBeNull();
+  expect(matchShortcut(key('x', { metaKey: true, shiftKey: true }), MAC)).toBeNull();
+  expect(matchShortcut(key('c', { metaKey: true, altKey: true }), MAC)).toBeNull();
+  // Paste has no shortcut here: the browser's paste event is the only path.
+  expect(matchShortcut(key('v', { metaKey: true }), MAC)).toBeNull();
+  expect(matchShortcut(key('v', { ctrlKey: true }), WIN)).toBeNull();
+  // Plain C and X are nothing.
+  expect(matchShortcut(key('c'), MAC)).toBeNull();
+  expect(matchShortcut(key('x'), WIN)).toBeNull();
+  // A layout with no Latin letter there uses the key's position.
+  expect(matchShortcut(key('с', { metaKey: true }, 'KeyC'), MAC)).toBe('copy');
+});

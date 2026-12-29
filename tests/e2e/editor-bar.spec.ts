@@ -144,7 +144,7 @@ test('phone tab order walks the header and the bottom tools, with no stop of the
   await openFixture(page, 'plain.pdf');
   await page.getByRole('button', { name: 'Back to start' }).focus();
   // The tools come before the zoom group and Save in the page, as on wide screens.
-  for (const name of ['Undo', 'Redo', 'Select', 'Text', 'Edit text', 'Image', 'Shapes', 'Pen', 'Highlighter', 'Markup', 'Comment', 'Redact', 'Zoom out', 'Zoom in', 'Fit width', 'Save']) {
+  for (const name of ['Undo', 'Redo', 'Cut', 'Copy', 'Paste', 'Select', 'Text', 'Edit text', 'Image', 'Shapes', 'Pen', 'Highlighter', 'Markup', 'Comment', 'Redact', 'Zoom out', 'Zoom in', 'Fit width', 'Save']) {
     await page.keyboard.press('Tab');
     await expect(page.getByRole('button', { name, exact: true }), name).toBeFocused();
   }
@@ -225,12 +225,12 @@ for (const scheme of ['light', 'dark'] as const) {
   });
 }
 
-test('the tools row reads Undo, Redo, Select, Text, Edit text, Image, Shapes, Pen, Highlighter, Markup, Comment, Redact, and its buttons are as big as each other', async ({ page }) => {
+test('the tools row reads Undo, Redo, Cut, Copy, Paste, Select, Text, Edit text, Image, Shapes, Pen, Highlighter, Markup, Comment, Redact, and its buttons are as big as each other', async ({ page }) => {
   await openFixture(page, 'plain.pdf');
   const bar = page.getByRole('toolbar', { name: 'Document toolbar' });
   await expect(bar.getByRole('button', { name: 'Select' })).toBeVisible();
   const names = await bar.getByRole('group', { name: 'Tools' }).getByRole('button').evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')));
-  expect(names).toEqual(['Undo', 'Redo', 'Select', 'Text', 'Edit text', 'Image', 'Shapes', 'Pen', 'Highlighter', 'Markup', 'Comment', 'Redact']);
+  expect(names).toEqual(['Undo', 'Redo', 'Cut', 'Copy', 'Paste', 'Select', 'Text', 'Edit text', 'Image', 'Shapes', 'Pen', 'Highlighter', 'Markup', 'Comment', 'Redact']);
   const text = (await bar.getByRole('button', { name: 'Text', exact: true }).boundingBox())!;
   const image = (await bar.getByRole('button', { name: 'Image', exact: true }).boundingBox())!;
   expect(image.height).toBeCloseTo(text.height, 1);
@@ -276,7 +276,7 @@ test('wide screens: Back, name, tools, then zoom directly before Save, in the pa
   await openFixture(page, 'plain.pdf');
   const bar = page.getByRole('toolbar', { name: 'Document toolbar' });
   await expect(bar.getByRole('button', { name: 'Save' })).toBeVisible();
-  const expected = ['Back to start', 'Undo', 'Redo', 'Select', 'Text', 'Edit text', 'Image', 'Shapes', 'Pen', 'Highlighter', 'Markup', 'Comment', 'Redact', 'Zoom out', 'Zoom in', 'Fit width', 'Save'];
+  const expected = ['Back to start', 'Undo', 'Redo', 'Cut', 'Copy', 'Paste', 'Select', 'Text', 'Edit text', 'Image', 'Shapes', 'Pen', 'Highlighter', 'Markup', 'Comment', 'Redact', 'Zoom out', 'Zoom in', 'Fit width', 'Save'];
   expect(await buttonNames(page)).toEqual(expected);
   // The same left to right on screen, with the file name after Back to start and before the tools.
   const lefts = await bar.getByRole('button').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().left));
@@ -324,10 +324,13 @@ for (const [width, height] of [[375, 667], [360, 640]]) {
     expect(small.width).toBeLessThanOrEqual(1);
     expect(await percent.getAttribute('aria-live')).toBe('polite');
 
-    // The bottom row: the twelve tools, each a full 44 px target, scrolling sideways (the page itself never does).
+    // The bottom row: the fifteen tools, each a full 44 px target, scrolling sideways (the page itself never does).
     expect(await tools.getByRole('button').evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')))).toEqual([
       'Undo',
       'Redo',
+      'Cut',
+      'Copy',
+      'Paste',
       'Select',
       'Text',
       'Edit text',
@@ -344,7 +347,7 @@ for (const [width, height] of [[375, 667], [360, 640]]) {
       expect(b.height).toBeGreaterThanOrEqual(43.9);
       expect(b.left).toBeGreaterThanOrEqual(0);
     }
-    // Twelve tools may hold more than fits (at 360 px they do): the row scrolls sideways, the page never does,
+    // Fifteen tools may hold more than fits (at 360 px they do): the row scrolls sideways, the page never does,
     // and the last tool can be brought into view.
     await tools.getByRole('button', { name: 'Redact', exact: true }).scrollIntoViewIfNeeded();
     const last = await tools.getByRole('button', { name: 'Redact', exact: true }).evaluate((el) => el.getBoundingClientRect());
@@ -380,7 +383,7 @@ test('the bottom row scrolls sideways when it holds more than fits, and focus sc
   // Tab to the last tool: the row follows focus, and Tab never stops on the row itself.
   test.skip(!!testInfo.project.use.isMobile || testInfo.project.name === 'ipad', 'no Tab key on touch devices');
   await page.getByRole('button', { name: 'Undo', exact: true }).focus();
-  for (let i = 0; i < 11; i++) await page.keyboard.press('Tab');
+  for (let i = 0; i < 14; i++) await page.keyboard.press('Tab');
   const markup = page.getByRole('button', { name: 'Redact', exact: true });
   await expect(markup).toBeFocused();
   const [row, last] = [(await tools.boundingBox())!, (await markup.boundingBox())!];

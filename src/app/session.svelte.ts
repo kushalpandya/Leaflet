@@ -59,7 +59,7 @@ const RAISED: string[] = [
   copy.errorImageUnreadable,
   copy.noInkFound,
   copy.noTextToMark,
-  copy.errorImageMissing,
+  copy.copyImageMissing,
   copy.copyFailedMac,
   copy.copyFailedOther,
   copy.pasteUseKeysMac,
@@ -968,7 +968,7 @@ class Session {
     for (const n of RAISED) if (this.#raised.includes(n)) all.push(n);
     const shown = all.filter((n) => !this.#dismissed.includes(n));
     // A save error comes first: it is the newest and needs action.
-    return this.#saveError ? [this.#saveError, ...shown.filter((n) => n !== this.#saveError)] : shown;
+    return this.#saveError ? [this.#saveError, ...shown] : shown;
   }
 
   /** Hides a notice until another document is opened. */
@@ -1057,9 +1057,14 @@ class Session {
     this.#raise(isApple(navigator.platform) ? copy.pasteUseKeysMac : copy.pasteUseKeysOther);
   }
 
+  /** Takes the `pasteUseKeys` notice down: a paste has placed something, so the advice is out of date. */
+  pasteWorked(): void {
+    this.#raised = this.#raised.filter((n) => n !== copy.pasteUseKeysMac && n !== copy.pasteUseKeysOther);
+  }
+
   /** Shows the notice for a picture to copy that this device no longer has, until it is dismissed. */
   imageMissing(): void {
-    this.#raise(copy.errorImageMissing);
+    this.#raise(copy.copyImageMissing);
   }
 
   /** Shows `text` (one of the editing tools' notices) until it is dismissed, even if it was before. */

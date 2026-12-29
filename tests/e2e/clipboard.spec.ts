@@ -19,7 +19,7 @@ test.beforeEach(async ({ page, context, browserName }) => {
 });
 
 const isTouch = (info: TestInfo) => !!info.project.use.hasTouch;
-/** The keys are the path on a computer; phones and tablets paste through the buttons (a later task). */
+/** The keys are the path on a computer; phones and tablets copy and paste through the buttons. */
 const keyboardOnly = (info: TestInfo) => test.skip(isTouch(info), 'keyboard');
 
 type Obj = PageObject & Record<string, unknown>;
@@ -153,6 +153,7 @@ for (const kind of kinds) {
     await newest(page, 2);
     expectCopy(orig, (await objects(page))[1], 12);
     // The pasted copy is selected and focused, so its own keys act on it; a second paste is of the same copy.
+    await expect(page.locator(`[data-object-id="${(await objects(page))[1].id}"]`)).toBeFocused();
     await page.keyboard.press('ControlOrMeta+V');
     await newest(page, 3);
     expectCopy(orig, (await objects(page))[2], 24);
@@ -467,4 +468,323 @@ test('a text mark is never copied: the keys leave the clipboard alone', async ({
   await newest(page, 3);
   const all = await objects(page);
   expect(all.map((o) => o.type)).toEqual(['shape', 'markup', 'shape']);
+});
+
+// The buttons: Cut, Copy and Paste after Undo and Redo.
+
+/** `aria-disabled` of Cut, Copy and Paste, in that order. */
+const disabled = (page: Page) =>
+  Promise.all(['Cut', 'Copy', 'Paste'].map(async (n) => (await button(page, n).getAttribute('aria-disabled')) === 'true'));
+
+/** A tap on a touch project, else a click. */
+async function press(page: Page, name: string, info: TestInfo): Promise<void> {
+  if (isTouch(info)) await button(page, name).tap();
+  else await button(page, name).click();
+}
+
+const notice = (page: Page) => page.getByText('To paste, press', { exact: false });
+
+test('Cut, Copy and Paste follow the selection: shape, nothing, a text mark', async ({ page }) => {
+  await openDoc(page, 'markup.pdf');
+  await expect(button(page, 'Cut')).toBeVisible();
+  // Nothing selected: Cut and Copy off, Paste on.
+  expect(await disabled(page)).toEqual([true, true, false]);
+  await kinds[1].add(page);
+  const shapeId = await newest(page, 1);
+  expect(await disabled(page)).toEqual([false, false, false]);
+  // A click on a disabled button does nothing.
+  await page.keyboard.press('Escape');
+  await expect.poll(() => disabled(page)).toEqual([true, true, false]);
+  await button(page, 'Cut').click({ force: true });
+  expect(await count(page)).toBe(1);
+  // Escape left focus on the shape, so focus has to leave and come back to select it again.
+  await page.locator(`[data-object-id="${shapeId}"]`).blur();
+  await page.locator(`[data-object-id="${shapeId}"]`).focus();
+  await expect.poll(() => disabled(page)).toEqual([false, false, false]);
+  // A text mark can't be copied.
+  await button(page, 'Markup').click();
+  await page.getByRole('menuitem', { name: 'Highlight', exact: true }).click();
+  await clickPage(page, { x: 78, y: 116 });
+  const markId = await newest(page, 2);
+  await page.locator(`[data-object-id="${markId}"]`).focus();
+  await expect.poll(() => disabled(page)).toEqual([true, true, false]);
+  await button(page, 'Copy').click({ force: true });
+  await expect(page.locator('#clipboard-status')).toHaveText('');
+});
+
+test('the buttons sit right after Redo and carry their shortcut in the title', async ({ page }) => {
+  await openDoc(page);
+  const names = await page.getByRole('group', { name: 'Tools' }).getByRole('button').evaluateAll((els) => els.slice(0, 6).map((e) => e.getAttribute('aria-label')));
+  expect(names).toEqual(['Undo', 'Redo', 'Cut', 'Copy', 'Paste', 'Select']);
+  const title = await button(page, 'Copy').getAttribute('title');
+  expect(title).toMatch(/^Copy \((⌘C|Ctrl\+C)\)$/);
+});
+
+test('a read-only tab has Cut and Paste off', async ({ page, context }) => {
+  await openDoc(page);
+  await kinds[1].add(page);
+  await newest(page, 1);
+  await page.evaluate(() => (window as unknown as { __leafletTest: { settled(): Promise<void> } }).__leafletTest.settled());
+  const other = await context.newPage();
+  await other.addInitScript(() => {
+    localStorage.setItem('leaflet.installHintDismissed', 'true');
+    (window as unknown as { __leafletTestHooks: boolean }).__leafletTestHooks = true;
+  });
+  await other.goto(page.url());
+  await expect(other.getByText('This document is open for editing in another tab.')).toBeVisible();
+  // Copy is on while an object is selected (it changes nothing); with nothing selected, as here, it is off with the rest.
+  expect(await disabled(other)).toEqual([true, true, true]);
+  await other.bringToFront();
+  const before = await count(other);
+  await button(other, 'Paste').click({ force: true });
+  await other.waitForTimeout(300);
+  expect(await count(other)).toBe(before);
+  await expect(notice(other)).toHaveCount(0);
+});
+
+/** Records the HTML a copy event puts on the clipboard (the page's own listener runs after Leaflet's), for browsers whose clipboard can't be read back. */
+async function recordCopies(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const w = window as unknown as { __copied: string[] };
+    w.__copied = [];
+    window.addEventListener('copy', (e) => w.__copied.push(e.clipboardData?.getData('text/html') ?? ''));
+  });
+}
+
+test('Copy button then Paste button duplicates the object; in WebKit the Paste button points to the keys', async ({ page, browserName }, info) => {
+  await openDoc(page);
+  await kinds[1].add(page);
+  const id = await newest(page, 1);
+  const [orig] = await objects(page);
+  await recordCopies(page);
+  await press(page, 'Copy', info);
+  await expect(page.locator('#clipboard-status')).toHaveText('Copied');
+  await expect(notice(page)).toHaveCount(0);
+  await expect(page.getByText("Couldn't copy", { exact: false })).toHaveCount(0);
+  expect(await count(page)).toBe(1);
+  await press(page, 'Paste', info);
+  if (browserName === 'webkit') {
+    // Playwright's WebKit refuses to read the clipboard (Safari asks the user); the notice says what works.
+    await expect(notice(page)).toBeVisible();
+    const html = await page.evaluate(() => (window as unknown as { __copied: string[] }).__copied[0]);
+    expect(html).toContain('data-payload');
+    await page.locator(`[data-object-id="${id}"]`).focus();
+    expect(await syntheticPaste(page, { html })).toBe(true);
+  }
+  await newest(page, 2);
+  expectCopy(orig, (await objects(page))[1], 12);
+  // A paste that worked takes the advice to use the keys down.
+  await expect(notice(page)).toHaveCount(0);
+});
+
+test('Cut button removes the object in one step and undo brings it back; the next Paste lands where it was', async ({ page, browserName }, info) => {
+  await openDoc(page);
+  await kinds[1].add(page);
+  await newest(page, 1);
+  const before = await objects(page);
+  await recordCopies(page);
+  await press(page, 'Cut', info);
+  await expect.poll(() => count(page)).toBe(0);
+  await button(page, 'Undo').click();
+  expect(await objects(page)).toEqual(before);
+  await page.locator(`[data-object-id="${before[0].id}"]`).focus();
+  await press(page, 'Cut', info);
+  await expect.poll(() => count(page)).toBe(0);
+  await press(page, 'Paste', info);
+  if (browserName === 'webkit') {
+    const html = await page.evaluate(() => (window as unknown as { __copied: string[] }).__copied.at(-1));
+    expect(await syntheticPaste(page, { html })).toBe(true);
+  }
+  await newest(page, 1);
+  expectCopy(before[0], (await objects(page))[0], 0);
+});
+
+test('on a phone or tablet: tap a shape, tap Copy (Copied, no notice), tap Cut (the shape is gone)', async ({ page }, info) => {
+  test.skip(!isTouch(info), 'touch');
+  await openDoc(page);
+  await kinds[1].add(page);
+  await newest(page, 1);
+  // The new shape is selected (its outline is too thin to tap reliably).
+  await expect.poll(() => disabled(page)).toEqual([false, false, false]);
+  await button(page, 'Copy').tap();
+  await expect(page.locator('#clipboard-status')).toHaveText('Copied');
+  await expect(page.locator('[role="alert"], [role="status"]').filter({ hasText: /Couldn't|To paste/ })).toHaveCount(0);
+  await button(page, 'Cut').tap();
+  await expect.poll(() => count(page)).toBe(0);
+});
+
+test('Copy with execCommand unavailable falls back to the asynchronous clipboard, for a picture too', async ({ page, browserName }, info) => {
+  test.skip(browserName === 'webkit', 'Playwright WebKit cannot read the clipboard back');
+  await page.addInitScript(() => {
+    document.execCommand = () => false;
+  });
+  await page.goto('/');
+  await openDoc(page);
+  await kinds[4].add(page);
+  const id = await newest(page, 1);
+  const [orig] = await objects(page);
+  await page.locator(`[data-object-id="${id}"]`).focus();
+  await press(page, 'Copy', info);
+  await expect(page.locator('#clipboard-status')).toHaveText('Copied');
+  await press(page, 'Paste', info);
+  await newest(page, 2);
+  const pasted = (await objects(page))[1];
+  expect(pasted.type).toBe('image');
+  expect(pasted.image).toBe(orig.image);
+});
+
+// The fallbacks for a browser that fires no copy or cut event for the keys (Safari, with nothing editable focused).
+
+test('the key fallback never copies twice or cuts twice', async ({ page }, info) => {
+  keyboardOnly(info);
+  await openDoc(page);
+  await kinds[1].add(page);
+  await kinds[2].add(page);
+  const [first, second] = await Promise.all([0, 1].map(async (i) => (await objects(page))[i].id));
+  // How many copy and cut events the page saw (a second fallback would fire one more copy event through the button's path).
+  await page.evaluate(() => {
+    const w = window as unknown as { __events: string[] };
+    w.__events = [];
+    for (const type of ['copy', 'cut']) document.addEventListener(type, () => w.__events.push(type));
+  });
+  const events = () => page.evaluate(() => (window as unknown as { __events: string[] }).__events);
+  await focusObject(page, second);
+  await page.keyboard.press('ControlOrMeta+C');
+  // The fallback runs a task after the key: wait for it.
+  await page.waitForTimeout(200);
+  expect(await events()).toEqual(['copy']);
+  expect(await count(page)).toBe(2);
+  await focusObject(page, first);
+  await page.keyboard.press('ControlOrMeta+X');
+  await page.waitForTimeout(200);
+  expect(await events()).toEqual(['copy', 'cut']);
+  // One object went, once; undo is one step back to both.
+  expect((await objects(page)).map((o) => o.id)).toEqual([second]);
+  await button(page, 'Undo').click();
+  expect((await objects(page)).map((o) => o.id)).toEqual([first, second]);
+});
+
+test('a keydown alone, with no copy event after it, still copies (the fallback writes the clipboard)', async ({ page, browserName }, info) => {
+  keyboardOnly(info);
+  test.skip(browserName !== 'chromium', 'The fallback outside a real key press needs Chromium clipboard access');
+  await openDoc(page);
+  await kinds[1].add(page);
+  const id = await newest(page, 1);
+  const [orig] = await objects(page);
+  // Something else on the clipboard, so a fallback that wrote nothing would show: it would paste this as a text box.
+  await page.evaluate(() => navigator.clipboard.writeText('stale'));
+  await focusObject(page, id);
+  // Only the keydown, which fires no native copy.
+  await page.evaluate(() => {
+    const apple = /Mac|iPhone|iPad/.test(navigator.platform);
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', code: 'KeyC', metaKey: apple, ctrlKey: !apple, bubbles: true, cancelable: true }));
+  });
+  await expect(page.locator('#clipboard-status')).toHaveText('Copied');
+  expect(await count(page)).toBe(1);
+  await page.keyboard.press('ControlOrMeta+V');
+  await newest(page, 2);
+  const pasted = (await objects(page))[1];
+  expect(pasted.type).toBe('shape');
+  expectCopy(orig, pasted, 12);
+});
+
+test('the before events are cancelled exactly when the clipboard handlers would act', async ({ page }, info) => {
+  keyboardOnly(info);
+  await openDoc(page);
+  const prevented = (type: string) =>
+    page.evaluate((t) => {
+      const e = new Event(t, { bubbles: true, cancelable: true });
+      (document.activeElement ?? document.body).dispatchEvent(e);
+      return e.defaultPrevented;
+    }, type);
+  // Nothing selected: copy and cut have nothing to do; paste may.
+  expect([await prevented('beforecopy'), await prevented('beforecut'), await prevented('beforepaste')]).toEqual([false, false, true]);
+  await kinds[0].add(page);
+  const textId = await newest(page, 1);
+  await focusObject(page, textId);
+  expect([await prevented('beforecopy'), await prevented('beforecut'), await prevented('beforepaste')]).toEqual([true, true, true]);
+  // The size field: the browser's own.
+  await page.getByRole('spinbutton', { name: 'Size' }).focus();
+  expect([await prevented('beforecopy'), await prevented('beforecut'), await prevented('beforepaste')]).toEqual([false, false, false]);
+});
+
+// Native behaviour is kept where the user types or picks.
+
+test('the size field keeps native copy and paste, and a copied object is not pasted into it', async ({ page }, info) => {
+  keyboardOnly(info);
+  await openDoc(page);
+  await kinds[0].add(page);
+  const id = await newest(page, 1);
+  await focusObject(page, id);
+  await page.keyboard.press('ControlOrMeta+C');
+  const size = page.getByRole('spinbutton', { name: 'Size' });
+  await size.focus();
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.press('ControlOrMeta+V');
+  await page.waitForTimeout(200);
+  expect(await count(page)).toBe(1);
+  // The field's own copy, then its own paste (a number field refuses the object's text above, so type a number first).
+  await size.fill('18');
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.press('ControlOrMeta+C');
+  await page.keyboard.press('ControlOrMeta+V');
+  await page.waitForTimeout(200);
+  expect(await count(page)).toBe(1);
+  await expect(size).toHaveValue('18');
+});
+
+test('a copied object is not pasted while a menu is open', async ({ page }, info) => {
+  keyboardOnly(info);
+  await openDoc(page);
+  await kinds[1].add(page);
+  const id = await newest(page, 1);
+  await focusObject(page, id);
+  await page.keyboard.press('ControlOrMeta+C');
+  // Opened from the keyboard, so focus is on its first item.
+  await button(page, 'Shapes').focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('menuitem', { name: 'Line', exact: true })).toBeFocused();
+  await page.keyboard.press('ControlOrMeta+V');
+  await page.waitForTimeout(200);
+  expect(await count(page)).toBe(1);
+  await page.keyboard.press('Escape');
+});
+
+// A paste that is still preparing a picture places nothing in a document opened (or left) meanwhile.
+
+test('a picture paste still preparing when the document is left places nothing anywhere', async ({ page, browserName }) => {
+  syntheticOnly(browserName);
+  await openDoc(page);
+  const unknown = 'c'.repeat(64);
+  const html = wrap(
+    { v: 1, kind: 'leaflet-object', copyId: 'foreign3', object: { ...IMAGE, image: unknown }, from: { page: 0 }, picture: { hash: unknown, type: 'image/png' } },
+    readFileSync(OUT + 'alpha.png').toString('base64'),
+  );
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  // The paste and Back to start in one turn: the picture is still being prepared when the document goes.
+  await page.evaluate((h) => {
+    const dt = new DataTransfer();
+    dt.setData('text/html', h);
+    (document.activeElement ?? document.body).dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    document.querySelector<HTMLElement>('[aria-label="Back to start"]')!.click();
+  }, html);
+  await openDoc(page, 'offset.pdf');
+  await page.evaluate(() => (window as unknown as { __leafletTest: { settled(): Promise<void> } }).__leafletTest.settled());
+  await page.waitForTimeout(500);
+  expect(await count(page)).toBe(0);
+  expect(errors).toEqual([]);
+});
+
+test('text over the size limit pastes nothing, and a normal paste afterwards still works', async ({ page, browserName }) => {
+  syntheticOnly(browserName);
+  await openDoc(page);
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await syntheticPaste(page, { text: 'x'.repeat(100_001) });
+  await page.waitForTimeout(300);
+  expect(await count(page)).toBe(0);
+  await syntheticPaste(page, { text: 'fine' });
+  await expect.poll(() => count(page)).toBe(1);
+  expect(errors).toEqual([]);
 });

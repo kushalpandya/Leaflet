@@ -19,6 +19,8 @@
   let button = $state<HTMLButtonElement | null>(null);
   let menu = $state<HTMLDivElement | null>(null);
   let open = $state(false);
+  /** Where the button was when the menu was placed: a scroll that leaves it there (the tool row scrolling it into view as it took focus) keeps the menu open. */
+  let anchoredAt: { left: number; top: number } | null = null;
   /** The button was double-clicked: the next pick keeps the tool armed. */
   let keepNext = false;
 
@@ -42,6 +44,8 @@
     await tick();
     if (!menu || !button) return;
     anchorPopup(menu, button);
+    const { left, top } = button.getBoundingClientRect();
+    anchoredAt = { left, top };
     if (focusFirst) menuItems()[0]?.focus({ preventScroll: true });
   }
 
@@ -102,7 +106,10 @@
       if (!menu?.contains(t) && !button?.contains(t)) hide(false);
     };
     const scroll = (e: Event) => {
-      if (e.target instanceof Node && e.target.contains(button) && !menu?.contains(e.target)) hide(false);
+      if (!(e.target instanceof Node) || !e.target.contains(button) || menu?.contains(e.target)) return;
+      const now = button?.getBoundingClientRect();
+      if (anchoredAt && now && now.left === anchoredAt.left && now.top === anchoredAt.top) return;
+      hide(false);
     };
     const resize = () => hide(false);
     window.addEventListener('keydown', key, true);

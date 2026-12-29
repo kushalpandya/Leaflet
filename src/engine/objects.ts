@@ -15,7 +15,8 @@ export const SIZE_MAX = 144;
 
 /** The longest id and text `parseObject` accepts, in UTF-16 units. */
 const ID_MAX = 64;
-const TEXT_MAX = 100_000;
+/** The most characters a text box or comment holds. */
+export const TEXT_MAX = 100_000;
 const FIELD_NAME_MAX = 1000;
 const FIELD_VALUE_MAX = 100_000;
 

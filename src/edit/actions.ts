@@ -20,7 +20,7 @@ import {
 } from '../engine/geometry';
 import { INK_COLOURS } from '../engine/ink';
 import { MARKUP_QUADS_MAX, selectQuads, wordQuads } from '../engine/markup';
-import { POINTS_MAX, SIZE_MAX, SIZE_MIN, editedTextObject } from '../engine/objects';
+import { POINTS_MAX, SIZE_MAX, SIZE_MIN, TEXT_MAX, editedTextObject } from '../engine/objects';
 import { canJoin, growPen, limitPoints, penGeometry, thinStroke, type ViewStroke } from '../engine/pen';
 import { BUBBLE_PAD, COMMENT_WIDTH } from '../engine/shapes';
 import {
@@ -410,10 +410,21 @@ export async function pasteObject(p: Payload): Promise<string | null> {
   const size = spot && pageSize(spot.page);
   if (!spot || !size) return null;
   const cascade = lastCopy !== null && lastCopy.copyId === p.copyId && lastCopy.docToken === session.docToken && lastCopy.page === spot.page;
-  const at = cascade ? { step: ++lastCopy!.pastes } : { x: spot.x, y: spot.y };
+  // The step is counted once the paste is placed: a refused add leaves the next paste where this one would have landed.
+  const at = cascade ? { step: lastCopy!.pastes + 1 } : { x: spot.x, y: spot.y };
   let placed = placeCopy(object, spot.page, size, at, object.type === 'text' || object.type === 'comment' ? outerSize(object) : undefined);
-  if (placed.type === 'text' || placed.type === 'comment') placed = { ...placed, ...fitOnPage(placed) } as PageObject;
+  if (placed.type === 'comment') {
+    // `fitOnPage` can move the bubble (a taller one moves up): the tail moves with it, and stays on the page.
+    const fit = fitOnPage(placed);
+    placed = {
+      ...placed,
+      ...fit,
+      tailX: Math.max(0, Math.min(placed.tailX + (fit.x - placed.x), size.width)),
+      tailY: Math.max(0, Math.min(placed.tailY + (fit.y - placed.y), size.height)),
+    } as PageObject;
+  } else if (placed.type === 'text') placed = { ...placed, ...fitOnPage(placed) } as PageObject;
   if (!session.edits.add(placed)) return null;
+  if (cascade) lastCopy!.pastes++;
   session.edits.seal();
   editor.selected = placed.id;
   editor.setTool('select');
@@ -426,6 +437,8 @@ export async function pasteObject(p: Payload): Promise<string | null> {
  */
 export function pasteText(text: string): string | null {
   if (session.readOnly) return null;
+  // Over the limit the model refuses it, after laying out all of it for nothing.
+  if (text.length > TEXT_MAX) return null;
   const clean = inputText(text);
   if (clean.trim() === '') return null;
   const spot = placementSpot();

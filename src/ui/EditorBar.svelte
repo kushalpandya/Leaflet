@@ -7,6 +7,7 @@
   import RedactMenu from '../edit/RedactMenu.svelte';
   import ShapesMenu from '../edit/ShapesMenu.svelte';
   import type { MarkupKind, RedactKind } from '../engine/types';
+  import { isApple } from '../landing/shortcut';
   import SaveMenu from './SaveMenu.svelte';
   import { ZOOM_MAX, ZOOM_MIN, zoomInStep, zoomOutStep } from '../viewer/layout';
 
@@ -31,7 +32,16 @@
     canRedo: boolean;
     onundo: () => void;
     onredo: () => void;
-    /** Another tab edits the document: Text, Image, Shapes, Pen, Highlighter, Markup, Comment, Redact, Undo and Redo are disabled. */
+    /** An object that can be copied is selected (not a text mark, nothing, or a box being typed in). */
+    canCopy: boolean;
+    /** Cut is Copy and then removing the object: the same, and not while read-only. */
+    canCut: boolean;
+    /** Paste is available whenever the tab may edit (what the clipboard holds is only known by reading it). */
+    canPaste: boolean;
+    oncut: () => void;
+    oncopy: () => void;
+    onpaste: () => void;
+    /** Another tab edits the document: Text, Image, Shapes, Pen, Highlighter, Markup, Comment, Redact, Cut, Paste, Undo and Redo are disabled. */
     readOnly?: boolean;
     /** An image file was picked from the Image menu. */
     onimage: (file: File) => void;
@@ -58,6 +68,12 @@
     canRedo: redoable,
     onundo,
     onredo,
+    canCopy,
+    canCut,
+    canPaste,
+    oncut,
+    oncopy,
+    onpaste,
     readOnly = false,
     onimage,
     onshape,
@@ -67,12 +83,18 @@
 
   const canUndo = $derived(undoable && !readOnly);
   const canRedo = $derived(redoable && !readOnly);
+  const apple = isApple(navigator.platform);
 
   // Gestures can leave the zoom between steps, so round for display.
   const percent = $derived(`${Math.round(zoom * 100)}%`);
   // aria-disabled rather than disabled, so a button reaching its limit keeps keyboard focus.
   const atMin = $derived(zoom <= ZOOM_MIN + 1e-6);
   const atMax = $derived(zoom >= ZOOM_MAX - 1e-6);
+
+  /** A mouse press on Cut, Copy or Paste leaves focus on the selected object, so the keys and the selection stay as they were. */
+  function keepFocus(e: PointerEvent) {
+    if (e.pointerType === 'mouse') e.preventDefault();
+  }
 
   /** The row scrolls sideways when it holds more than fits: a control that takes focus comes into view. */
   function reveal(e: FocusEvent) {
@@ -132,6 +154,45 @@
       >
         <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
           <path d="M15 14l4.5-4.5L15 5M19 9.5h-9a5 5 0 0 0 0 10h3" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        class="icon"
+        aria-label={copy.cutLabel}
+        title={copy.cutTitle(apple)}
+        aria-disabled={!canCut}
+        onpointerdown={keepFocus}
+        onclick={() => canCut && oncut()}
+      >
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+          <path d="M8.5 14.5 17.5 4M15.5 14.5 6.5 4M7 20a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5ZM17 20a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        class="icon"
+        aria-label={copy.copyLabel}
+        title={copy.copyTitle(apple)}
+        aria-disabled={!canCopy}
+        onpointerdown={keepFocus}
+        onclick={() => canCopy && oncopy()}
+      >
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+          <path d="M9 9h9.5a1 1 0 0 1 1 1v9.5a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1ZM5.5 15.5h-.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h9.5a1 1 0 0 1 1 1v.5" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        class="icon"
+        aria-label={copy.pasteLabel}
+        title={copy.pasteTitle(apple)}
+        aria-disabled={!canPaste}
+        onpointerdown={keepFocus}
+        onclick={() => canPaste && onpaste()}
+      >
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+          <path d="M8.5 5.5H6.5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-13a1 1 0 0 0-1-1h-2M9 4h6v3H9ZM9 12h6M9 16h4" />
         </svg>
       </button>
       <span class="sep" aria-hidden="true"></span>
