@@ -4,6 +4,7 @@
 // glyph is exactly that, so this reads a char proc into SVG path data and refuses anything that paints another way
 // (strokes, colours, images, text, graphics state, shading), which could not be shown or saved the same.
 
+import { isDelimiter, isSpace } from './content';
 import { fixed } from './numbers';
 
 /** Most bytes one char proc decodes to. */
@@ -42,11 +43,6 @@ export function fontMatrixOk(m: unknown[]): m is number[] {
   return a !== 0 && d !== 0 && b === 0 && c === 0;
 }
 
-const isSpace = (b: number): boolean => b === 0 || b === 9 || b === 10 || b === 12 || b === 13 || b === 32;
-// ( ) < > [ ] { } / and the comment start, which is handled apart.
-const isDelimiter = (b: number): boolean =>
-  b === 40 || b === 41 || b === 60 || b === 62 || b === 91 || b === 93 || b === 123 || b === 125 || b === 47;
-
 /** The tokens of `content` (numbers and bare words), null when it holds a string, name, array or dictionary. */
 function tokenize(content: Uint8Array): string[] | null {
   const tokens: string[] = [];
@@ -61,7 +57,7 @@ function tokenize(content: Uint8Array): string[] | null {
       return null;
     } else {
       let end = i;
-      while (end < content.length && !isSpace(content[end]) && !isDelimiter(content[end]) && content[end] !== 37) end++;
+      while (end < content.length && !isSpace(content[end]) && !isDelimiter(content[end])) end++;
       // No allowed token is long; refusing here also keeps the spread below small.
       if (end - i > 64) return null;
       tokens.push(String.fromCharCode(...content.subarray(i, end)));
@@ -74,7 +70,7 @@ function tokenize(content: Uint8Array): string[] | null {
 /**
  * A char proc as outline data under `matrix` (the font matrix: `x' = a * x + e`, `y' = d * y + f`, so a flipped matrix
  * such as Chrome's turns glyph space with y down into y up). Null when the glyph is not eligible: it must start with
- * `d1` (once) and then only build paths (`m l c v y re h`), fill them (`f F f*`), drop them (`n`) or nest (`q Q`).
+ * `d1` (once) and then only build paths (`m l c v y re h`), fill them (`f F f*`, one rule per glyph), drop them (`n`) or nest (`q Q`).
  */
 export function readCharProc(content: Uint8Array, matrix: readonly number[]): CharProc | null {
   if (content.length > CHARPROC_MAX) return null;
@@ -89,21 +85,19 @@ export function readCharProc(content: Uint8Array, matrix: readonly number[]): Ch
   let kept = '';
   let pending = '';
   let evenOdd = false;
+  let nonZero = false;
   let seenD1 = false;
   let operands: number[] = [];
   let start: [number, number] | null = null;
   let current: [number, number] | null = null;
 
   for (const token of tokens) {
+    // A token is at most 64 characters, so every number is finite.
     if (NUMBER.test(token)) {
-      const n = Number(token);
-      if (!Number.isFinite(n)) return null;
-      operands.push(n);
+      operands.push(Number(token));
       continue;
     }
-    const count = OPERANDS[token];
-    if (count === undefined || !Object.hasOwn(OPERANDS, token)) return null;
-    if (operands.length !== count) return null;
+    if (!Object.hasOwn(OPERANDS, token) || operands.length !== OPERANDS[token]) return null;
     if (token === 'd1') {
       if (seenD1) return null;
       seenD1 = true;
@@ -154,6 +148,7 @@ export function readCharProc(content: Uint8Array, matrix: readonly number[]): Ch
       case 'f*':
         kept += pending;
         if (token === 'f*') evenOdd = true;
+        else nonZero = true;
         pending = '';
         start = current = null;
         break;
@@ -167,5 +162,7 @@ export function readCharProc(content: Uint8Array, matrix: readonly number[]): Ch
     }
   }
   if (!seenD1 || operands.length > 0) return null;
+  // One fill rule per glyph, so the screen's one `fill-rule` and the save's own paint agree by construction.
+  if (evenOdd && nonZero) return null;
   return { path: kept, evenOdd };
 }

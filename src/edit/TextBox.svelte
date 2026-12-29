@@ -85,15 +85,38 @@
   // The glyphs of an edited line drawn in the document's font are loaded as the line needs them; until they are, they draw nothing.
   $effect(() => {
     if (!glyphs) return;
-    glyphs.fonts.forEach((f, i) => session.requestGlyphs(f.id, glyphs.glyphs.filter((g) => g.font === i).map((g) => g.gid), obj.page));
+    const gids = glyphs.fonts.map((): number[] => []);
+    for (const g of glyphs.glyphs) if (g.font >= 0) gids[g.font]?.push(g.gid);
+    glyphs.fonts.forEach((f, i) => session.requestGlyphs(f.id, gids[i], obj.page));
   });
 
-  /** The outline of glyph `g`, or '' while it is loading, has none (a space) or is borrowed (a stand-in glyph, drawn as text). */
-  const outlineOf = (g: { gid: number; font: number }): string => (g.font >= 0 ? (outlines[g.font]?.get(g.gid) ?? '') : '');
+  type Drawn =
+    | { kind: 'path'; x: number; d: string; evenOdd: boolean }
+    | { kind: 'text'; x: number; ch: string }
+    | { kind: 'missing'; x: number; width: number };
 
-  /** A path string from the worker: a leading `!` marks a glyph filled even-odd (a Type 3 `f*`); the rest is the path data. */
-  const evenOdd = (d: string): boolean => d.startsWith('!');
-  const pathData = (d: string): string => (evenOdd(d) ? d.slice(1) : d);
+  /**
+   * What the glyphs mode line draws, worked out once per layout and outline change: a page glyph's outline (a leading
+   * `!` from the worker marks one filled even-odd, a Type 3 `f*`; a glyph still loading or with none, as a space, draws
+   * nothing), a borrowed letter as stand-in text, or an empty box where no bundled font has it.
+   */
+  const drawn = $derived.by((): Drawn[] => {
+    if (!glyphs) return [];
+    const missing = new Set(layout.missing);
+    const out: Drawn[] = [];
+    for (const g of glyphs.glyphs) {
+      if (g.font === -1) {
+        if (missing.has(g.ch)) out.push({ kind: 'missing', x: g.x, width: (advance(layout.font, obj.style, g.ch) * obj.style.size) / 1000 });
+        else out.push({ kind: 'text', x: g.x, ch: g.ch });
+        continue;
+      }
+      const d = outlines[g.font]?.get(g.gid) ?? '';
+      if (!d) continue;
+      const evenOdd = d.startsWith('!');
+      out.push({ kind: 'path', x: g.x, d: evenOdd ? d.slice(1) : d, evenOdd });
+    }
+    return out;
+  });
 
   type Piece = { text: string; width: number | null };
 
@@ -550,28 +573,26 @@
   <div class="content" style:clip-path={pageClip} style:inset="{pad * scale}px">
     <div class="lines" aria-hidden={editing}>
       {#if glyphs}
-        <!-- The line in the document's own letters: one path per glyph, the outlines the worker read from its fonts, y flipped and scaled to the size; a letter the PDF lacks is borrowed from the stand-in as text, or as an empty box where no bundled font has it. -->
+        <!-- The line in the document's own letters: the worker's outlines in em units, y flipped and scaled to the size. -->
         <svg class="glyphs" aria-hidden="true" focusable="false" width={layout.width * scale} height={layout.lineHeight * scale} viewBox="0 0 {layout.width} {layout.lineHeight}">
-          {#each glyphs.glyphs as g, i (i)}
-            {#if g.font === -1}
-              {#if layout.missing.includes(g.ch)}
-                <rect
-                  class="missing-glyph"
-                  x={g.x}
-                  y={layout.ascent - obj.style.size * 0.75}
-                  width={(advance(layout.font, obj.style, g.ch) * obj.style.size) / 1000}
-                  height={obj.style.size * 0.75}
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width={Math.max(0.5, obj.style.size * 0.06)}
-                />
-              {:else}
-                <text x={g.x} y={layout.ascent} font-family={family} font-size={obj.style.size} fill="currentColor">{g.ch}</text>
-              {/if}
-            {:else if outlineOf(g)}
+          {#each drawn as g, i (i)}
+            {#if g.kind === 'missing'}
+              <rect
+                class="missing-glyph"
+                x={g.x}
+                y={layout.ascent - obj.style.size * 0.75}
+                width={g.width}
+                height={obj.style.size * 0.75}
+                fill="none"
+                stroke="currentColor"
+                stroke-width={Math.max(0.5, obj.style.size * 0.06)}
+              />
+            {:else if g.kind === 'text'}
+              <text x={g.x} y={layout.ascent} font-family="{family}, sans-serif" font-size={obj.style.size} fill="currentColor">{g.ch}</text>
+            {:else}
               <path
-                d={pathData(outlineOf(g))}
-                fill-rule={evenOdd(outlineOf(g)) ? 'evenodd' : 'nonzero'}
+                d={g.d}
+                fill-rule={g.evenOdd ? 'evenodd' : 'nonzero'}
                 transform="translate({g.x} {layout.ascent}) scale({obj.style.size} {-obj.style.size})"
                 fill="currentColor"
               />

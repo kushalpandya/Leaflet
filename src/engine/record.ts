@@ -105,10 +105,10 @@ function plainFlate(stream: PDFObject): boolean {
  * decoded before it is known to be small: the dictionary's /Length and the raw bytes are checked
  * against `rawMax(max)`, the filter must be absent or one plain /FlateDecode, and a Flate stream's
  * inflated size is counted (`inflatedSize`, which keeps no output) before MuPDF's own decode runs.
- * Any other filter is null: Leaflet and MuPDF write Flate, so a page whose streams another
- * application encoded differently stays ordinary content.
+ * Any other filter is null: Leaflet, MuPDF and Chrome write Flate, so a stream another
+ * application encoded differently is not read (a page stays ordinary content, a Type 3 font is not reused).
  */
-function boundedDecode(stream: PDFObject, max: number): Uint8Array | null {
+export function boundedDecode(stream: PDFObject, max: number): Uint8Array | null {
   const length = direct(stream.get('Length'));
   if (length.isNumber() && length.asNumber() > rawMax(max)) return null;
   const hasFilter = !direct(stream.get('Filter')).isNull() || !direct(stream.get('F')).isNull();

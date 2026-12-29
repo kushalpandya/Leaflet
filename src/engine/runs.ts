@@ -8,6 +8,7 @@
 import { Buffer, ColorSpace, Device, DocumentWriter, Font, Matrix, Text, type PDFDocument, type PDFObject } from 'mupdf';
 import { fontInfo, type FontFamilyId } from '../text/fonts';
 import { direct, numberOf, release, subtypeOf } from './pdfobj';
+import { boundedDecode } from './record';
 import { renderPage } from './render';
 import { sha256Hex } from './sha256';
 import { CHARPROC_MAX, TYPE3_MAX, fontMatrixOk, readCharProc } from './type3';
@@ -50,6 +51,8 @@ export const PROGRAM_MAX = 16 * 1024 * 1024;
 export const FONTS_MAX = 64;
 /** A Type 3 face lists at most this many parts (what `parseSource` accepts). */
 export const FACE_PARTS_MAX = 16;
+/** Most bytes all the Type 3 char procs of one document decode to, in all; once spent, further parts are not eligible. */
+export const TYPE3_DOC_MAX = 64 * 1024 * 1024;
 /** A Type 3 font has codes 0 to 255. */
 const CODES_MAX = 256;
 /** Float noise allowed in comparisons. */
@@ -400,6 +403,8 @@ type Face = Mapped & { key: string; name: string };
  * face drawn through several font dictionaries (see `type3Resolved`), else absent; `program` is then that key too.
  */
 type Resolved = { names: string[]; flags: number; embedded: boolean; program: string | null; skip: boolean; face?: string };
+/** A glyph's font found as one dictionary of a Type 3 face; `part`: its object number when it is an eligible part. */
+type SplitResolved = Resolved & { part: number | null };
 
 /** One eligible Type 3 font dictionary ("part"): see `readType3Part`. `procs`: code to decoded char proc bytes, eligible codes only. */
 export type Type3Part = {
@@ -481,8 +486,12 @@ export class TextFonts {
   readonly parts = new Map<number, Type3Part | null>();
   /** Eligible Type 3 parts by id. */
   readonly partsById = new Map<string, Type3Part>();
+  /** The char procs of every Type 3 dictionary, decoded once each, and the document's decoding budget. */
+  readonly type3: Type3Cache = newType3Cache();
   /** Type 3 faces by key. */
   readonly faces = new Map<string, Face>();
+  /** What each MuPDF name of a Type 3 font (`Type3 (<n> 0 R)`) resolved to (`type3Resolved`). */
+  readonly type3Names = new Map<string, SplitResolved | null>();
   /** `Font`s made from programs, by id. */
   readonly loaded = new Map<string, Font>();
   /** Pages whose glyphs are in the maps. */
@@ -506,7 +515,9 @@ export class TextFonts {
     this.programs.clear();
     this.parts.clear();
     this.partsById.clear();
+    this.type3.procs.clear();
     this.faces.clear();
+    this.type3Names.clear();
     this.mapped.clear();
     release(...fonts);
   }
@@ -602,11 +613,18 @@ function programOf(fonts: TextFonts, entry: FontEntry): Program | null {
  * object number, null for one that is not eligible (its glyphs still make runs, but belong to no candidate).
  * Null for any other name.
  */
-function type3Resolved(fonts: TextFonts, name: string): (Resolved & { part: number | null }) | null {
+function type3Resolved(fonts: TextFonts, name: string): SplitResolved | null {
   const ref = /^Type3 \((\d+) 0 R\)$/.exec(name);
   if (!ref) return null;
+  const known = fonts.type3Names.get(name);
+  if (known !== undefined) return known;
+  const resolved = readType3Resolved(fonts, name, Number(ref[1]));
+  fonts.type3Names.set(name, resolved);
+  return resolved;
+}
+
+function readType3Resolved(fonts: TextFonts, name: string, number: number): SplitResolved | null {
   try {
-    const number = Number(ref[1]);
     const font = direct(fonts.doc.newIndirect(number));
     if (!font.isDictionary() || subtypeOf(font) !== 'Type3') return null;
     const descriptor = direct(font.get('FontDescriptor'));
@@ -682,16 +700,46 @@ function differencesOf(encoding: PDFObject): Map<number, string> | null {
 
 const encoder = new TextEncoder();
 
+/** One decoded Type 3 char proc: its bytes, their SHA-256 (hex) and whether `readCharProc` accepts it. */
+type ProcRead = { bytes: Uint8Array; hash: string; ok: boolean };
+
+/**
+ * What reading Type 3 parts shares: each char proc stream decoded, hashed and checked once by object number (null: refused,
+ * too large, not plainly encoded or over the budget), however many dictionaries list it. `spent` counts the decoded bytes
+ * so far against `max`, `decodes` the streams actually decoded.
+ */
+export type Type3Cache = { procs: Map<number, ProcRead | null>; spent: number; max: number; decodes: number };
+
+export const newType3Cache = (max = TYPE3_DOC_MAX): Type3Cache => ({ procs: new Map(), spent: 0, max, decodes: 0 });
+
+/** The char proc stream `entry` (a reference) read through `cache`; null when it is not eligible. Nothing is decoded before it is known to be at most `CHARPROC_MAX` bytes. */
+function procOf(entry: PDFObject, matrix: number[], cache: Type3Cache): ProcRead | null {
+  const number = numberOf(entry);
+  const known = number === null ? undefined : cache.procs.get(number);
+  if (known !== undefined) return known;
+  let read: ProcRead | null = null;
+  if (cache.spent < cache.max) {
+    const bytes = boundedDecode(entry, CHARPROC_MAX);
+    if (bytes) {
+      cache.decodes++;
+      cache.spent += bytes.length;
+      read = { bytes, hash: sha256Hex(bytes), ok: readCharProc(bytes, matrix) !== null };
+    }
+  }
+  if (number !== null) cache.procs.set(number, read);
+  return read;
+}
+
 /**
  * A Type 3 font dictionary as a part that Edit text can redraw, with its id; null when it is not eligible (never
  * throws). Eligible: `/Subtype /Type3`; `/FontMatrix` with no skew; `/Resources` absent or empty; `/CharProcs` a dictionary;
  * `/Encoding` a dictionary whose `/Differences` names the codes (a code whose name has no char proc is skipped);
- * `/FirstChar` an integer and `/Widths` numbers; every char proc of the used codes decoding to at most `CHARPROC_MAX`
- * bytes (all of them at most `TYPE3_MAX`) and passing `readCharProc`. The id is the first 32 hex characters of the SHA-256
- * of a canonical header (matrix, first char, widths) and, for each used code ascending, its length and char proc bytes,
- * so it survives a re-save and renumbering.
+ * `/FirstChar` an integer and `/Widths` numbers; every char proc of the used codes decoding (bounded, see `procOf`) to at
+ * most `CHARPROC_MAX` bytes (all of them at most `TYPE3_MAX`) and passing `readCharProc`, within the document's decoding
+ * budget (`cache`). The id is the first 32 hex characters of the SHA-256 of a canonical header (matrix, first char, widths)
+ * and, for each used code ascending, its length and the SHA-256 of its char proc, so it survives a re-save and renumbering.
  */
-export function readType3Part(dict: PDFObject, number: number): Type3Part | null {
+export function readType3Part(dict: PDFObject, number: number, cache: Type3Cache = newType3Cache()): Type3Part | null {
   try {
     const font = direct(dict);
     if (!font.isDictionary() || subtypeOf(font) !== 'Type3') return null;
@@ -715,29 +763,25 @@ export function readType3Part(dict: PDFObject, number: number): Type3Part | null
     const widths = numbersOf(font.get('Widths'), CODES_MAX);
     if (!widths) return null;
     const procs = new Map<number, Uint8Array>();
+    const hashes = new Map<number, string>();
     let total = 0;
     for (const code of [...names.keys()].sort((a, b) => a - b)) {
       const entry = procDict.get(names.get(code)!);
       if (entry.isNull()) continue;
       // Asked of the reference: a resolved stream is only its dictionary.
       if (!entry.isStream()) return null;
-      const bytes = readProgram(entry, CHARPROC_MAX);
-      total += bytes.length;
+      const proc = procOf(entry, matrix, cache);
+      if (!proc?.ok) return null;
+      total += proc.bytes.length;
       if (total > TYPE3_MAX) return null;
-      if (!readCharProc(bytes, matrix)) return null;
-      procs.set(code, bytes);
+      procs.set(code, proc.bytes);
+      hashes.set(code, proc.hash);
     }
     if (procs.size === 0) return null;
     const num = (n: number): string => String(Math.fround(n));
-    const chunks: Uint8Array[] = [encoder.encode(`FM:${matrix.map(num).join(',')}\nFC:${first.asNumber()}\nW:${widths.map(num).join(',')}\n`)];
-    for (const [code, bytes] of procs) chunks.push(encoder.encode(`C${code}:${bytes.length}\n`), bytes);
-    const all = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
-    let at = 0;
-    for (const c of chunks) {
-      all.set(c, at);
-      at += c.length;
-    }
-    return { id: sha256Hex(all).slice(0, 32), number, dict: font, matrix, firstChar: first.asNumber(), widths, procs };
+    let header = `FM:${matrix.map(num).join(',')}\nFC:${first.asNumber()}\nW:${widths.map(num).join(',')}\n`;
+    for (const [code, bytes] of procs) header += `C${code}:${bytes.length}:${hashes.get(code)}\n`;
+    return { id: sha256Hex(encoder.encode(header)).slice(0, 32), number, dict: font, matrix, firstChar: first.asNumber(), widths, procs };
   } catch {
     return null;
   }
@@ -746,94 +790,75 @@ export function readType3Part(dict: PDFObject, number: number): Type3Part | null
 /** The part of the Type 3 dictionary with object number `number` (read once, then remembered; null when it is not eligible). */
 function partOf(fonts: TextFonts, number: number, dict: PDFObject): Type3Part | null {
   if (fonts.parts.has(number)) return fonts.parts.get(number)!;
-  const part = readType3Part(dict, number);
+  const part = readType3Part(dict, number, fonts.type3);
   fonts.parts.set(number, part);
   if (part && !fonts.partsById.has(part.id)) fonts.partsById.set(part.id, part);
   return part;
 }
 
-/** Makes the eligible Type 3 parts of page `index` known. */
-function indexPageParts(fonts: TextFonts, index: number): void {
-  try {
-    for (const entry of pageFontEntries(fonts, index)) if (entry.kind === 'type3' && entry.number !== null) partOf(fonts, entry.number, entry.dict);
-  } catch {
-    // A page that can't be read has no fonts here.
-  }
-}
+/** A Type 3 dictionary made known as a part (`partOf`); anything else is ignored. */
+const usePart = (fonts: TextFonts, entry: FontEntry): void => {
+  if (entry.kind === 'type3' && entry.number !== null) partOf(fonts, entry.number, entry.dict);
+};
 
 /**
  * The Type 3 part with id `partId` in this document, whose id is computed again from the dictionary as it is now; null
- * when there is none. Found like `fontFor` finds programs: the parts of the first 300 pages, then those of `page` (0-based),
- * then those of every other page, once.
+ * when there is none. Found as `fontFor` finds programs (`lookUp`).
  */
 export function type3PartFor(fonts: TextFonts, partId: string, page?: number): Type3Part | null {
-  const found = (): Type3Part | null => fonts.partsById.get(partId) ?? null;
-  if (found()) return found();
-  if (!fonts.partsIndexed) {
-    fonts.partsIndexed = true;
-    for (let i = 0, n = Math.min(fonts.doc.countPages(), SCAN_PAGES); i < n; i++) indexPageParts(fonts, i);
-    if (found()) return found();
-  }
-  if (page !== undefined && Number.isInteger(page) && page >= 0 && page < fonts.doc.countPages()) {
-    indexPageParts(fonts, page);
-    if (found()) return found();
-  }
-  if (!fonts.partsFullyIndexed) {
-    fonts.partsFullyIndexed = true;
-    for (let i = SCAN_PAGES, n = fonts.doc.countPages(); i < n; i++) indexPageParts(fonts, i);
-  }
-  return found();
+  return lookUp(fonts, () => fonts.partsById.get(partId), usePart, page, ['partsIndexed', 'partsFullyIndexed']) ?? null;
 }
 
-/** Makes every reusable program of the first 300 pages known (so an id from stored edits can be found in a fresh session). */
-function indexAll(fonts: TextFonts): void {
-  if (fonts.indexed) return;
-  fonts.indexed = true;
-  const count = Math.min(fonts.doc.countPages(), SCAN_PAGES);
-  for (let i = 0; i < count; i++) {
+/** Calls `use` on every font dictionary pages `from` to `to` (exclusive) reach. */
+function visitEntries(fonts: TextFonts, from: number, to: number, use: (fonts: TextFonts, entry: FontEntry) => void): void {
+  for (let i = from; i < to; i++) {
     try {
-      for (const entry of pageFontEntries(fonts, i)) programOf(fonts, entry);
+      for (const entry of pageFontEntries(fonts, i)) use(fonts, entry);
     } catch {
       // A page that can't be read has no fonts here.
     }
   }
 }
 
+type IndexSteps = ['indexed', 'fullyIndexed'] | ['partsIndexed', 'partsFullyIndexed'];
+
 /**
- * The `Font` for a program id, made once from its bytes in this document; null when the id isn't in it. A fresh session
- * (an id from stored edits) knows the programs of the first 300 pages; with `page` (0-based, the edited line's own page)
- * a miss also makes that page's reusable programs known, so a font used only past page 300 is found too; a last miss
- * makes every later page's known (once), for a program another page past 300 offered.
+ * `find()`, making more font dictionaries known with `use` while it misses: those of the first 300 pages (once, the
+ * first of `steps`), then those of `page` (0-based, the edited line's own page), then those of every later page (once,
+ * the second of `steps`), for an id an earlier session found on a page of its own past the 300th (a name two subsets
+ * share is offered across pages).
+ */
+function lookUp<T>(fonts: TextFonts, find: () => T | undefined, use: (fonts: TextFonts, entry: FontEntry) => void, page: number | undefined, [first, all]: IndexSteps): T | undefined {
+  let found = find();
+  if (found !== undefined) return found;
+  const count = fonts.doc.countPages();
+  if (!fonts[first]) {
+    fonts[first] = true;
+    visitEntries(fonts, 0, Math.min(count, SCAN_PAGES), use);
+    if ((found = find()) !== undefined) return found;
+  }
+  if (page !== undefined && Number.isInteger(page) && page >= 0 && page < count) {
+    visitEntries(fonts, page, page + 1, use);
+    if ((found = find()) !== undefined) return found;
+  }
+  if (!fonts[all]) {
+    fonts[all] = true;
+    visitEntries(fonts, SCAN_PAGES, count, use);
+  }
+  return find();
+}
+
+/** A font dictionary's program made known (`programOf`). */
+const useProgram = (fonts: TextFonts, entry: FontEntry): void => void programOf(fonts, entry);
+
+/**
+ * The `Font` for a program id, made once from its bytes in this document; null when the id isn't in it. The program is
+ * found by `lookUp`, so a fresh session (an id from stored edits) finds one used only past page 300 too.
  */
 export function fontFor(fonts: TextFonts, id: string, page?: number): Font | null {
   const made = fonts.loaded.get(id);
   if (made) return made;
-  let program = fonts.programs.get(id);
-  if (!program) {
-    indexAll(fonts);
-    program = fonts.programs.get(id);
-  }
-  if (!program && page !== undefined && Number.isInteger(page) && page >= 0 && page < fonts.doc.countPages()) {
-    try {
-      for (const entry of pageFontEntries(fonts, page)) programOf(fonts, entry);
-    } catch {
-      // A page that can't be read has no fonts here.
-    }
-    program = fonts.programs.get(id);
-  }
-  if (!program && !fonts.fullyIndexed) {
-    // The id may name a program an earlier session found on a page of its own past the 300th (a name two subsets
-    // share is offered across pages): walk the remaining pages' font dictionaries, once, on this rare miss.
-    fonts.fullyIndexed = true;
-    for (let i = SCAN_PAGES, n = fonts.doc.countPages(); i < n; i++) {
-      try {
-        for (const entry of pageFontEntries(fonts, i)) programOf(fonts, entry);
-      } catch {
-        // A page that can't be read has no fonts here.
-      }
-    }
-    program = fonts.programs.get(id);
-  }
+  const program = lookUp(fonts, () => fonts.programs.get(id), useProgram, page, ['indexed', 'fullyIndexed']);
   if (!program) return null;
   const font = new Font(id, readProgram(program.program));
   fonts.loaded.set(id, font);
@@ -1289,10 +1314,12 @@ export function pageRuns(doc: PDFDocument, index: number, fonts: TextFonts): Pag
  */
 export function glyphOutlines(fonts: TextFonts, id: string, gids: number[], page?: number): Record<number, string> {
   if (gids.length > OUTLINES_MAX || gids.some((g) => !Number.isInteger(g) || g < 0 || g > 65535)) throw new Error('invalid-glyphs');
-  const font = fontFor(fonts, id, page);
+  // A Type 3 part already known is answered at once: `fontFor` would run the program index first.
+  const known = fonts.partsById.get(id) ?? null;
+  const font = known ? null : fontFor(fonts, id, page);
   const out: Record<number, string> = {};
   if (!font) {
-    const part = type3PartFor(fonts, id, page);
+    const part = known ?? type3PartFor(fonts, id, page);
     if (!part) throw new Error(`missing-font:${id}`);
     for (const code of gids) {
       const proc = part.procs.get(code);

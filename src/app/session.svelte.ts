@@ -2282,6 +2282,7 @@ function textNotices(objects: readonly PageObject[]): string[] {
   let unsupported = false;
   for (const obj of objects) {
     if (obj.type !== 'text' && obj.type !== 'comment') continue;
+    if (obj.type === 'text' && obj.source) continue;
     const layout = layoutFor(obj);
     if (layout.missing.length > 0) unsupported = true;
     if (layout.font !== obj.style.font) out.add(copy.noticeFallbackFont(fontInfo(obj.style.font).name, fontInfo(layout.font).name));

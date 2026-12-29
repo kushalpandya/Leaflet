@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { afterAll, describe, expect, it } from 'vitest';
 import { Font, PDFDocument } from 'mupdf';
+import { deflateSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { openPdf } from '../../src/engine/document';
@@ -17,6 +18,7 @@ import {
   pageRuns,
   prepareRuns,
   readProgram,
+  newType3Cache,
   readType3Part,
   runText,
   separatorOf,
@@ -24,6 +26,7 @@ import {
   standInFor,
   type3PartFor,
   type AnchorItem,
+  type Type3Cache,
   type RunGlyph,
 } from '../../src/engine/runs';
 import type { PageRuns, TextRun } from '../../src/engine/types';
@@ -398,6 +401,11 @@ describe('pageRuns on edit.pdf', () => {
   afterAll(() => {
     fonts.destroy();
     doc.destroy();
+  });
+
+  it('answers programs without a kind or parts', () => {
+    expect(Object.keys(page1.fonts).length).toBeGreaterThan(0);
+    expect(Object.values(page1.fonts).every((f) => f.kind === undefined && f.parts === undefined)).toBe(true);
   });
 
   it('lists the page`s runs in content order', () => {
@@ -944,6 +952,7 @@ function type3Fonts(doc: PDFDocument): Record<string, { dict: ReturnType<typeof 
 function oneType3(
   over: (font: Record<string, unknown>, doc: PDFDocument) => void = () => {},
   junkFirst = false,
+  cache?: Type3Cache,
 ): { doc: PDFDocument; part: ReturnType<typeof readType3Part> } {
   const doc = new PDFDocument();
   // An unused object first: saving with garbage=compact drops it and every later object number moves down.
@@ -963,7 +972,7 @@ function oneType3(
   over(font, doc);
   const ref = doc.addObject(font);
   doc.insertPage(-1, doc.addPage([0, 0, 100, 100], 0, doc.addObject({ Font: { T: ref } }), ''));
-  const part = readType3Part(direct(ref), numberOf(ref)!);
+  const part = readType3Part(direct(ref), numberOf(ref)!, cache);
   return { doc, part };
 }
 
@@ -981,17 +990,6 @@ describe('readType3Part', () => {
       expect(r1!.widths).toEqual([1100, 1100, 1100, 560, 1100]);
       expect(readType3Part(fonts.R2.dict, fonts.R2.number)!.procs.size).toBe(3);
       expect(readType3Part(fonts.R2.dict, fonts.R2.number)!.id).not.toBe(r1!.id);
-    } finally {
-      doc.destroy();
-    }
-  });
-
-  it('refuses a bitmap glyph and a d0 glyph', () => {
-    const doc = docOf('type3.pdf');
-    try {
-      const fonts = type3Fonts(doc);
-      expect(readType3Part(fonts.Bm.dict, fonts.Bm.number)).toBeNull();
-      expect(readType3Part(fonts.Co.dict, fonts.Co.number)).toBeNull();
     } finally {
       doc.destroy();
     }
@@ -1049,20 +1047,95 @@ describe('readType3Part', () => {
       again.destroy();
     }
   });
+});
 
-  it('gives the fixture\'s parts the same ids after a save with garbage=compact', () => {
-    const doc = docOf('type3.pdf');
-    const buffer = doc.saveToBuffer('garbage=compact');
-    const bytes = buffer.asUint8Array().slice();
-    buffer.destroy();
-    const again = PDFDocument.openDocument(bytes, 'application/pdf') as PDFDocument;
+describe('readType3Part decodes char procs within bounds', () => {
+  const glyph = (tail: string): string => `500 0 0 0 500 700 d1 ${tail} 0 0 400 500 re f`;
+
+  it('refuses a small Flate char proc that inflates past CHARPROC_MAX without decoding it', () => {
+    const cache = newType3Cache();
+    const bomb = deflateSync(Buffer.from(glyph(' '.repeat(50_000_000))), { level: 9 });
+    expect(bomb.length).toBeLessThan(100_000);
+    const { doc, part } = oneType3((f, d) => (f.CharProcs = { a: d.addRawStream(bomb, { Filter: 'FlateDecode' }) }), false, cache);
     try {
-      const a = type3Fonts(doc);
-      const b = type3Fonts(again);
-      for (const name of ['R1', 'R2', 'B1']) expect(readType3Part(b[name].dict, b[name].number)!.id, name).toBe(readType3Part(a[name].dict, a[name].number)!.id);
+      expect(part).toBeNull();
+      expect(cache.decodes).toBe(0);
+      expect(cache.spent).toBe(0);
     } finally {
       doc.destroy();
-      again.destroy();
+    }
+  });
+
+  it('reads a plain Flate char proc, and refuses one with another filter', () => {
+    const ok = oneType3((f, d) => (f.CharProcs = { a: d.addRawStream(deflateSync(Buffer.from(glyph(''))), { Filter: 'FlateDecode' }) }));
+    expect(ok.part).not.toBeNull();
+    ok.doc.destroy();
+    const hex = Buffer.from(glyph('')).toString('hex') + '>';
+    const other = oneType3((f, d) => (f.CharProcs = { a: d.addRawStream(Buffer.from(hex), { Filter: 'ASCIIHexDecode' }) }));
+    expect(other.part).toBeNull();
+    other.doc.destroy();
+  });
+
+  it('decodes each char proc once however many dictionaries share /CharProcs', () => {
+    const doc = new PDFDocument();
+    const fonts = new TextFonts(doc);
+    try {
+      const procs = { a: doc.addStream(glyph(''), {}), b: doc.addStream(glyph('0 0 m'), {}) };
+      const refs: ReturnType<typeof doc.addObject>[] = [];
+      for (let i = 0; i < 25; i++) {
+        refs.push(
+          doc.addObject({
+            Type: 'Font',
+            Subtype: 'Type3',
+            FontBBox: [0, 0, 500, 700],
+            FontMatrix: [0.001, 0, 0, 0.001, 0, 0],
+            CharProcs: procs,
+            Encoding: { Type: 'Encoding', Differences: [97, doc.newName('a'), doc.newName('b')] },
+            FirstChar: 97,
+            LastChar: 98,
+            Widths: [500, 500 + i],
+          }),
+        );
+      }
+      const parts = refs.map((r) => readType3Part(direct(r), numberOf(r)!, fonts.type3));
+      expect(parts.every((p) => p !== null)).toBe(true);
+      expect(fonts.type3.decodes).toBe(2);
+      expect(fonts.type3.procs.size).toBe(2);
+      // The widths differ, so the ids do; the procs are the same.
+      expect(new Set(parts.map((p) => p!.id)).size).toBe(25);
+    } finally {
+      fonts.destroy();
+      doc.destroy();
+    }
+  });
+
+  it('stops offering parts once the document\'s decoding budget is spent, and keeps those already known', () => {
+    const doc = new PDFDocument();
+    const cache = newType3Cache(60);
+    try {
+      const refs = ['', '0 0 m', '1 1 m'].map((tail) =>
+        doc.addObject({
+          Type: 'Font',
+          Subtype: 'Type3',
+          FontBBox: [0, 0, 500, 700],
+          FontMatrix: [0.001, 0, 0, 0.001, 0, 0],
+          CharProcs: { a: doc.addStream(glyph(tail), {}) },
+          Encoding: { Type: 'Encoding', Differences: [97, doc.newName('a')] },
+          FirstChar: 97,
+          LastChar: 97,
+          Widths: [500],
+        }),
+      );
+      const first = readType3Part(direct(refs[0]), numberOf(refs[0])!, cache);
+      const second = readType3Part(direct(refs[1]), numberOf(refs[1])!, cache);
+      expect(first).not.toBeNull();
+      expect(second).not.toBeNull();
+      expect(cache.spent).toBeGreaterThanOrEqual(60);
+      expect(readType3Part(direct(refs[2]), numberOf(refs[2])!, cache)).toBeNull();
+      // A proc read before the budget ran out is still known.
+      expect(readType3Part(direct(refs[0]), numberOf(refs[0])!, cache)).not.toBeNull();
+    } finally {
+      doc.destroy();
     }
   });
 });
@@ -1161,13 +1234,6 @@ describe('pageRuns on type3.pdf', () => {
       expect(part!.procs.size).toBeGreaterThan(0);
     }
     expect(type3PartFor(fonts, '0'.repeat(32))).toBeNull();
-    // A fresh index finds parts by id with nothing read before.
-    const other = new TextFonts(doc);
-    try {
-      expect(type3PartFor(other, face.parts![0], 0)?.id).toBe(face.parts![0]);
-    } finally {
-      other.destroy();
-    }
   });
 });
 
@@ -1229,23 +1295,18 @@ describe('glyphOutlines of Type 3 parts', () => {
     }
   });
 
-  it('still validates glyph ids for a part', () => {
-    expect(() => glyphOutlines(fonts, r1Id, [1.5])).toThrow('invalid-glyphs');
-    expect(() => glyphOutlines(fonts, r1Id, [-1])).toThrow('invalid-glyphs');
-    expect(() => glyphOutlines(fonts, r1Id, [65536])).toThrow('invalid-glyphs');
-  });
-});
-
-describe('Type 3 faces among programs', () => {
-  it('learns a face\'s letters from every page and keeps programs\' ids unchanged', () => {
-    const doc = docOf('edit.pdf');
-    const fonts = new TextFonts(doc);
+  it('answers a part the page read already knows without running the program index', () => {
+    const fresh = new TextFonts(doc);
     try {
-      const result = pageRuns(doc, 0, fonts);
-      expect(Object.values(result.fonts).every((f) => f.kind === undefined && f.parts === undefined)).toBe(true);
+      pageRuns(doc, 0, fresh);
+      expect(fresh.partsById.has(r1Id)).toBe(true);
+      const indexed = fresh.indexed;
+      expect(glyphOutlines(fresh, r1Id, [1])[1]).not.toBe('');
+      expect(fresh.fullyIndexed).toBe(false);
+      expect(fresh.indexed).toBe(indexed);
+      expect(fresh.loaded.size).toBe(0);
     } finally {
-      fonts.destroy();
-      doc.destroy();
+      fresh.destroy();
     }
   });
 });

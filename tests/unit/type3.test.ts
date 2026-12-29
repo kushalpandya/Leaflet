@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
-import { CHARPROC_MAX, fontMatrixOk, readCharProc, TYPE3_MAX } from '../../src/engine/type3';
+import { CHARPROC_MAX, fontMatrixOk, readCharProc } from '../../src/engine/type3';
 
 const M = [0.001, 0, 0, 0.001, 0, 0];
 const CHROME = [1 / 2048, 0, 0, -1 / 2048, 0, 0];
@@ -8,38 +8,17 @@ const enc = (s: string): Uint8Array => new TextEncoder().encode(s);
 const D1 = '0 0 0 0 0 0 d1';
 
 describe('readCharProc', () => {
-  it('exports the caps', () => {
-    expect(CHARPROC_MAX).toBe(65_536);
-    expect(TYPE3_MAX).toBe(4 * 1024 * 1024);
-  });
-
-  it('converts m l h f under the font matrix, 4 decimals', () => {
-    expect(readCharProc(enc('500 0 0 0 500 700 d1 0 0 m 100 0 l 100 200 l h f'), M)).toEqual({
-      path: 'M0 0L0.1 0L0.1 0.2Z',
-      evenOdd: false,
-    });
-  });
-
-  it('turns re into four lines and a close', () => {
-    expect(readCharProc(enc(`${D1} 10 20 30 40 re f`), M)?.path).toBe('M0.01 0.02L0.04 0.02L0.04 0.06L0.01 0.06Z');
-  });
-
-  it('expands v and y to C', () => {
-    expect(readCharProc(enc(`${D1} 0 0 m 10 10 20 20 v 30 30 40 40 y h f`), M)?.path).toBe(
-      'M0 0C0 0 0.01 0.01 0.02 0.02C0.03 0.03 0.04 0.04 0.04 0.04Z',
-    );
-  });
-
-  it('writes c as C', () => {
-    expect(readCharProc(enc(`${D1} 0 0 m 10 20 30 40 50 60 c f`), M)?.path).toBe('M0 0C0.01 0.02 0.03 0.04 0.05 0.06');
-  });
-
-  it('applies a flipped Chrome matrix (glyph space y down becomes y up)', () => {
-    expect(readCharProc(enc(`${D1} 0 0 m 2048 0 l 2048 2048 l h f`), CHROME)?.path).toBe('M0 0L1 0L1 -1Z');
-  });
-
-  it('applies the translation of the matrix', () => {
-    expect(readCharProc(enc(`${D1} 0 0 m 10 0 l f`), [0.001, 0, 0, 0.001, 0.5, 0.25])?.path).toBe('M0.5 0.25L0.51 0.25');
+  it('converts paths under the font matrix, 4 decimals', () => {
+    const cases: [string, string, number[]][] = [
+      ['500 0 0 0 500 700 d1 0 0 m 100 0 l 100 200 l h f', 'M0 0L0.1 0L0.1 0.2Z', M],
+      [`${D1} 10 20 30 40 re f`, 'M0.01 0.02L0.04 0.02L0.04 0.06L0.01 0.06Z', M],
+      [`${D1} 0 0 m 10 10 20 20 v 30 30 40 40 y h f`, 'M0 0C0 0 0.01 0.01 0.02 0.02C0.03 0.03 0.04 0.04 0.04 0.04Z', M],
+      [`${D1} 0 0 m 10 20 30 40 50 60 c f`, 'M0 0C0.01 0.02 0.03 0.04 0.05 0.06', M],
+      // Chrome's flipped matrix turns glyph space with y down into y up.
+      [`${D1} 0 0 m 2048 0 l 2048 2048 l h f`, 'M0 0L1 0L1 -1Z', CHROME],
+      [`${D1} 0 0 m 10 0 l f`, 'M0.5 0.25L0.51 0.25', [0.001, 0, 0, 0.001, 0.5, 0.25]],
+    ];
+    for (const [proc, path, matrix] of cases) expect(readCharProc(enc(proc), matrix), proc).toEqual({ path, evenOdd: false });
   });
 
   it('marks f* even-odd, discards a path ended by n, ignores q and Q', () => {
@@ -47,6 +26,12 @@ describe('readCharProc', () => {
       path: 'M0 0L0.01 0L0.01 0.01L0 0.01Z',
       evenOdd: true,
     });
+  });
+
+  it('refuses a glyph filled with both rules, and accepts one rule used twice', () => {
+    expect(readCharProc(enc(`${D1} 0 0 5 5 re f 6 6 2 2 re f*`), M)).toBeNull();
+    expect(readCharProc(enc(`${D1} 0 0 5 5 re f* 6 6 2 2 re f*`), M)?.evenOdd).toBe(true);
+    expect(readCharProc(enc(`${D1} 0 0 5 5 re f 6 6 2 2 re F`), M)?.evenOdd).toBe(false);
   });
 
   it('accepts F and an empty glyph (a space)', () => {

@@ -48,20 +48,15 @@ async function screenPoint(page: Page, at: { x: number; y: number }): Promise<{ 
 }
 
 /** Arms Edit text with its button and waits for the page's runs. Returns them. */
-async function arm(page: Page, { double = false } = {}): Promise<TextRun[]> {
-  if (double) await editButton(page).dblclick();
-  else await editButton(page).click();
+async function arm(page: Page): Promise<TextRun[]> {
+  await editButton(page).click();
   await expect(editButton(page)).toHaveAttribute('aria-pressed', 'true');
   await expect.poll(() => page.evaluate(() => (window as unknown as { __leafletTest: Hooks }).__leafletTest.runs(0) !== null)).toBe(true);
   return (await page.evaluate(() => (window as unknown as { __leafletTest: Hooks }).__leafletTest.runs(0)))!.runs;
 }
 
 /** Clicks (taps on touch devices) the run's right end, so the caret lands after its last character. */
-async function clickEnd(page: Page, run: TextRun, info: TestInfo): Promise<void> {
-  const p = await screenPoint(page, { x: run.x + run.width - 0.5, y: run.baseline - run.size * 0.3 });
-  if (isTouch(info)) await page.touchscreen.tap(p.x, p.y);
-  else await page.mouse.click(p.x, p.y);
-}
+const clickEnd = (page: Page, run: TextRun, info: TestInfo) => clickPoint(page, { x: run.x + run.width - 0.5, y: run.baseline - run.size * 0.3 }, info);
 
 /** How many documents the browser has stored (recent documents), read from IndexedDB. */
 const storedDocuments = (page: Page) =>
@@ -144,7 +139,7 @@ test('Edit text picks a line, shows it in the page font over a mask and keeps th
   await expect.poll(() => lines(page).locator('svg.glyphs path').count()).toBe(11);
 });
 
-test('one Undo takes the whole edit back, Redo returns it', async ({ page }, info) => {
+test('one Undo takes the whole edit back, Redo returns it, and a save writes it', async ({ page }, info) => {
   await openDoc(page);
   await expect(undoButton(page)).toHaveAttribute('aria-disabled', 'true');
   await pick(page, '1,250.00', info);
@@ -160,6 +155,16 @@ test('one Undo takes the whole edit back, Redo returns it', async ({ page }, inf
   await redoButton(page).click();
   await expect.poll(async () => (await edits(page))[0]?.text).toBe('1,275.00');
   await expect(masks(page)).toHaveCount(1);
+  // Save writes the new text and not the old, and the neighbours stay.
+  const bytes = await savedBytes(page);
+  const doc = new PDFDocument(bytes);
+  const text = doc.loadPage(0).toStructuredText('preserve-whitespace').asText();
+  expect(text).toContain('1,275.00');
+  expect(text).not.toContain('1,250.00');
+  expect(text).toContain('980.50');
+  expect(text).toContain('Total due');
+  // The saved file opens again as ordinary text: it can be picked and edited once more.
+  expect(openPdf(bytes).outcome.status).toBe('ok');
 });
 
 test('picking a line and leaving it as it was leaves no edit and no step', async ({ page }, info) => {
@@ -208,24 +213,6 @@ test('an edit survives a reload', async ({ page }, info) => {
   await expect.poll(() => lines(page).locator('svg.glyphs path').count()).toBe(7);
 });
 
-test('save writes the new text and not the old, and the neighbours stay', async ({ page }, info) => {
-  await openDoc(page);
-  await pick(page, '1,250.00', info);
-  for (let i = 0; i < 5; i++) await page.keyboard.press('Backspace');
-  await page.keyboard.type('75.00');
-  await expect.poll(async () => (await edits(page))[0]?.text).toBe('1,275.00');
-  const bytes = await savedBytes(page);
-  const doc = new PDFDocument(bytes);
-  const text = doc.loadPage(0).toStructuredText('preserve-whitespace').asText();
-  expect(text).toContain('1,275.00');
-  expect(text).not.toContain('1,250.00');
-  expect(text).toContain('980.50');
-  expect(text).toContain('Total due');
-  // The saved file opens again as ordinary text: it can be picked and edited once more.
-  const opened = openPdf(bytes);
-  expect(opened.outcome.status).toBe('ok');
-});
-
 test('a character the page font lacks is borrowed alone and named in the bar, with no notice', async ({ page }, info) => {
   await openDoc(page);
   await pick(page, '980.50', info);
@@ -250,39 +237,28 @@ test('a character the page font lacks is borrowed alone and named in the bar, wi
   await expect(note).toHaveCount(0);
   await expect.poll(() => lines(page).locator('svg.glyphs path').count()).toBe(6);
   await expect(lines(page).locator('svg.glyphs text')).toHaveCount(0);
+  // A character no bundled font has raises no notice either.
+  await page.keyboard.type('\u6F22');
+  await expect.poll(async () => (await edits(page))[0]?.text).toBe('980.50\u6F22');
+  await expect(page.getByRole('status').filter({ hasText: /script|font/ })).toHaveCount(0);
+  await expect(page.getByRole('alert').filter({ hasText: /script|font/ })).toHaveCount(0);
 });
 
-test('a Type 3 line is shown in its own letters', async ({ page }, info) => {
+test('a Type 3 line shows and saves in its own letters, borrowing only what the face lacks', async ({ page }, info) => {
   await openDoc(page, 'type3.pdf');
   await pick(page, 'Hello world', info);
-  await expect(lines(page)).toHaveCount(1);
   // Ten letters across the face's two parts; the space has no outline.
   await expect.poll(() => lines(page).locator('svg.glyphs path').count()).toBe(10);
   await expect(lines(page).locator('svg.glyphs text')).toHaveCount(0);
-  await expect(bar(page).locator('[data-font-note]')).toHaveCount(0);
-});
-
-test('a letter the face lacks is borrowed alone and named in the bar', async ({ page }, info) => {
-  await openDoc(page, 'type3.pdf');
-  await pick(page, 'Hello world', info);
-  await expect.poll(() => lines(page).locator('svg.glyphs path').count()).toBe(10);
   const note = bar(page).locator('[data-font-note]');
+  await expect(note).toHaveCount(0);
   await page.keyboard.type('Z');
-  await expect(lines(page).locator('svg.glyphs text')).toHaveCount(1);
   await expect(lines(page).locator('svg.glyphs text')).toHaveText('Z');
   await expect(lines(page).locator('svg.glyphs path')).toHaveCount(10);
-  await expect(note).toBeVisible();
   await expect(note).toHaveAttribute('title', "This PDF doesn't have \u201cZ\u201d, so that letter uses Inter.");
   await page.keyboard.press('Backspace');
   await expect(lines(page).locator('svg.glyphs text')).toHaveCount(0);
   await expect(note).toHaveCount(0);
-  await expect(lines(page).locator('svg.glyphs path')).toHaveCount(10);
-});
-
-test('saving a Type 3 edit writes the new words in the face', async ({ page }, info) => {
-  await openDoc(page, 'type3.pdf');
-  await pick(page, 'Hello world', info);
-  await expect.poll(() => lines(page).locator('svg.glyphs path').count()).toBe(10);
   for (let i = 0; i < 'Hello world'.length; i++) await page.keyboard.press('Backspace');
   await page.keyboard.type('Held Zero');
   await expect.poll(async () => (await edits(page))[0]?.text).toBe('Held Zero');
@@ -305,7 +281,7 @@ test('saving a Type 3 edit writes the new words in the face', async ({ page }, i
   expect(found.some((f) => f.base.includes('Inter'))).toBe(true);
 });
 
-test('Restore original removes the edit from the format bar', async ({ page }, info) => {
+test('Restore original removes the edit from the format bar, and Undo brings it back', async ({ page }, info) => {
   await openDoc(page);
   await pick(page, '980.50', info);
   await page.keyboard.type('9');
@@ -323,6 +299,11 @@ test('Restore original removes the edit from the format bar', async ({ page }, i
   await expect(masks(page)).toHaveCount(0);
   expect(await edits(page)).toHaveLength(0);
   await expect(bar(page)).toHaveCount(0);
+  // Undo brings the edited line back.
+  await undoButton(page).click();
+  await expect.poll(async () => (await edits(page))[0]?.text).toBe('980.509');
+  await expect(masks(page)).toHaveCount(1);
+  await expect(lines(page)).toHaveCount(1);
 });
 
 test('a size change keeps the baseline and the right edge', async ({ page }, info) => {
@@ -344,8 +325,6 @@ test('a line that grows into a neighbour is outlined and described', async ({ pa
   await size.fill('72');
   await expect.poll(async () => (await edits(page))[0]?.style.size).toBe(72);
   await expect(lines(page)).toHaveAttribute('data-overlap', '');
-  // The outline says it on the line itself; there is no notice above the page.
-  await expect(page.getByText('Some edited text now overlaps other text on the page.')).toHaveCount(0);
   // The outline is described to assistive technology.
   await expect(lines(page)).toHaveAccessibleDescription('Overlaps other text on the page');
   // Back at its own size the outline and its description go.
@@ -370,17 +349,7 @@ test('a decimal line keeps its point where it was', async ({ page }, info) => {
   expect(before + 0.556 * 12).toBeCloseTo(after + 0.556 * 12 * 3, 0);
 });
 
-test('Enter ends typing in an edited line', async ({ page }, info) => {
-  test.skip(isTouch(info), 'needs a hardware keyboard');
-  await openDoc(page);
-  await pick(page, '980.50', info);
-  await page.keyboard.type('1');
-  await page.keyboard.press('Enter');
-  await expect(page.getByRole('textbox', { name: 'Edited text' })).toHaveCount(0);
-  expect((await edits(page))[0].text).toBe('980.501');
-});
-
-test('E arms Edit text and picks a line', async ({ page }, info) => {
+test('E arms Edit text and picks a line, Escape disarms it', async ({ page }, info) => {
   test.skip(isTouch(info), 'needs a hardware keyboard');
   await openDoc(page);
   await page.keyboard.press('e');
@@ -392,25 +361,23 @@ test('E arms Edit text and picks a line', async ({ page }, info) => {
   const runs = (await page.evaluate(() => (window as unknown as { __leafletTest: Hooks }).__leafletTest.runs(0)))!.runs;
   await clickEnd(page, runText(runs, 'Total due'), info);
   await expect(page.getByRole('textbox', { name: 'Edited text' })).toBeFocused();
+  // Escape ends typing, clears the selection and then disarms the tool.
+  for (let i = 0; i < 3; i++) await page.keyboard.press('Escape');
+  await expect(editButton(page)).toHaveAttribute('aria-pressed', 'false');
 });
 
-test('a click on no run does nothing and keeps the tool, and one click on the button keeps it after a pick', async ({ page }, info) => {
+test('Edit text stays armed after a pick, and a click on no run keeps it armed and ends typing', async ({ page }, info) => {
   await openDoc(page);
   const runs = await arm(page);
-  const p = await screenPoint(page, { x: 300, y: 700 });
-  if (isTouch(info)) await page.touchscreen.tap(p.x, p.y);
-  else await page.mouse.click(p.x, p.y);
+  await clickPoint(page, { x: 300, y: 700 }, info);
   expect(await edits(page)).toHaveLength(0);
   await expect(editButton(page)).toHaveAttribute('aria-pressed', 'true');
   await clickEnd(page, runText(runs, 'Total due'), info);
   await expect(page.getByRole('textbox', { name: 'Edited text' })).toBeFocused();
   await expect(editButton(page)).toHaveAttribute('aria-pressed', 'true');
-  // A click outside any line (the margin beside this one, on screen) ends typing and leaves Edit text armed; the button
-  // or Escape disarms it.
+  // A click in the margin beside the line ends typing.
   const total = runText(runs, 'Total due');
-  const away = await screenPoint(page, { x: 4, y: total.baseline - 3 });
-  if (isTouch(info)) await page.touchscreen.tap(away.x, away.y);
-  else await page.mouse.click(away.x, away.y);
+  await clickPoint(page, { x: 4, y: total.baseline - 3 }, info);
   await expect(page.getByRole('textbox', { name: 'Edited text' })).toHaveCount(0);
   await expect(editButton(page)).toHaveAttribute('aria-pressed', 'true');
 });
@@ -523,44 +490,7 @@ test('arming Edit text ends typing in a text box and keeps what was typed', asyn
   expect(texts.map((o) => o.text)).toEqual(['abc']);
 });
 
-test('Escape disarms Edit text', async ({ page }, info) => {
-  test.skip(isTouch(info), 'needs a hardware keyboard');
-  await openDoc(page);
-  await arm(page);
-  await page.keyboard.press('Escape');
-  await expect(editButton(page)).toHaveAttribute('aria-pressed', 'false');
-});
-
-test('Restore original, then Undo, brings the edited line back', async ({ page }, info) => {
-  await openDoc(page);
-  await pick(page, '980.50', info);
-  await page.keyboard.type('9');
-  await page.keyboard.press('Escape');
-  await expect.poll(async () => (await edits(page))[0]?.text).toBe('980.509');
-  await bar(page).getByRole('button', { name: 'Restore original text' }).click();
-  await expect(lines(page)).toHaveCount(0);
-  await expect(masks(page)).toHaveCount(0);
-  await undoButton(page).click();
-  await expect.poll(async () => (await edits(page))[0]?.text).toBe('980.509');
-  await expect(masks(page)).toHaveCount(1);
-  await expect(lines(page)).toHaveCount(1);
-});
-
-test('Delete on a selected edited line restores the original', async ({ page }, info) => {
-  test.skip(isTouch(info), 'needs a hardware keyboard');
-  await openDoc(page);
-  await pick(page, '980.50', info);
-  await page.keyboard.type('9');
-  await page.keyboard.press('Escape');
-  await expect(lines(page)).toHaveCount(1);
-  await expect(lines(page)).toBeFocused();
-  await page.keyboard.press('Delete');
-  await expect(lines(page)).toHaveCount(0);
-  await expect(masks(page)).toHaveCount(0);
-  expect(await edits(page)).toHaveLength(0);
-});
-
-test('Cmd or Ctrl+U on an edited line changes nothing', async ({ page }, info) => {
+test('on an edited line Cmd or Ctrl+U changes nothing, Enter ends typing and Delete restores the original', async ({ page }, info) => {
   test.skip(isTouch(info), 'needs a hardware keyboard');
   await openDoc(page);
   await pick(page, '980.50', info);
@@ -568,12 +498,18 @@ test('Cmd or Ctrl+U on an edited line changes nothing', async ({ page }, info) =
   await expect.poll(async () => (await edits(page))[0]?.text).toBe('980.501');
   const before = (await edits(page))[0];
   await page.keyboard.press('ControlOrMeta+u');
-  await page.keyboard.press('Escape');
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('textbox', { name: 'Edited text' })).toHaveCount(0);
+  await expect(lines(page)).toBeFocused();
   await page.keyboard.press('ControlOrMeta+u');
   const after = (await edits(page))[0];
   expect(after.style).toEqual(before.style);
   expect(after.text).toBe('980.501');
   await expect(lines(page).locator('.underline')).toHaveCount(0);
+  await page.keyboard.press('Delete');
+  await expect(lines(page)).toHaveCount(0);
+  await expect(masks(page)).toHaveCount(0);
+  expect(await edits(page)).toHaveLength(0);
 });
 
 test('with Edit text armed, a press on another added box goes to the page and picks the run under it', async ({ page }, info) => {
