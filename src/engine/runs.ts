@@ -15,7 +15,7 @@ import { PAGE_GLYPHS_MAX, type EmbeddedFont, type PageRuns, type TextAnchor, typ
 /** Runs at most this wide between one glyph's advance end and the next origin (em), ... */
 export const RUN_GAP_EM = 1;
 /** ... and at most this far back (em). */
-export const RUN_BACK_EM = 0.1;
+export const RUN_BACK_EM = 0.25;
 /** A gap of at least this (em) with no space glyph is a space in the text. */
 export const SPACE_GAP_EM = 0.15;
 /** The most glyphs in one run (a longer line is split). */
@@ -81,7 +81,7 @@ function joins(prev: RunGlyph, cur: RunGlyph): boolean {
 
 /**
  * Groups glyphs, in content order, into runs: the same font, size, colour and baseline, no gap wider than 1 em and
- * no step back of more than 0.1 em. A glyph that isn't upright breaks the run and is left out. A run is at most
+ * no step back of more than 0.25 em. A glyph that isn't upright breaks the run and is left out. A run is at most
  * `RUN_GLYPHS_MAX` glyphs (a longer one is split), its leading and trailing space glyphs are cut, a run of only white
  * space is dropped, and at most `maxRuns` come back.
  */
@@ -366,7 +366,8 @@ type Program = {
 };
 
 /** What a glyph's font turned out to be, found by name among the page's font dictionaries. */
-type Resolved = { names: string[]; flags: number; embedded: boolean; program: string | null; skip: boolean };
+/** `face`: a key for glyphs of one face drawn through several font dictionaries (see `splitType3`), else absent. */
+type Resolved = { names: string[]; flags: number; embedded: boolean; program: string | null; skip: boolean; face?: string };
 
 const textOf = (obj: PDFObject): string | null => {
   const d = direct(obj);
@@ -538,7 +539,33 @@ function programOf(fonts: TextFonts, entry: FontEntry): Program | null {
 }
 
 /** Finds a walked font among a page's dictionaries by its name. A name two programs share, or none, has no program. */
+/**
+ * A Type 3 font that names the face it was made from. Chrome's Save as PDF writes a font it may not embed (Apple's
+ * system font) as Type 3 fonts of about 250 glyphs each, one face split across several dictionaries that share the
+ * descriptor's `/FontName`, and a word's letters move between them. MuPDF names such a font `Type3 (<n> 0 R)`; the
+ * dictionary's `/FontName` joins its glyphs into one face, drawn in the stand-in (a Type 3 font can't be re-embedded).
+ * Null for any other name, or a Type 3 font with no `/FontName`.
+ */
+function splitType3(doc: PDFDocument, name: string): Resolved | null {
+  const ref = /^Type3 \((\d+) 0 R\)$/.exec(name);
+  if (!ref) return null;
+  try {
+    const font = direct(doc.newIndirect(Number(ref[1])));
+    if (!font.isDictionary() || subtypeOf(font) !== 'Type3') return null;
+    const descriptor = direct(font.get('FontDescriptor'));
+    if (!descriptor.isDictionary()) return null;
+    const described = textOf(descriptor.get('FontName'));
+    if (!described) return null;
+    const flags = direct(descriptor.get('Flags'));
+    return { names: [described.slice(0, NAME_MAX)], flags: flags.isNumber() ? flags.asNumber() : 0, embedded: true, program: null, skip: false, face: `type3:${described}` };
+  } catch {
+    return null;
+  }
+}
+
 function resolveFont(fonts: TextFonts, entries: FontEntry[], name: string): Resolved {
+  const split = splitType3(fonts.doc, name);
+  if (split) return split;
   const matches = entries.filter((e) => e.names.includes(name.slice(0, NAME_MAX)));
   if (matches.length === 0) return { names: [name], flags: 0, embedded: true, program: null, skip: false };
   const ids = new Set(matches.map((e) => programOf(fonts, e)?.id ?? null));
@@ -646,9 +673,11 @@ function scanPage(fonts: TextFonts, doc: PDFDocument, index: number, withText: b
               let key = byPointer.get(font.pointer);
               if (key === undefined) {
                 const name = font.getName();
-                key = `${font.pointer}:${name}`;
+                const info = resolveFont(fonts, entries, name);
+                // One face split across fonts shares a key, so its glyphs join one run.
+                key = info.face ?? `${font.pointer}:${name}`;
                 byPointer.set(font.pointer, key);
-                resolved.set(key, resolveFont(fonts, entries, name));
+                if (!resolved.has(key)) resolved.set(key, info);
               }
               const info = resolved.get(key)!;
               if (info.skip) return;

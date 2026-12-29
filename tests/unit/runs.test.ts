@@ -58,10 +58,17 @@ describe('groupGlyphs', () => {
     expect(groupGlyphs([g(0), g(18.01)])).toHaveLength(2);
   });
 
-  it('splits at a backwards step of more than 0.1 em', () => {
-    // 0.1 em is 1.2 pt; the first glyph ends at x 6.
-    expect(groupGlyphs([g(0), g(4.8)])).toHaveLength(1);
-    expect(groupGlyphs([g(0), g(4.7)])).toHaveLength(2);
+  it('splits at a backwards step of more than 0.25 em', () => {
+    // 0.25 em is 3 pt; the first glyph ends at x 6.
+    expect(groupGlyphs([g(0), g(3)])).toHaveLength(1);
+    expect(groupGlyphs([g(0), g(2.9)])).toHaveLength(2);
+  });
+
+  it('keeps a tight kerning pair such as To in one run', () => {
+    // Chrome's PDF of Apple's system font pulls o under T by 0.11 em.
+    const T = g(88.27, { size: 9.66, advance: 0.6335, text: 'T' });
+    const o = g(93.34, { size: 9.66, advance: 0.5911, text: 'o' });
+    expect(groupGlyphs([T, o])).toHaveLength(1);
   });
 
   it('cuts leading and trailing space glyphs from a run', () => {
@@ -819,6 +826,63 @@ describe('pageRuns limits and empty pages', () => {
     } finally {
       fonts.destroy();
       reopened.destroy();
+    }
+  });
+});
+
+/**
+ * Chrome's Save as PDF writes a system font it may not embed as Type 3 fonts, one face split across several font
+ * dictionaries of about 250 glyphs that share the descriptor's `/FontName`. `fonts` lists each dictionary's
+ * `/FontName` (null: no descriptor); `content` uses them as /T1, /T2, ...
+ */
+function type3Doc(fonts: (string | null)[], content: string): PDFDocument {
+  const doc = new PDFDocument();
+  const square = doc.addStream('500 0 0 0 500 700 d1 0 0 400 500 re f', {});
+  const entries: Record<string, unknown> = {};
+  fonts.forEach((name, i) => {
+    const font: Record<string, unknown> = {
+      Type: 'Font',
+      Subtype: 'Type3',
+      FontBBox: [0, 0, 500, 700],
+      FontMatrix: [0.001, 0, 0, 0.001, 0, 0],
+      CharProcs: { a: square, b: square, c: square },
+      Encoding: { Type: 'Encoding', Differences: [97, doc.newName('a'), doc.newName('b'), doc.newName('c')] },
+      FirstChar: 97,
+      LastChar: 99,
+      Widths: [500, 500, 500],
+      Resources: {},
+    };
+    if (name) font.FontDescriptor = doc.addObject({ Type: 'FontDescriptor', FontName: doc.newName(name), Flags: 12, FontBBox: [0, 0, 500, 700], ItalicAngle: 0, Ascent: 700, Descent: -200, CapHeight: 700, StemV: 80 });
+    entries[`T${i + 1}`] = doc.addObject(font);
+  });
+  doc.insertPage(-1, doc.addPage([0, 0, 300, 100], 0, doc.addObject({ Font: entries }), content));
+  return doc;
+}
+
+describe('pageRuns on a face split across Type 3 fonts', () => {
+  it('joins glyphs of the split fonts that share a /FontName into one run, drawn in the stand-in', () => {
+    const doc = type3Doc(['BAAAAA+.SFNS-Bold', 'BAAAAA+.SFNS-Bold'], 'BT /T1 12 Tf 10 50 Td (a) Tj /T2 12 Tf (b) Tj /T1 12 Tf (ca) Tj ET');
+    const fonts = new TextFonts(doc);
+    try {
+      const { runs } = pageRuns(doc, 0, fonts);
+      expect(runs.map((r) => r.text)).toEqual(['abca']);
+      expect(runs[0].fonts).toEqual([]);
+      expect(runs[0].standIn).toMatchObject({ bold: true, italic: false, embedded: true });
+      expect(runs[0].targets).toHaveLength(4);
+    } finally {
+      fonts.destroy();
+      doc.destroy();
+    }
+  });
+
+  it('keeps faces with different names apart', () => {
+    const doc = type3Doc(['CAAAAA+.SFNS-Regular', 'BAAAAA+.SFNS-Bold'], 'BT /T1 12 Tf 10 50 Td (ab) Tj /T2 12 Tf (ca) Tj ET');
+    const fonts = new TextFonts(doc);
+    try {
+      expect(pageRuns(doc, 0, fonts).runs.map((r) => r.text)).toEqual(['ab', 'ca']);
+    } finally {
+      fonts.destroy();
+      doc.destroy();
     }
   });
 });
