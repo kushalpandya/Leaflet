@@ -68,12 +68,13 @@ export type StoredEdits = {
   /**
    * The document as of its last save (what Reset to original goes back to), written only while `dirty` and when
    * known. Absent: the session works it out from the saved file (see "Edits" in AGENTS.md). A row carrying it also
-   * carries `needs: 2`.
+   * carries `needs: 2` (or 3, see `needs`).
    */
   saved?: ResetTarget;
   /**
-   * The lowest edits level (EDITS_LEVEL) that can edit these without losing anything. Absent: 1. Written (as 2)
-   * exactly when `saved` is; a newer version that stores something this version would drop on write does too.
+   * The lowest edits level (EDITS_LEVEL) that can edit these without losing anything. Absent: 1. Written as 3 when
+   * an object (of `objects` or `saved`) is an edited line with a Type 3 candidate font, else as 2 exactly when `saved`
+   * is; a newer version that stores something this version would drop on write does too.
    */
   needs?: number;
 };
@@ -82,9 +83,11 @@ export type StoredEdits = {
 export type ResetTarget = { objects: readonly PageObject[]; fields: readonly FormValue[] };
 
 /** The edits level this version reads and writes in full. */
-export const EDITS_LEVEL = 2;
+export const EDITS_LEVEL = 3;
 /** The `needs` of a row that carries `saved`: a version before it drops `saved` on write. */
 const SAVED_LEVEL = 2;
+/** The `needs` of a row holding an edited line with a Type 3 candidate font: an older version's `parseSource` drops such a line. */
+const TYPE3_LEVEL = 3;
 /** Every key of StoredEdits any version of this code has written, and `needs`. */
 const EDITS_KEYS = new Set(['v', 'objects', 'dirty', 'at', 'restored', 'fields', 'needs', 'saved']);
 /** Every object type this version reads and writes in full. */
@@ -110,9 +113,27 @@ export function fromNewer(edits: StoredEdits): boolean {
 /** What a write of edits carries, besides the write order stamp. */
 export type EditsBody = { objects: PageObject[]; dirty: boolean; restored: number[]; fields: FormValue[]; saved?: ResetTarget };
 
-/** A row for `body`: with `saved` it also carries `needs`, since a version before it drops `saved` on write. */
+/** True when `o` is an edited line one of whose candidate fonts is a Type 3 face (`kind: 'type3'`). */
+function hasType3Source(o: unknown): boolean {
+  const fonts = (o as { source?: { fonts?: unknown } } | null)?.source?.fonts;
+  return Array.isArray(fonts) && fonts.some((f) => typeof f === 'object' && f !== null && (f as { kind?: unknown }).kind === 'type3');
+}
+
+/**
+ * The `needs` a body must carry: `TYPE3_LEVEL` when an object of `objects` or of `saved.objects` is an edited
+ * line with a Type 3 candidate font (an older version's `parseSource` rejects it and would drop the line),
+ * else `SAVED_LEVEL` with `saved` (a version before it drops `saved` on write), else none. Worked out from
+ * the body as written, so the stash's retry without `saved` still carries the Type 3 level of its objects.
+ */
+export function editsNeed(body: EditsBody): number | undefined {
+  if (body.objects.some(hasType3Source) || (body.saved && body.saved.objects.some(hasType3Source))) return TYPE3_LEVEL;
+  return body.saved ? SAVED_LEVEL : undefined;
+}
+
+/** A row for `body`, with its `needs` (see editsNeed). */
 function rowOf(body: EditsBody, at: number): StoredEdits {
-  return { v: 2, ...body, at, ...(body.saved ? { needs: SAVED_LEVEL } : {}) };
+  const needs = editsNeed(body);
+  return { v: 2, ...body, at, ...(needs === undefined ? {} : { needs }) };
 }
 
 /** An entry of any version as the current version. Only a version 1 row is upgraded (when it is next written); a newer one is left as it is. */

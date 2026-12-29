@@ -42,12 +42,13 @@ describe('the reset target in stored edits', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  it('is level 2 and no newer edits: saved is a key this version knows, needs 3 is not', async () => {
+  it('is level 3 and no newer edits: saved is a key this version knows, needs 4 is not', async () => {
     const store = await load();
-    expect(store.EDITS_LEVEL).toBe(2);
+    expect(store.EDITS_LEVEL).toBe(3);
     expect(store.fromNewer(row({ saved: target, needs: 2 }))).toBe(false);
     expect(store.fromNewer(row({ saved: target }))).toBe(false);
-    expect(store.fromNewer(row({ saved: target, needs: 3 }))).toBe(true);
+    expect(store.fromNewer(row({ saved: target, needs: 3 }))).toBe(false);
+    expect(store.fromNewer(row({ saved: target, needs: 4 }))).toBe(true);
     expect(store.fromNewer(row({ saved: { objects: [{ id: 'a', type: 'sticker' }], fields: [] }, needs: 2 }))).toBe(true);
   });
 
@@ -86,6 +87,29 @@ describe('the reset target in stored edits', () => {
     expect(stashed).not.toHaveProperty('needs');
     full = () => true;
     expect(store.stashEdits('d', body({ saved: target }), 5)).toBe(false);
+  });
+
+  it('a Type 3 source writes needs 3 in IndexedDB and in the stash, with and without saved, even on the stash retry', async () => {
+    const type3 = {
+      ...newTextObject(0, 1, 1),
+      source: { key: 'k', fonts: [{ id: 'c'.repeat(32), name: 'T', kind: 'type3', parts: [], glyphs: {} }] },
+    } as unknown as EditsBody['objects'][number];
+    let store = await load();
+    expect(await store.putEdits('a', body({ objects: [type3] }), 5)).toBe(true);
+    expect(data.edits.get('a')).toMatchObject({ needs: 3 });
+    expect(await store.putEdits('b', body({ objects: [type3], saved: target }), 5)).toBe(true);
+    expect(data.edits.get('b')).toMatchObject({ needs: 3, saved: target });
+    expect(await store.putEdits('c', body({ saved: { objects: [type3], fields: [] } }), 5)).toBe(true);
+    expect(data.edits.get('c')).toMatchObject({ needs: 3 });
+    expect(store.stashEdits('d', body({ objects: [type3], saved: target }), 5)).toBe(true);
+    expect(JSON.parse(local['leaflet.edits.d'] as string)).toMatchObject({ needs: 3, saved: target });
+
+    store = await load();
+    full = (value) => value.includes('"saved"');
+    expect(store.stashEdits('e', body({ objects: [type3], saved: target }), 5)).toBe(true);
+    const stashed = JSON.parse(local['leaflet.edits.e'] as string);
+    expect(stashed).not.toHaveProperty('saved');
+    expect(stashed).toMatchObject({ needs: 3 });
   });
 
   it('asEdits keeps a well formed saved (fields default to none) and reads any other as absent', async () => {

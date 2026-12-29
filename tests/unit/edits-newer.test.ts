@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { EDITS_LEVEL, fromNewer, getEdits, type StoredEdits } from '../../src/recents/store';
+import { EDITS_LEVEL, editsNeed, fromNewer, getEdits, type StoredEdits } from '../../src/recents/store';
+import type { PageObject } from '../../src/engine/types';
 import { newTextObject } from '../../src/edit/model.svelte';
 import { shapeObject } from './helpers';
 import { fakeIndexedDB } from './fake-idb';
@@ -33,6 +34,25 @@ describe('fromNewer', () => {
     expect(fromNewer(row({ objects: [newTextObject(0, 1, 1), { id: 'a' }] }))).toBe(true);
     expect(fromNewer(row({ objects: [null] }))).toBe(true);
     expect(fromNewer(row({ objects: ['x'] }))).toBe(true);
+  });
+});
+
+describe('edits level 3 (Type 3 sources)', () => {
+  const edited = (fonts: Record<string, unknown>[]) =>
+    ({ ...newTextObject(0, 1, 1), source: { key: 'k', fonts } }) as unknown as PageObject;
+  const program = edited([{ id: 'a'.repeat(32), name: 'F', glyphs: {} }, { id: 'b'.repeat(32), name: 'G', glyphs: {} }]);
+  const type3 = edited([{ id: 'a'.repeat(32), name: 'F', glyphs: {} }, { id: 'c'.repeat(32), name: 'T', kind: 'type3', parts: [], glyphs: {} }]);
+  const base = { dirty: true, restored: [], fields: [] };
+
+  it('needs 3 exactly when a source in objects or in saved holds a Type 3 font, and a damaged source does not break the check', () => {
+    expect(editsNeed({ ...base, objects: [type3] })).toBe(3);
+    expect(editsNeed({ ...base, objects: [type3], saved: { objects: [], fields: [] } })).toBe(3);
+    expect(editsNeed({ ...base, objects: [], saved: { objects: [newTextObject(0, 1, 1), type3], fields: [] } })).toBe(3);
+    expect(editsNeed({ ...base, objects: [program, newTextObject(0, 1, 1), shapeObject()] })).toBeUndefined();
+    expect(editsNeed({ ...base, objects: [program], saved: { objects: [program], fields: [] } })).toBe(2);
+    expect(editsNeed({ ...base, objects: [] })).toBeUndefined();
+    const odd = [{ ...newTextObject(0, 1, 1), source: { fonts: 'x' } }, { ...newTextObject(0, 1, 1), source: null }] as unknown as PageObject[];
+    expect(editsNeed({ ...base, objects: odd })).toBeUndefined();
   });
 });
 
