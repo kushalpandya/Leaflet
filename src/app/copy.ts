@@ -3,7 +3,7 @@
 
 const copy = {
   brand: 'Leaflet',
-  heroTitle: 'Edit PDFs right here. They never leave your device.',
+  heroTitle: 'Edit PDFs in your browser. Works offline.',
   heroBody: 'Free, private and unlimited. No uploads, no account.',
   dropTitle: 'Drop a PDF on the page',
   dropActive: 'Drop to open',

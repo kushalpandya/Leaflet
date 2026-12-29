@@ -15,7 +15,7 @@ async function forceInputPicker(page: Page) {
 test('landing shows the hero, drop zone, chips and footer', async ({ page }) => {
   await page.goto('/');
   await expect(
-    page.getByRole('heading', { level: 1, name: 'Edit PDFs right here. They never leave your device.' }),
+    page.getByRole('heading', { level: 1, name: 'Edit PDFs in your browser. Works offline.' }),
   ).toBeVisible();
   await expect(page.getByText('Free, private and unlimited. No uploads, no account.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Open PDF' })).toBeVisible();

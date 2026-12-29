@@ -41,7 +41,7 @@ test('close returns to the landing page', async ({ page }) => {
   await expect(page.locator('[data-page="0"][data-rendered="true"]')).toBeVisible();
   await page.getByRole('button', { name: 'Back to start' }).click();
   await expect(
-    page.getByRole('heading', { level: 1, name: 'Edit PDFs right here. They never leave your device.' }),
+    page.getByRole('heading', { level: 1, name: 'Edit PDFs in your browser. Works offline.' }),
   ).toBeVisible();
   // The document is freed in the engine, not just hidden until the next open replaces it.
   await expect.poll(() => engineOps(page)).toContain('close');
