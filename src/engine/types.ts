@@ -261,7 +261,15 @@ export type PageText = { lines: { chars: string[]; quads: number[] }[] };
 export type Rule = { x0: number; x1: number; baseline: number };
 
 /** An embedded font program a line can be drawn in: its id (32 hex, SHA-256 of the program), PDF name, and the characters the document draws with it. */
-export type EmbeddedFont = { id: string; name: string; glyphs: Record<string, [gid: number, advance: number]> };
+export type EmbeddedFont = {
+  id: string;
+  name: string;
+  /** Absent for a font program (every glyph `[gid, advance]`); `'type3'` for a face of Type 3 parts (every glyph `[code, advance, part]`). */
+  kind?: 'type3';
+  /** A Type 3 face's part ids (1 to 16, 32 lower case hex), which a glyph's `part` indexes. Absent for a program. */
+  parts?: string[];
+  glyphs: Record<string, [gid: number, advance: number] | [code: number, advance: number, part: number]>;
+};
 /** Which edge of a run stays put when its width changes. */
 export type TextAnchor = 'left' | 'center' | 'right' | 'decimal';
 /**

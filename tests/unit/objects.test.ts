@@ -639,6 +639,64 @@ function edited(text: string, src: Partial<TextSource> = {}, over: Partial<TextO
   };
 }
 
+describe('parseSource with Type 3 candidates', () => {
+  const P1 = '1'.repeat(32);
+  const P2 = '2'.repeat(32);
+  const type3 = (over: Record<string, unknown> = {}) => ({
+    id: FONT_B,
+    name: 'ABCDEF+Chrome',
+    kind: 'type3',
+    parts: [P1, P2],
+    glyphs: { a: [1, 500, 0], b: [1, 520, 1] },
+    ...over,
+  });
+  const withFont = (font: unknown) => ({ ...source(), fonts: [font] });
+
+  it('round-trips a Type 3 candidate unchanged, beside a program font', () => {
+    const s = { ...source(), fonts: [embeddedFont(FONT_A, 'Helo '), type3()] } as unknown as TextSource;
+    const parsed = parseSource(s);
+    expect(parsed).toEqual(s);
+    expect(parsed!.fonts[0]).not.toHaveProperty('kind');
+    expect(parsed!.fonts[0]).not.toHaveProperty('parts');
+  });
+
+  it('accepts the limits: 16 parts, codes 0 and 255, the last part index', () => {
+    const parts = Array.from({ length: 16 }, (_, i) => i.toString(16).repeat(32));
+    const font = type3({ parts, glyphs: { a: [0, 0, 0], b: [255, 10_000, 15] } });
+    expect(parseSource(withFont(font))).toEqual(withFont(font));
+  });
+
+  it('drops unknown keys inside a font', () => {
+    const parsed = parseSource(withFont(type3({ extra: 1 })));
+    expect(parsed!.fonts[0]).not.toHaveProperty('extra');
+    const program = parseSource(withFont({ ...embeddedFont(FONT_A, 'a'), extra: 1 }));
+    expect(program!.fonts[0]).not.toHaveProperty('extra');
+  });
+
+  it('rejects a font that breaks the shape', () => {
+    const bad = (font: unknown, why: string) => expect(parseSource(withFont(font)), why).toBeNull();
+    bad(type3({ kind: 'type1' }), 'unknown kind');
+    bad(type3({ kind: 'program' }), 'program is no kind');
+    bad(type3({ parts: undefined }), 'type3 without parts');
+    bad(type3({ parts: [] }), 'no parts');
+    bad(type3({ parts: Array.from({ length: 17 }, (_, i) => i.toString(16).repeat(32)) }), '17 parts');
+    bad(type3({ parts: ['A'.repeat(32), P2] }), 'upper case part id');
+    bad(type3({ parts: [P1.slice(1), P2] }), 'short part id');
+    bad(type3({ parts: 'x' }), 'parts not a list');
+    bad(type3({ glyphs: { a: [1, 500] } }), 'two element tuple');
+    bad(type3({ glyphs: { a: [256, 500, 0] } }), 'code 256');
+    bad(type3({ glyphs: { a: [-1, 500, 0] } }), 'negative code');
+    bad(type3({ glyphs: { a: [1.5, 500, 0] } }), 'fractional code');
+    bad(type3({ glyphs: { a: [1, 500, 2] } }), 'part index past the parts');
+    bad(type3({ glyphs: { a: [1, 500, -1] } }), 'negative part index');
+    bad(type3({ glyphs: { a: [1, 500, 0.5] } }), 'fractional part index');
+    bad(type3({ glyphs: { a: [1, 10_001, 0] } }), 'advance out of range');
+    bad(type3({ glyphs: { a: [1, 500, 0, 9] } }), 'four elements');
+    bad({ ...embeddedFont(FONT_A, 'a'), glyphs: { a: [1, 500, 0] } }, 'program with a three element tuple');
+    bad({ ...embeddedFont(FONT_A, 'a'), parts: [P1] }, 'program with parts');
+  });
+});
+
 describe('parseSource', () => {
   it('accepts a full source and returns a clean copy', () => {
     const s = source();

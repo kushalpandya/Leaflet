@@ -283,38 +283,55 @@ const SOURCE_KEY_MAX = 64;
 const SOURCE_TEXT_MAX = 10_000;
 const SOURCE_TARGETS_MAX = 2000;
 const SOURCE_FONTS_MAX = 8;
+/** The most parts one Type 3 candidate face may list. */
+const TYPE3_PARTS_MAX = 16;
 const SOURCE_GLYPHS_MAX = 4096;
 const FONT_NAME_MAX = 128;
 const ANCHORS: readonly TextAnchor[] = ['left', 'center', 'right', 'decimal'];
 const inRange = (v: unknown, lo: number, hi: number): v is number => isFiniteNumber(v) && v >= lo && v <= hi;
 const within = (v: unknown): v is number => isFiniteNumber(v) && Math.abs(v) <= ITEM_LIMIT;
 
-/** One candidate font read from untrusted data: a 32 hex id, a name, and at most 4,096 characters mapped to `[gid, advance]`. */
+/**
+ * One candidate font read from untrusted data: a 32 hex id, a name and at most 4,096 characters mapped to `[gid, advance]`
+ * (a font program: no `kind`, no `parts`), or, with `kind: 'type3'`, 1 to 16 `parts` (32 lower case hex ids) and every
+ * character mapped to `[code, advance, part]` (code an integer 0 to 255, part an index into `parts`). Unknown keys are dropped.
+ */
 function parseEmbeddedFont(value: unknown): EmbeddedFont | null {
   if (!isRecord(value)) return null;
-  const { id, name, glyphs } = value;
+  const { id, name, kind, parts, glyphs } = value;
   if (typeof id !== 'string' || !/^[0-9a-f]{32}$/.test(id)) return null;
   if (typeof name !== 'string' || name.length > FONT_NAME_MAX) return null;
+  if (kind !== undefined && kind !== 'type3') return null;
+  const type3 = kind === 'type3';
+  let cleanParts: string[] | undefined;
+  if (type3) {
+    if (!Array.isArray(parts) || parts.length < 1 || parts.length > TYPE3_PARTS_MAX) return null;
+    if (!parts.every((p) => typeof p === 'string' && /^[0-9a-f]{32}$/.test(p))) return null;
+    cleanParts = [...parts];
+  } else if (parts !== undefined) return null;
   if (!isRecord(glyphs)) return null;
   const entries = Object.entries(glyphs);
   if (entries.length > SOURCE_GLYPHS_MAX) return null;
   const out: EmbeddedFont['glyphs'] = {};
   for (const [ch, entry] of entries) {
     if ([...ch].length !== 1) return null;
-    if (!Array.isArray(entry) || entry.length !== 2) return null;
-    const [gid, adv] = entry;
-    if (!Number.isInteger(gid) || gid < 0 || gid > 65_535) return null;
+    if (!Array.isArray(entry) || entry.length !== (type3 ? 3 : 2)) return null;
+    const [gid, adv, part] = entry;
+    if (!Number.isInteger(gid) || gid < 0 || gid > (type3 ? 255 : 65_535)) return null;
     if (!inRange(adv, 0, 10_000)) return null;
-    out[ch] = [gid, adv];
+    if (type3) {
+      if (!Number.isInteger(part) || part < 0 || part >= cleanParts!.length) return null;
+      out[ch] = [gid, adv, part];
+    } else out[ch] = [gid, adv];
   }
-  return { id, name, glyphs: out };
+  return cleanParts ? { id, name, kind: 'type3', parts: cleanParts, glyphs: out } : { id, name, glyphs: out };
 }
 
 /**
  * The source of an edited line read from untrusted data (stored edits, another tab), or null when anything is out of
  * range: key 1 to 64 characters, text at most 10,000, a box of finite ordered numbers within `ITEM_LIMIT`, a colour, 1 to
  * 2,000 targets, ascent and descent in 0 to 2 with a positive sum, a known anchor and point, at most 8 fonts of at most
- * 4,096 glyphs each, space 0 to 2,000, tracking -500 to 500 and a boolean `standIn`. Unknown fields are dropped.
+ * 4,096 glyphs each (program fonts, or Type 3 faces with 1 to 16 parts and three-element glyphs), space 0 to 2,000, tracking -500 to 500 and a boolean `standIn`. Unknown fields are dropped.
  */
 export function parseSource(value: unknown): TextSource | null {
   if (!isRecord(value)) return null;
