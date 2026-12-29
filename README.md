@@ -9,6 +9,7 @@
 </p>
 
 <p align="center">
+  <a href="https://kushalpandya.github.io/Leaflet/"><strong>Open Leaflet</strong></a> ·
   <a href="#features">Features</a> ·
   <a href="#hosting-your-own-copy">Host your own</a> ·
   <a href="#architecture">Architecture</a> ·
@@ -64,6 +65,8 @@ keeps working offline once it has loaded.
   browser.
 - **Undo** and **Redo** for every change, and keyboard shortcuts for the
   common tools.
+- **Reset to original** takes the document back to how it was last saved,
+  after asking. Changed your mind? Undo brings everything back.
 
 ## Your files stay on your device
 
@@ -77,6 +80,10 @@ Passwords are never kept: a PDF with a password asks for it again after a
 reload.
 
 ## Saving
+
+On a computer, **Save** first shows the finished PDF in your browser's own
+PDF viewer, so you can check it (or print it) before anything is written.
+Select **Download** to keep it.
 
 - In Chrome or Edge on a computer, Leaflet saves back to the file you
   opened (your browser asks the first time).
