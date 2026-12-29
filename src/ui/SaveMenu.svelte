@@ -143,7 +143,7 @@
     justify-content: center;
     border: none;
     border-left: 1px solid color-mix(in srgb, var(--on-accent) 35%, transparent);
-    border-radius: 0 999px 999px 0;
+    border-radius: 0 10px 10px 0;
     background: var(--accent);
     color: var(--on-accent);
   }

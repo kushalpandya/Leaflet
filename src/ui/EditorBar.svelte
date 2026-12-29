@@ -545,10 +545,10 @@
   }
 
   .save.joined {
-    border-radius: 999px 0 0 999px;
+    border-radius: 10px 0 0 10px;
   }
 
-  /* An icon button: a round 44 px download arrow in the accent colour. */
+  /* An icon button shaped like the tools: a 44 px download arrow on the accent colour. */
   .save {
     flex: none;
     width: 44px;
@@ -558,7 +558,7 @@
     align-items: center;
     justify-content: center;
     border: none;
-    border-radius: 999px;
+    border-radius: 10px;
     background: var(--accent);
     color: var(--on-accent);
   }
