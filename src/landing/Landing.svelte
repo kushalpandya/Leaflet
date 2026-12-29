@@ -32,12 +32,12 @@
   const heroLines = copy.heroTitle.split(/(?<=\.) /);
 
   const chips = [
-    { title: copy.chipPrivateTitle, body: copy.chipPrivateBody, icon: 'lock' },
-    { title: copy.chipLimitsTitle, body: copy.chipLimitsBody, icon: 'infinity' },
-    { title: copy.chipOfflineTitle, body: copy.chipOfflineBody, icon: 'offline' },
     { title: copy.chipSignTitle, body: copy.chipSignBody, icon: 'sign' },
+    { title: copy.chipFormsTitle, body: copy.chipFormsBody, icon: 'forms' },
+    { title: copy.chipTypoTitle, body: copy.chipTypoBody, icon: 'typo' },
     { title: copy.chipRedactTitle, body: copy.chipRedactBody, icon: 'redact' },
-    { title: copy.chipResumeTitle, body: copy.chipResumeBody, icon: 'resume' },
+    { title: copy.chipMarkupTitle, body: copy.chipMarkupBody, icon: 'markup' },
+    { title: copy.chipPrivateTitle, body: copy.chipPrivateBody, icon: 'lock' },
   ] as const;
 
 </script>
@@ -96,25 +96,25 @@
                 <rect x="5" y="10.5" width="14" height="10" rx="2.5" />
                 <path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" />
                 <path d="M12 14.5v2" />
-              {:else if chip.icon === 'infinity'}
-                <path
-                  d="M12 12c-1.8-2.4-3.3-3.6-5-3.6a3.6 3.6 0 0 0 0 7.2c1.7 0 3.2-1.2 5-3.6Zm0 0c1.8 2.4 3.3 3.6 5 3.6a3.6 3.6 0 0 0 0-7.2c-1.7 0-3.2 1.2-5 3.6Z"
-                />
               {:else if chip.icon === 'sign'}
                 <path d="M4 20h4L19 9l-4-4L4 16v4Z" />
                 <path d="m13.5 6.5 4 4" />
+              {:else if chip.icon === 'forms'}
+                <rect x="4" y="4" width="16" height="16" rx="3" />
+                <path d="m8.5 12 2.5 2.5 4.5-5" />
+              {:else if chip.icon === 'typo'}
+                <path d="M5 6V4.5h10V6" />
+                <path d="M10 4.5v15" />
+                <path d="M8 19.5h4" />
+                <path d="M17 11v9" />
+                <path d="M15.5 11h3M15.5 20h3" />
               {:else if chip.icon === 'redact'}
                 <path d="M4 5.5h11" />
                 <rect x="4" y="9.5" width="16" height="5" rx="1.25" />
                 <path d="M4 18.5h7" />
-              {:else if chip.icon === 'resume'}
-                <path d="M4 12a8 8 0 1 0 2.4-5.7" />
-                <path d="M4 4.5v4h4" />
-                <path d="M12 8v4l2.75 2.75" />
               {:else}
-                <path d="M12 4v10.5" />
-                <path d="m7.5 10 4.5 4.5 4.5-4.5" />
-                <path d="M5 19.5h14" />
+                <path d="M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1-1.5 1.5h-8l-4 3.5v-3.5H5A1.5 1.5 0 0 1 3.5 15V7A1.5 1.5 0 0 1 5 5.5Z" />
+                <path d="M8 10h8M8 13h5" />
               {/if}
             </svg>
           </span>

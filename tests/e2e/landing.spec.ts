@@ -19,9 +19,9 @@ test('landing shows the hero, drop zone, chips and footer', async ({ page }) => 
   ).toBeVisible();
   await expect(page.getByText('Free, private and unlimited. No uploads, no account.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Open PDF' })).toBeVisible();
-  // Six small cards of one size, and nothing else between them and the footer.
+  // Six small cards of one size, each a thing Leaflet does, and nothing else between them and the footer.
   const cards = page.locator('.chips .chip');
-  await expect(cards.locator('.chip-title')).toHaveText(['Private', 'No limits', 'Offline', 'Fill and sign', 'Redact for real', 'Pick up later']);
+  await expect(cards.locator('.chip-title')).toHaveText(['Sign it', 'Fill in forms', 'Fix a typo', 'Redact', 'Mark it up', 'Nothing uploaded']);
   const sizes = await cards.evaluateAll((els) => els.map((el) => [Math.round(el.getBoundingClientRect().width), Math.round(el.getBoundingClientRect().height)]));
   expect(new Set(sizes.map((s) => s.join('x'))).size).toBe(1);
   for (const gone of ['Coming soon', 'How it works', 'Your files stay with you']) {
