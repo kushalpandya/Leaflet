@@ -326,9 +326,15 @@
       class={['save', { joined: hasFields }]}
       aria-disabled={saving}
       aria-busy={saving}
+      aria-label={copy.saveButton}
+      title={copy.saveButton}
       onclick={() => !saving && onsave()}
     >
-      {copy.saveButton}
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+        <path d="M12 4v10.5" />
+        <path d="m7.5 10 4.5 4.5 4.5-4.5" />
+        <path d="M5 19.5h14" />
+      </svg>
     </button>
     {#if hasFields}<SaveMenu {saving} onsaveflattened={onsaveflattened} />{/if}
   </div>
@@ -542,16 +548,28 @@
     border-radius: 999px 0 0 999px;
   }
 
+  /* An icon button: a round 44 px download arrow in the accent colour. */
   .save {
     flex: none;
-    min-width: 44px;
-    min-height: 44px;
-    padding: 0 1.25rem;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     border: none;
     border-radius: 999px;
     background: var(--accent);
     color: var(--on-accent);
-    font-weight: 600;
+  }
+
+  .save svg {
+    display: block;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.75;
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
 
   .save:hover:not([aria-disabled='true']) {
@@ -581,17 +599,9 @@
       gap: 0;
     }
 
-    .save {
-      padding: 0 1rem;
-    }
-
-    /* Save options takes 44 px more: tighter gaps and a narrower Save keep the name's room (about 47 px at 360). */
+    /* Save options takes 44 px more: tighter gaps keep the name's room. */
     .has-fields {
       gap: 0.25rem;
-    }
-
-    .has-fields .save {
-      padding: 0 0.75rem;
     }
   }
 
