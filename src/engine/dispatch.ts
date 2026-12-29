@@ -2,10 +2,10 @@
 // Turns protocol requests into calls on the engine modules. Runs inside the worker, tested in Node.
 import { Font, type PDFDocument } from 'mupdf';
 import { openPdf, savePdf, saveWithPreview, unlockForm } from './document';
-import { postScriptName } from './draw';
+import { postScriptName, type OwnFont } from './draw';
 import { pageText } from './pagetext';
 import { pageRules } from './rules';
-import { TextFonts, fontFor, glyphOutlines, pageRuns, prepareRuns } from './runs';
+import { TextFonts, fontFor, glyphOutlines, pageRuns, prepareRuns, type3PartFor } from './runs';
 import { layoutOf } from './objects';
 import { newPictureLedger, readPictures, stripPages } from './record';
 import type { PageObject, RestoreResult } from './types';
@@ -61,13 +61,22 @@ export function createDispatcher({ decrypt = savePdf }: { decrypt?: (doc: PDFDoc
     return (textFonts ??= new TextFonts(current()));
   }
 
-  /** The `Font` of every document program an edited line in glyphs mode is drawn in; `missing-font:<id>` when the document doesn't have one. */
-  function embeddedFor(objects: PageObject[]): Map<string, Font> {
-    const out = new Map<string, Font>();
+  /**
+   * The document's own fonts every edited line in glyphs mode is drawn in, by id: a `Font` made from each program, and for
+   * each Type 3 part the object number it has in the open document. `missing-font:<id>` when the document doesn't have one.
+   */
+  function embeddedFor(objects: PageObject[]): Map<string, OwnFont> {
+    const out = new Map<string, OwnFont>();
     for (const obj of objects) {
       if (obj.type !== 'text' || !obj.source) continue;
       for (const { id, kind } of layoutOf(obj)?.embedded?.fonts ?? []) {
-        if (kind !== 'program' || out.has(id)) continue;
+        if (out.has(id)) continue;
+        if (kind === 'type3') {
+          const part = type3PartFor(textFontsOf(), id, obj.page);
+          if (!part) throw new Error(`missing-font:${id}`);
+          out.set(id, { type3: part.number });
+          continue;
+        }
         const font = fontFor(textFontsOf(), id, obj.page);
         if (!font) throw new Error(`missing-font:${id}`);
         out.set(id, font);

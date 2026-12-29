@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Opening, unlocking, describing and saving PDFs. Pure functions over MuPDF objects, tested in Node.
 import { Document, Font, PDFDocument, PDFObject } from 'mupdf';
-import { drawObjects } from './draw';
+import { drawObjects, locateParts, type OwnFont } from './draw';
 import { applyFormValues, flattenForm, readFormWidgets } from './forms';
 import { applyRemovals, removeText } from './redact';
 import { findRestorable, pageGeometry, removeRecords, stripPages } from './record';
@@ -112,7 +112,7 @@ export function saveWithObjects(
   restored: number[],
   images: Map<string, Uint8Array>,
   form: { fields?: FormValue[]; flatten?: boolean } = {},
-  embedded: Map<string, Font> = new Map(),
+  embedded: Map<string, OwnFont> = new Map(),
 ): Uint8Array {
   return saveWithPreview(original, objects, fonts, restored, images, form, embedded).bytes;
 }
@@ -129,7 +129,7 @@ export function saveWithPreview(
   restored: number[],
   images: Map<string, Uint8Array>,
   form: { fields?: FormValue[]; flatten?: boolean } = {},
-  embedded: Map<string, Font> = new Map(),
+  embedded: Map<string, OwnFont> = new Map(),
   preview?: number,
 ): { bytes: Uint8Array; preview: RenderedPage | null } {
   const boxes = objects.filter(isRedact);
@@ -146,16 +146,18 @@ export function saveWithPreview(
       if (copy.needsPassword()) throw new Error('The original document is still locked');
       stripPages(copy, restored);
       removeRecords(copy);
+      // Type 3 parts are found in this copy before the removal prunes the fonts nothing draws with any more.
+      const own = locateParts(copy, embedded);
       removeText(copy, edits);
       if (boxes.length > 0) {
         // The items under a box are drawn into the page as ordinary content first, so the redaction cuts them too.
-        drawObjects(copy, under, fonts, images, false, false, embedded);
+        drawObjects(copy, under, fonts, images, false, false, own);
         applyRemovals(copy, boxes, tag && isTagged(copy));
       }
       if (form.fields && form.fields.length > 0) applyFormValues(copy, form.fields);
       if (form.flatten) flattenForm(copy);
       // Edited lines are ordinary page text once saved: untagged and unrecorded, inside the recorded streams of the rest.
-      drawObjects(copy, keptEdits, fonts, images, false, false, embedded);
+      drawObjects(copy, keptEdits, fonts, images, false, false, own);
       drawObjects(copy, kept, fonts, images, tag);
       const shown = preview ? previewOf(copy, preview) : null;
       return { bytes: savePdf(copy), preview: shown };

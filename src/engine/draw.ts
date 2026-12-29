@@ -11,6 +11,7 @@ import { fixed } from './numbers';
 import { commentHeight, layoutOf, textOrigin } from './objects';
 import { contentStreams, copyOf, readAll } from './pdfobj';
 import { pageGeometry, writeRecord } from './record';
+import { readType3Part, TextFonts, type3PartFor, type Type3Part } from './runs';
 import { sha256Hex } from './sha256';
 import { arrowHeadSegments, bubbleSegments, BUBBLE_LINE, lineSegments, MITER_LIMIT, segmentsToPdf, shapeSegments } from './shapes';
 import { isTagged, tagPage, type TagItem } from './structure';
@@ -85,37 +86,71 @@ function cidWidths(font: PDFObject): (gid: number) => number {
   return (gid) => widths.get(gid) ?? fallback;
 }
 
-type DocFont = { ref: PDFObject; width: (gid: number) => number };
+/** A font the page can show: its reference, how many bytes a character code takes (2 for the Identity-H fonts, 1 for a Type 3 copy), and the width the PDF reader will give a code, in 1/1000 em. */
+type DocFont = { ref: PDFObject; bytes: 1 | 2; width: (code: number) => number };
 
-/** One character to draw: its glyph id and the advance layoutText gave it, in 1/1000 em. A gap (`gid` -1) is room with no glyph. */
+/**
+ * A font of the document that an edited line is drawn in, by the id its layout names: a `Font` made from an embedded
+ * program, or (a Type 3 part) the object number the dispatcher found the part at in the open document. The number is
+ * only a hint: `embedType3` reads the part there again, checks its id, and looks the id up in the save's copy when
+ * the numbering differs (an unlocked copy is written with new numbers).
+ */
+export type OwnFont = Font | { type3: number };
+
+/** One character to draw: its code (a glyph id, or a Type 3 character code) and the advance layoutText gave it, in 1/1000 em. A gap (`gid` -1) is room with no glyph. */
 type Glyph = { gid: number; advance: number };
-type PlannedLine = { index: number; x: number; glyphs: Glyph[] };
-type Planned = { obj: TextObject | CommentObject; layout: Layout; key: string; lines: PlannedLine[] };
+/** Glyphs drawn in one font in a row, shown from their own `Tm` at `x` (points from the line's start). */
+type Segment = { key: string; x: number; glyphs: Glyph[] };
+type PlannedLine = { index: number; x: number; segments: Segment[] };
+type Planned = { obj: TextObject | CommentObject; layout: Layout; lines: PlannedLine[] };
 
 /** Key prefix of a font made from one of the document's own programs (`embedded:<id>`), apart from the bundled fonts' `fontKey`s. */
 const EMBEDDED = 'embedded:';
+/** Key prefix of a copy of a Type 3 part (`type3:<part id>`). */
+const TYPE3 = 'type3:';
+const isOwnKey = (key: string): boolean => key.startsWith(EMBEDDED) || key.startsWith(TYPE3);
 
 /**
  * Lays an object out and picks its glyphs. Characters the metrics lack are glyph 0, the missing glyph. An edited line in
- * glyphs mode (see `textLayout`) takes its glyph ids and advances from the layout, in the document's own font, which must
- * be in `embedded` (else `missing-font:<id>`).
+ * glyphs mode (see `textLayout`) is drawn letter by letter: a segment per run of glyphs in one font, the document's own
+ * (a program, or a copy of a Type 3 part, each of which must be in `embedded`, else `missing-font:<id>`) or the bundled
+ * stand-in for a borrowed letter. A gap (a space no candidate has) only adds drift to the segment before it, and is
+ * dropped at the start and the end of a segment, since every segment is placed by its own `Tm`.
  */
-function plan(obj: TextObject | CommentObject, fonts: Map<string, Font>, embedded: Map<string, Font>): Planned | null {
+function plan(obj: TextObject | CommentObject, fonts: Map<string, Font>, embedded: Map<string, OwnFont>): Planned | null {
   const layout = layoutOf(obj);
   if (!layout) return null;
+  const standIn = fontKey(layout.font, obj.style);
   if (layout.embedded) {
     const { fonts: draws, glyphs: laid } = layout.embedded;
-    // Task 6 draws lines that borrow letters or use Type 3 parts; until then only one program's glyphs (and gaps) are drawn.
-    if (draws.length !== 1 || draws[0].kind !== 'program' || laid.some((g) => g.font === -1)) throw new Error('mixed-lines-not-yet');
-    const id = draws[0].id;
-    if (!embedded.has(id)) throw new Error(`missing-font:${id}`);
+    for (const { id } of draws) if (!embedded.has(id)) throw new Error(`missing-font:${id}`);
     const unit = 1000 / obj.style.size;
-    const glyphs = laid.map(({ gid, x }, i) => ({ gid, advance: ((i + 1 < laid.length ? laid[i + 1].x : layout.width) - x) * unit }));
-    return { obj, layout, key: EMBEDDED + id, lines: [{ index: 0, x: 0, glyphs }] };
+    const segments: Segment[] = [];
+    laid.forEach(({ gid, x, ch, font }, i) => {
+      const advance = ((i + 1 < laid.length ? laid[i + 1].x : layout.width) - x) * unit;
+      if (font === -2) {
+        segments.at(-1)?.glyphs.push({ gid: -1, advance });
+        return;
+      }
+      let key: string;
+      let code = gid;
+      if (font === -1) {
+        key = standIn;
+        const face = fonts.get(key);
+        if (!face) throw new Error(`Font ${key} is not loaded`);
+        code = hasGlyphs(layout.font, obj.style, ch) ? face.encodeCharacter(ch.codePointAt(0) ?? 0) : 0;
+      } else {
+        key = (draws[font].kind === 'program' ? EMBEDDED : TYPE3) + draws[font].id;
+      }
+      let segment = segments.at(-1);
+      if (!segment || segment.key !== key) segments.push((segment = { key, x, glyphs: [] }));
+      segment.glyphs.push({ gid: code, advance });
+    });
+    for (const { glyphs } of segments) while (glyphs.length > 0 && glyphs[glyphs.length - 1].gid === -1) glyphs.pop();
+    return { obj, layout, lines: [{ index: 0, x: 0, segments }] };
   }
-  const key = fontKey(layout.font, obj.style);
-  const font = fonts.get(key);
-  if (!font) throw new Error(`Font ${key} is not loaded`);
+  const font = fonts.get(standIn);
+  if (!font) throw new Error(`Font ${standIn} is not loaded`);
   const lines: PlannedLine[] = [];
   layout.lines.forEach((line, index) => {
     const glyphs: Glyph[] = [];
@@ -123,15 +158,16 @@ function plan(obj: TextObject | CommentObject, fonts: Map<string, Font>, embedde
       const gid = hasGlyphs(layout.font, obj.style, ch) ? font.encodeCharacter(ch.codePointAt(0) ?? 0) : 0;
       glyphs.push({ gid, advance: advance(layout.font, obj.style, ch) });
     }
-    if (glyphs.length > 0) lines.push({ index, x: line.x, glyphs });
+    if (glyphs.length > 0) lines.push({ index, x: line.x, segments: [{ key: standIn, x: 0, glyphs }] });
   });
-  return { obj, layout, key, lines };
+  return { obj, layout, lines };
 }
 
 const hex4 = (gid: number) => gid.toString(16).padStart(4, '0');
+const hex2 = (code: number) => code.toString(16).padStart(2, '0');
 
 /**
- * One line as a TJ array of glyph ids (Identity-H, so codes are glyph ids). PDF widths are truncated
+ * One segment as a TJ array of character codes (glyph ids for the Identity-H fonts, one byte codes for a Type 3 copy). PDF widths are truncated
  * to whole 1/1000 em, so whenever the drift from the layout's exact advances reaches 0.005 pt, a TJ
  * adjustment pulls the next glyph back to where layoutText put it.
  */
@@ -141,7 +177,7 @@ function showLine(glyphs: Glyph[], size: number, f: DocFont): string {
   let drift = 0; // where the PDF would put the next glyph minus where the layout does, 1/1000 em
   for (const { gid, advance } of glyphs) {
     // A gap has no glyph: the layout moves on by its advance and the PDF doesn't, which is all drift.
-    if (gid >= 0) hex += hex4(gid);
+    if (gid >= 0) hex += f.bytes === 1 ? hex2(gid) : hex4(gid);
     drift += (gid >= 0 ? f.width(gid) : 0) - advance;
     if (Math.abs(drift) * size >= 5) {
       const adjust = Math.round(drift * 1000) / 1000;
@@ -180,7 +216,7 @@ function embedFonts(doc: PDFDocument, used: Map<string, { font: Font; gids: Set<
     scratch.subsetFonts();
     [...used.keys()].forEach((key, i) => {
       const ref = graft.graftObject(refs[i]);
-      out.set(key, { ref, width: cidWidths(ref) });
+      out.set(key, { ref, bytes: 2, width: cidWidths(ref) });
     });
     return out;
   } finally {
@@ -190,12 +226,10 @@ function embedFonts(doc: PDFDocument, used: Map<string, { font: Font; gids: Set<
   }
 }
 
-/** A /ToUnicode CMap mapping each glyph id of `glyphs` (the first character seen for one wins) to its character: bfchar blocks of at most 100, two byte codes. */
-export function toUnicodeCMap(glyphs: EmbeddedFont['glyphs']): string {
-  const byGid = new Map<number, string>();
-  for (const [ch, [gid]] of Object.entries(glyphs)) if (gid > 0 && !byGid.has(gid)) byGid.set(gid, ch);
-  const utf16 = (ch: string) => Array.from({ length: ch.length }, (_, i) => hex4(ch.charCodeAt(i))).join('');
-  const rows = [...byGid].map(([gid, ch]) => `<${hex4(gid)}> <${utf16(ch)}>`);
+const utf16 = (ch: string): string => Array.from({ length: ch.length }, (_, i) => hex4(ch.charCodeAt(i))).join('');
+
+/** A /ToUnicode CMap over `codespace` with a bfchar row per entry, in blocks of at most 100. */
+function cmapText(rows: string[], codespace: string): string {
   const out = [
     '/CIDInit /ProcSet findresource begin',
     '12 dict begin',
@@ -204,7 +238,7 @@ export function toUnicodeCMap(glyphs: EmbeddedFont['glyphs']): string {
     '/CMapName /Adobe-Identity-UCS def',
     '/CMapType 2 def',
     '1 begincodespacerange',
-    '<0000> <FFFF>',
+    codespace,
     'endcodespacerange',
   ];
   for (let i = 0; i < rows.length; i += 100) {
@@ -213,6 +247,24 @@ export function toUnicodeCMap(glyphs: EmbeddedFont['glyphs']): string {
   }
   out.push('endcmap', 'CMapName currentdict /CMap defineresource pop', 'end', 'end', '');
   return out.join('\n');
+}
+
+/** A /ToUnicode CMap mapping each glyph id of `glyphs` (the first character seen for one wins) to its character: bfchar blocks of at most 100, two byte codes. */
+export function toUnicodeCMap(glyphs: EmbeddedFont['glyphs']): string {
+  const byGid = new Map<number, string>();
+  for (const [ch, [gid]] of Object.entries(glyphs)) if (gid > 0 && !byGid.has(gid)) byGid.set(gid, ch);
+  return cmapText(
+    [...byGid].map(([gid, ch]) => `<${hex4(gid)}> <${utf16(ch)}>`),
+    '<0000> <FFFF>',
+  );
+}
+
+/** The same for a Type 3 copy: one byte codes (codespace `<00> <FF>`), each mapped to its character. */
+export function toUnicodeCMap1(codes: Map<number, string>): string {
+  return cmapText(
+    [...codes].map(([code, ch]) => `<${hex2(code)}> <${utf16(ch)}>`),
+    '<00> <FF>',
+  );
 }
 
 /**
@@ -230,9 +282,90 @@ function embedOwn(doc: PDFDocument, used: Map<string, { font: Font; glyphs: Embe
     } finally {
       stream.destroy();
     }
-    out.set(key, { ref, width: cidWidths(ref) });
+    out.set(key, { ref, bytes: 2, width: cidWidths(ref) });
   }
   return out;
+}
+
+/** The part with id `id` as `doc` has it at object `number`, with its id read again from the dictionary as it is now; null when it isn't there. */
+function partAt(doc: PDFDocument, number: number, id: string, made: PDFObject[]): Type3Part | null {
+  try {
+    const ref = doc.newIndirect(number);
+    made.push(ref);
+    const part = readType3Part(ref, number);
+    if (!part) return null;
+    // Its dictionary is a wrapper made here: kept (and destroyed by the caller) only for the part that is wanted.
+    if (part.id !== id) {
+      part.dict.destroy();
+      return null;
+    }
+    made.push(part.dict);
+    return part;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `embedded` with every Type 3 part's object number checked against `doc` (a fresh copy of the original, before anything
+ * is removed from it): the part is read at its number and its id compared, and when it isn't there (an unlocked copy is
+ * written with new numbers) the id is looked up in the copy's pages. A part found nowhere keeps its entry, so drawing it
+ * fails with `missing-font:<id>`.
+ */
+export function locateParts(doc: PDFDocument, embedded: Map<string, OwnFont>): Map<string, OwnFont> {
+  if (![...embedded.values()].some((f) => 'type3' in f)) return embedded;
+  const out = new Map(embedded);
+  const made: PDFObject[] = [];
+  let lookup: TextFonts | null = null;
+  try {
+    for (const [id, own] of embedded) {
+      if (!('type3' in own) || partAt(doc, own.type3, id, made)) continue;
+      const found = type3PartFor((lookup ??= new TextFonts(doc)), id);
+      if (found) out.set(id, { type3: found.number });
+    }
+    return out;
+  } finally {
+    for (const o of made) o.destroy();
+    lookup?.destroy();
+  }
+}
+
+/**
+ * Adds a copy of each Type 3 part in `parts` (by part id) to `doc`: a new dictionary with the original's entries, so its
+ * /CharProcs, /Encoding, /Widths, /FontMatrix and /FontDescriptor are the original's own objects (nothing is duplicated
+ * or changed), and its own /ToUnicode from the characters `codes` maps. The original dictionary is never modified (other
+ * text and other pages draw with it). The part is read from `doc` again at the number `embedded` names and its id
+ * checked, so a stored source can't point a save at some other object: anything else is `missing-font:<id>`.
+ */
+function embedType3(doc: PDFDocument, parts: Map<string, Map<number, string>>, embedded: Map<string, OwnFont>): Map<string, DocFont> {
+  const out = new Map<string, DocFont>();
+  const made: PDFObject[] = [];
+  try {
+    for (const [id, codes] of parts) {
+      const own = embedded.get(id);
+      const part = own && 'type3' in own ? partAt(doc, own.type3, id, made) : null;
+      if (!part) throw new Error(`missing-font:${id}`);
+      const dict = copyOf(doc, part.dict, (k) => k !== 'ToUnicode');
+      made.push(dict);
+      const ref = doc.addObject(dict);
+      try {
+        const stream = doc.addStream(new TextEncoder().encode(toUnicodeCMap1(codes)), {});
+        made.push(stream);
+        ref.put('ToUnicode', stream);
+      } catch (e) {
+        ref.destroy();
+        throw e;
+      }
+      const { widths, firstChar, matrix } = part;
+      out.set(TYPE3 + id, { ref, bytes: 1, width: (code) => (widths[code - firstChar] ?? 0) * matrix[0] * 1000 });
+    }
+    return out;
+  } catch (e) {
+    for (const f of out.values()) f.ref.destroy();
+    throw e;
+  } finally {
+    for (const o of made) o.destroy();
+  }
 }
 
 /** The page's own resources dictionary: a shallow copy of the inherited one, so adding to it never changes resources shared with (or inherited by) other pages. */
@@ -473,7 +606,7 @@ function multiplyState(doc: PDFDocument): PDFObject {
  * Draws `objects` into `doc`'s pages as ordinary page content (see "Drawing on save" in AGENTS.md). `fonts` (by
  * `fontKey`) and `images` (bytes by hash) come from the client; a missing picture throws `missing-image:<hash>`.
  * `tag` false draws untagged even in a tagged PDF, `record` false writes no edit record. `embedded` holds the
- * document's own `Font`s by program id for edited lines in glyphs mode; a missing one throws `missing-font:<id>`.
+ * document's own fonts by program id or Type 3 part id for edited lines in glyphs mode (`OwnFont`); a missing one throws `missing-font:<id>`.
  * Redact and whiteout boxes in `objects` are ignored.
  */
 export function drawObjects(
@@ -483,12 +616,13 @@ export function drawObjects(
   images: Map<string, Uint8Array>,
   tag = true,
   record = true,
-  embedded: Map<string, Font> = new Map(),
+  embedded: Map<string, OwnFont> = new Map(),
 ): void {
   const objects = all.filter((o) => o.type !== 'redact');
   const byPage = new Map<number, Entry[]>();
   const used = new Map<string, { font: Font; gids: Set<number> }>();
   const own = new Map<string, { font: Font; glyphs: EmbeddedFont['glyphs'] }>();
+  const type3 = new Map<string, Map<number, string>>();
   const hashes = new Set<string>();
   const count = doc.countPages();
   for (const obj of objects) {
@@ -503,33 +637,51 @@ export function drawObjects(
     if (!Number.isInteger(obj.page) || obj.page < 0 || obj.page >= count) throw new Error(`No page ${obj.page + 1}`);
     byPage.set(obj.page, [...(byPage.get(obj.page) ?? []), { obj, text: planned }]);
     if (!planned) continue;
-    if (planned.key.startsWith(EMBEDDED)) {
-      const id = planned.key.slice(EMBEDDED.length);
-      const glyphs = (obj.type === 'text' ? obj.source?.fonts.find((f) => f.id === id)?.glyphs : undefined) ?? {};
-      let o = own.get(planned.key);
-      if (!o) own.set(planned.key, (o = { font: embedded.get(id)!, glyphs: {} }));
-      for (const [ch, entry] of Object.entries(glyphs)) if (!Object.hasOwn(o.glyphs, ch)) o.glyphs[ch] = entry;
-      continue;
+    const source = obj.type === 'text' ? obj.source : undefined;
+    for (const { segments } of planned.lines) {
+      for (const { key, glyphs } of segments) {
+        if (key.startsWith(EMBEDDED)) {
+          const id = key.slice(EMBEDDED.length);
+          let o = own.get(key);
+          if (!o) own.set(key, (o = { font: embedded.get(id) as Font, glyphs: {} }));
+          for (const [ch, entry] of Object.entries(source?.fonts.find((f) => f.id === id)?.glyphs ?? {})) if (!Object.hasOwn(o.glyphs, ch)) o.glyphs[ch] = entry;
+        } else if (key.startsWith(TYPE3)) {
+          const id = key.slice(TYPE3.length);
+          let t = type3.get(id);
+          if (!t) type3.set(id, (t = new Map()));
+          // Every code of the part the candidates' maps know, so the whole copy extracts, not only what this line uses.
+          for (const f of source?.fonts ?? []) {
+            if (f.kind !== 'type3') continue;
+            for (const [ch, entry] of Object.entries(f.glyphs)) {
+              const [code, , part] = entry as [number, number, number];
+              if (f.parts?.[part] === id && !t.has(code)) t.set(code, ch);
+            }
+          }
+        } else {
+          let u = used.get(key);
+          if (!u) used.set(key, (u = { font: fonts.get(key)!, gids: new Set() }));
+          for (const g of glyphs) if (g.gid >= 0) u.gids.add(g.gid);
+        }
+      }
     }
-    let u = used.get(planned.key);
-    if (!u) {
-      u = { font: fonts.get(planned.key)!, gids: new Set() };
-      used.set(planned.key, u);
-    }
-    for (const line of planned.lines) for (const g of line.glyphs) u.gids.add(g.gid);
   }
   const docFonts = embedFonts(doc, used);
-  for (const [key, f] of embedOwn(doc, own)) docFonts.set(key, f);
-  const docImages = embedImages(doc, hashes, images);
-  const tagged = tag && isTagged(doc);
-  // One Multiply graphics state for the whole save, only when something blends.
-  const blend = objects.some(blends) ? multiplyState(doc) : null;
-
+  let docImages = new Map<string, PDFObject>();
   try {
-    for (const [index, entries] of byPage) drawPage(doc, index, entries, docFonts, docImages, tagged, blend, record);
+    for (const [key, f] of embedOwn(doc, own)) docFonts.set(key, f);
+    for (const [key, f] of embedType3(doc, type3, embedded)) docFonts.set(key, f);
+    docImages = embedImages(doc, hashes, images);
+    const tagged = tag && isTagged(doc);
+    // One Multiply graphics state for the whole save, only when something blends.
+    const blend = objects.some(blends) ? multiplyState(doc) : null;
+    try {
+      for (const [index, entries] of byPage) drawPage(doc, index, entries, docFonts, docImages, tagged, blend, record);
+    } finally {
+      blend?.destroy();
+    }
   } finally {
     for (const ref of docImages.values()) ref.destroy();
-    blend?.destroy();
+    for (const f of docFonts.values()) f.ref.destroy();
   }
 }
 
@@ -652,7 +804,7 @@ function drawPage(
 
 /** The operators for one text box or comment's text (inside its marked content): the text, and its underline rectangles when underlined. */
 function textOps(
-  { obj, layout, key, lines }: Planned,
+  { obj, layout, lines }: Planned,
   toUser: Matrix,
   docFonts: Map<string, DocFont>,
   pageFonts: PDFObject,
@@ -660,23 +812,31 @@ function textOps(
 ): string[] {
   const ops: string[] = [];
   const origin = textOrigin(obj);
-  const f = docFonts.get(key)!;
-  let name = names.get(key);
-  if (!name) {
-    // The document's own fonts are LeafletE<n>, the bundled ones Leaflet<n>.
-    const prefix = key.startsWith(EMBEDDED) ? 'LeafletE' : 'Leaflet';
-    let n = 0;
-    while (!pageFonts.get(`${prefix}${n}`).isNull()) n++;
-    name = `${prefix}${n}`;
-    pageFonts.put(name, f.ref);
-    names.set(key, name);
-  }
-  ops.push('BT', fill(obj.color), `/${name} ${num(obj.style.size)} Tf`);
+  const fontName = (key: string): string => {
+    let name = names.get(key);
+    if (!name) {
+      // The document's own fonts (programs and Type 3 copies) are LeafletE<n>, the bundled ones Leaflet<n>.
+      const prefix = isOwnKey(key) ? 'LeafletE' : 'Leaflet';
+      let n = 0;
+      while (!pageFonts.get(`${prefix}${n}`).isNull()) n++;
+      name = `${prefix}${n}`;
+      pageFonts.put(name, docFonts.get(key)!.ref);
+      names.set(key, name);
+    }
+    return name;
+  };
+  ops.push('BT', fill(obj.color));
+  let shown = '';
   for (const line of lines) {
     // Text space at the baseline: x along the line, y up, in view space, then to user space.
     const baseline = origin.y + line.index * layout.lineHeight + layout.ascent;
-    const tm = concat([1, 0, 0, -1, origin.x + line.x, baseline], toUser);
-    ops.push(`${tm.map(num).join(' ')} Tm`, showLine(line.glyphs, obj.style.size, f));
+    for (const { key, x, glyphs } of line.segments) {
+      const name = fontName(key);
+      if (name !== shown) ops.push(`/${name} ${num(obj.style.size)} Tf`);
+      shown = name;
+      const tm = concat([1, 0, 0, -1, origin.x + line.x + x, baseline], toUser);
+      ops.push(`${tm.map(num).join(' ')} Tm`, showLine(glyphs, obj.style.size, docFonts.get(key)!));
+    }
   }
   ops.push('ET');
   // Underlines: filled rectangles in view space (mapped by cm), under each line's drawn text.

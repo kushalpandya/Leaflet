@@ -4,13 +4,13 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
-import { ColorSpace, Font, PDFDocument, type PDFObject } from 'mupdf';
+import { ColorSpace, Device, Font, Matrix, PDFDocument, type PDFObject } from 'mupdf';
 import { createDispatcher } from '../../src/engine/dispatch';
 import { openPdf, savePdf, saveWithObjects } from '../../src/engine/document';
-import { postScriptName, toUnicodeCMap } from '../../src/engine/draw';
+import { postScriptName, toUnicodeCMap, type OwnFont } from '../../src/engine/draw';
 import { editedTextObject, fontsFor, layoutOf, parseSource, sourceFromRun, textLayout } from '../../src/engine/objects';
 import { findRestorable, stripPages } from '../../src/engine/record';
-import { TextFonts, fontFor, pageRuns } from '../../src/engine/runs';
+import { TextFonts, fontFor, pageRuns, readType3Part, type3PartFor } from '../../src/engine/runs';
 import type { PageObject, PageRuns, TextObject, TextRun } from '../../src/engine/types';
 import { FONT_MENU } from '../../src/text/fonts';
 import type { TextStyle } from '../../src/text/layout';
@@ -41,12 +41,15 @@ function fontMap(objects: PageObject[]): Map<string, Font> {
   return fonts;
 }
 
-/** A Font per document program an edited line in glyphs mode is drawn in, as the dispatcher makes them. */
-function embeddedFor(objects: PageObject[], fonts: TextFonts): Map<string, Font> {
-  const out = new Map<string, Font>();
+/** A Font per document program, and the object number of every Type 3 part, an edited line in glyphs mode is drawn in, as the dispatcher makes them. */
+function embeddedFor(objects: PageObject[], fonts: TextFonts): Map<string, OwnFont> {
+  const out = new Map<string, OwnFont>();
   for (const o of objects) {
     if (o.type !== 'text' || !o.source) continue;
-    for (const { id, kind } of layoutOf(o)?.embedded?.fonts ?? []) if (kind === 'program' && !out.has(id)) out.set(id, fontFor(fonts, id)!);
+    for (const { id, kind } of layoutOf(o)?.embedded?.fonts ?? []) {
+      if (out.has(id)) continue;
+      out.set(id, kind === 'program' ? fontFor(fonts, id)! : { type3: type3PartFor(fonts, id, o.page)!.number });
+    }
   }
   return out;
 }
@@ -94,6 +97,52 @@ function chars(bytes: Uint8Array, index: number): Char[] {
   });
 }
 
+type Walked = { ch: string; x: number; baseline: number; font: number };
+
+/** Every glyph the page's contents show, in content order: its character, origin (view space) and a number naming its font (MuPDF's pointer). */
+function walk(bytes: Uint8Array, index: number): Walked[] {
+  return withDoc(bytes, (doc) => {
+    const page = doc.loadPage(index);
+    const out: Walked[] = [];
+    const device = new Device({
+      fillText(text, ctm, colorspace) {
+        try {
+          text.walk({
+            showGlyph(font, trm, _gid, unicode) {
+              const m = Matrix.concat(trm, ctm);
+              out.push({ ch: String.fromCodePoint(unicode), x: m[4], baseline: m[5], font: font.pointer });
+            },
+          });
+        } finally {
+          text.destroy();
+          colorspace.destroy();
+        }
+      },
+    });
+    try {
+      page.runPageContents(device, Matrix.identity);
+      return out;
+    } finally {
+      device.close();
+      device.destroy();
+      page.destroy();
+    }
+  });
+}
+
+/**
+ * The glyphs page `index` shows on the row at `baseline` (and right of `from`): asserts they spell `obj.text` and each
+ * sits where `obj`'s layout puts it, within `tolerance` points.
+ */
+function expectPlaced(bytes: Uint8Array, index: number, obj: TextObject, baseline: number, tolerance = 0.01, from = -Infinity): Walked[] {
+  const row = walk(bytes, index).filter((g) => Math.abs(g.baseline - baseline) < 0.5 && g.x > from);
+  expect(row.map((g) => g.ch).join('')).toBe(obj.text);
+  const laid = textLayout(obj).embedded!.glyphs;
+  expect(row).toHaveLength(laid.length);
+  laid.forEach((g, i) => expect(Math.abs(row[i].x - (obj.x + g.x)), `glyph ${i} (${g.ch})`).toBeLessThan(tolerance));
+  return row;
+}
+
 /** The page's font resource names. */
 function fontNames(bytes: Uint8Array, index: number): string[] {
   return withDoc(bytes, (doc) => {
@@ -122,6 +171,10 @@ describe('edited text on edit.pdf', () => {
   /** Saves edit.pdf with `objects`, as the dispatcher would. */
   const save = (objects: PageObject[]) => saveWithObjects(fixture('edit.pdf'), objects, fontMap(objects), [], new Map(), {}, embeddedFor(objects, textFonts));
   const original = fixture('edit.pdf');
+  /** The edit of 1,250.00 to 1,275.00, and edit.pdf saved with it alone (once, shared by the tests that only read it). */
+  const amount = edit(p1, 0, '1,250.00', '1,275.00');
+  let amountBytes: Uint8Array | undefined;
+  const savedAmount = (): Uint8Array => (amountBytes ??= save([amount]));
 
   it('makes a source the model accepts from every run of the fixture, on every page', () => {
     for (const runs of [p1, p2]) {
@@ -134,9 +187,8 @@ describe('edited text on edit.pdf', () => {
   });
 
   it('replaces 1,250.00 with 1,275.00 in the document`s own font: the old text is nowhere, the new text extracts', () => {
-    const obj = edit(p1, 0, '1,250.00', '1,275.00');
-    expect(textLayout(obj).embedded).toBeDefined();
-    const bytes = save([obj]);
+    expect(textLayout(amount).embedded).toBeDefined();
+    const bytes = savedAmount();
     const text = textOf(bytes);
     expect(text).toContain('1,275.00');
     expect(text).not.toContain('1,250.00');
@@ -162,9 +214,9 @@ describe('edited text on edit.pdf', () => {
   });
 
   it('draws every glyph where the layout puts it, right edge included', () => {
-    const obj = edit(p1, 0, '1,250.00', '1,275.00');
+    const obj = amount;
     const layout = textLayout(obj);
-    const row = chars(save([obj]), 0).filter((c) => Math.abs(c.y - 160) < 0.5 && c.c.trim() !== '');
+    const row = chars(savedAmount(), 0).filter((c) => Math.abs(c.y - 160) < 0.5 && c.c.trim() !== '');
     expect(row.map((c) => c.c).join('')).toBe('1,275.00');
     layout.embedded!.glyphs.forEach((g, i) => expect(row[i].x, `glyph ${i}`).toBeCloseTo(obj.x + g.x, 1));
     // The amount was right aligned at 500: digits are all one width, so the new one ends where the old one did.
@@ -172,7 +224,7 @@ describe('edited text on edit.pdf', () => {
   });
 
   it('leaves the rule, the grey rectangle, the neighbours and every other line as they were', () => {
-    const bytes = save([edit(p1, 0, '1,250.00', '1,275.00')]);
+    const bytes = savedAmount();
     const before = render(original, 0);
     const after = render(bytes, 0);
     // The blue rule under Total due (72 to 200 at view y 246) and the grey rectangle behind 980.50.
@@ -198,27 +250,30 @@ describe('edited text on edit.pdf', () => {
     }
   });
 
-  // Task 6 reinstates this: mixed lines save there.
-  it.skip('uses a bundled stand-in for a character outside every candidate, still removing the old line', () => {
+  it('borrows only the missing letter from a bundled stand-in, still removing the old line', () => {
     const obj = edit(p1, 0, 'Invoice 2026', 'Invoice Q');
-    expect(textLayout(obj).embedded).toBeUndefined();
+    const layout = textLayout(obj);
+    expect(layout.embedded).toBeDefined();
+    expect(layout.embedded!.glyphs.filter((g) => g.font === -1).map((g) => g.ch)).toEqual(['Q']);
     const bytes = save([obj]);
     const text = textOf(bytes);
     expect(text).toContain('Invoice Q');
     expect(text).not.toContain('Invoice 2026');
     expect(text).toContain('Invoices 2026');
     expect(leaks(bytes, 'Invoice 2026')).toBe(false);
+    // The other letters stay in the document's font (LeafletE0), the Q is in the bundled Arimo, embedded as a subset (Leaflet0).
+    expect(fontNames(bytes, 0)).toContain('LeafletE0');
     expect(fontNames(bytes, 0)).toContain('Leaflet0');
-    expect(fontNames(bytes, 0)).not.toContain('LeafletE0');
-    // The stand-in is the bundled Arimo, embedded as a subset.
     withDoc(bytes, (d) => {
       const font = d.findPage(0).get('Resources', 'Font', 'Leaflet0').resolve();
       expect(font.get('BaseFont').asName()).toMatch(/^[A-Z]{6}\+Arimo-Regular$/);
     });
+    const row = expectPlaced(bytes, 0, obj, 100);
+    const q = row.find((g) => g.ch === 'Q')!;
+    expect(row.filter((g) => g.font === q.font).map((g) => g.ch)).toEqual(['Q']);
   });
 
-  // Task 6 reinstates this: mixed lines save there.
-  it.skip('reuses the other copy of the font for a character only it has', () => {
+  it('reuses the other copy of the font for a letter only it has, the rest staying in the first', () => {
     const obj = edit(p1, 0, 'Invoice 2026', 'Invoice Z6');
     const layout = textLayout(obj);
     const invoice = runOf(p1, 'Invoice 2026');
@@ -227,7 +282,31 @@ describe('edited text on edit.pdf', () => {
     expect(textOf(bytes)).toContain('Invoice Z6');
     expect(textOf(bytes)).not.toContain('Invoice 2026');
     expect(fontNames(bytes, 0)).toContain('LeafletE0');
+    expect(fontNames(bytes, 0)).toContain('LeafletE1');
     expect(fontNames(bytes, 0)).not.toContain('Leaflet0');
+    const row = expectPlaced(bytes, 0, obj, 100);
+    const z = row.find((g) => g.ch === 'Z')!;
+    // Only Z is in the second copy; every other glyph, the 6 and the space included, is in the first.
+    expect(row.filter((g) => g.font === z.font).map((g) => g.ch)).toEqual(['Z']);
+  });
+
+  it('draws a space from another copy than its letters, and still extracts and positions as typed', () => {
+    const base = edit(p1, 0, 'Invoice 2026', 'Invoice 2026');
+    // The first copy loses its space glyph, so the space comes from the second copy while the letters stay in the first.
+    const fonts = base.source!.fonts.map((f, i) => {
+      if (i !== 0) return f;
+      const glyphs = { ...f.glyphs };
+      delete glyphs[' '];
+      return { ...f, glyphs };
+    });
+    const obj: TextObject = { ...base, source: { ...base.source!, fonts } };
+    const layout = textLayout(obj);
+    expect(layout.embedded!.glyphs.find((g) => g.ch === ' ')!.font).toBe(1);
+    expect(layout.embedded!.glyphs.find((g) => g.ch === 'I')!.font).toBe(0);
+    const bytes = save([obj]);
+    expect(textOf(bytes)).toContain('Invoice 2026');
+    expectPlaced(bytes, 0, obj, 100);
+    expect(fontNames(bytes, 0)).toEqual(expect.arrayContaining(['LeafletE0', 'LeafletE1']));
   });
 
   it('edits a turned page upright where the line was', () => {
@@ -362,7 +441,7 @@ describe('edited text on edit.pdf', () => {
   });
 
   it('can edit the edited text again once saved: it is page text', () => {
-    const first = save([edit(p1, 0, '1,250.00', '1,275.00')]);
+    const first = savedAmount();
     const reopened = new PDFDocument(first);
     const fonts = new TextFonts(reopened);
     try {
@@ -381,8 +460,240 @@ describe('edited text on edit.pdf', () => {
   });
 
   it('fails clearly for a font the document does not have', () => {
-    const obj = edit(p1, 0, '1,250.00', '1,275.00');
-    expect(() => saveWithObjects(original, [obj], new Map(), [], new Map(), {}, new Map())).toThrow(/^missing-font:[0-9a-f]{32}$/);
+    expect(() => saveWithObjects(original, [amount], new Map(), [], new Map(), {}, new Map())).toThrow(/^missing-font:[0-9a-f]{32}$/);
+    // A program's id given a Type 3 part's entry is no font it can draw in either.
+    const id = textLayout(amount).embedded!.fonts[0].id;
+    expect(() => saveWithObjects(original, [amount], new Map(), [], new Map(), {}, new Map([[id, { type3: 1 }]]))).toThrow(`missing-font:${id}`);
+  });
+});
+
+/** Saves `name` through a dispatcher like the worker's: runs of `page`, the objects `make` builds from them, the bundled fonts they need, then the save. */
+function viaDispatcher(name: string | Uint8Array, make: (runs: PageRuns) => PageObject[], page = 0): { bytes: Uint8Array; objects: PageObject[]; runs: PageRuns } {
+  const handle = createDispatcher();
+  try {
+    const bytes = typeof name === 'string' ? fixture(name) : name;
+    expect(handle({ id: 1, op: 'open', bytes }).response.ok).toBe(true);
+    const response = handle({ id: 2, op: 'runs', index: page }).response;
+    if (!response.ok) throw new Error(response.error);
+    const runs = (response.value as { runs: PageRuns }).runs;
+    const objects = make(runs);
+    const files: Record<string, Uint8Array> = {};
+    for (const f of fontsFor(objects)) files[f.key] = new Uint8Array(readFileSync(PUBLIC + f.url));
+    handle({ id: 3, op: 'fonts', files });
+    const saved = handle({ id: 4, op: 'save', objects }).response;
+    if (!saved.ok) throw new Error(saved.error);
+    return { bytes: (saved.value as { bytes: Uint8Array }).bytes, objects, runs };
+  } finally {
+    handle({ id: 5, op: 'close' });
+  }
+}
+
+/** Every Type 3 font dictionary of the file, and the char proc streams (object numbers) their /CharProcs name. */
+function type3Inventory(bytes: Uint8Array): { fonts: number; procs: Set<number> } {
+  return withDoc(bytes, (doc) => {
+    const procs = new Set<number>();
+    let fonts = 0;
+    for (let i = 1, n = doc.countObjects(); i < n; i++) {
+      const obj = doc.newIndirect(i).resolve();
+      if (!obj.isDictionary() || obj.get('Subtype').asName?.() !== 'Type3') continue;
+      fonts++;
+      obj.get('CharProcs').forEach((v) => procs.add(v.asIndirect()));
+    }
+    return { fonts, procs };
+  });
+}
+
+/** type3.pdf with a second page that still shows `H` and `e` in the two parts, so the edit of page 1 leaves them in use. */
+function type3WithSecondPage(): Uint8Array {
+  const doc = new PDFDocument(fixture('type3.pdf'));
+  try {
+    const resources = doc.findPage(0).get('Resources');
+    doc.insertPage(-1, doc.addPage([0, 0, 595, 842], 0, resources, 'BT /R1 24 Tf 72 700 Td <01> Tj /R2 24 Tf <01> Tj ET'));
+    return savePdf(doc);
+  } finally {
+    doc.destroy();
+  }
+}
+
+describe('saving letters from Type 3 faces and the stand-in', () => {
+  /** type3.pdf's Hello world edited to Hold world, its face's part ids and the object numbers the parts are at. */
+  const { hold, ids, numbers } = (() => {
+    const doc = docOf('type3.pdf');
+    const fonts = new TextFonts(doc);
+    try {
+      const runs = pageRuns(doc, 0, fonts);
+      const parts = runs.fonts[runOf(runs, 'Hello world').fonts[0]].parts!;
+      return { hold: edit(runs, 0, 'Hello world', 'Hold world'), ids: parts, numbers: parts.map((id) => type3PartFor(fonts, id)!.number) };
+    } finally {
+      fonts.destroy();
+      doc.destroy();
+    }
+  })();
+  const forged = 'f'.repeat(32);
+  /** `hold` with its face's first part id replaced by `forged`. */
+  const withForged = (obj: TextObject): TextObject => ({
+    ...obj,
+    source: { ...obj.source!, fonts: obj.source!.fonts.map((f) => (f.kind === 'type3' ? { ...f, parts: [forged, ...f.parts!.slice(1)] } : f)) },
+  });
+  const input = type3WithSecondPage();
+  /** `input` saved through the dispatcher with Hello world edited to Hold world (once, shared). */
+  let held: ReturnType<typeof viaDispatcher> | undefined;
+  const savedHold = () => (held ??= viaDispatcher(input, (runs) => [edit(runs, 0, 'Hello world', 'Hold world')]));
+
+  it('Hello world edited to Hold world saves as text in the face', () => {
+    const before = type3Inventory(input);
+    const { bytes, objects } = savedHold();
+    const text = textOf(bytes);
+    expect(text).toContain('Hold world');
+    expect(text).not.toContain('Hello world');
+    expect(leaks(bytes, 'Hello world')).toBe(false);
+    expect(textLayout(objects[0] as TextObject).embedded!.glyphs.every((g) => g.font >= 0)).toBe(true);
+    // The copies share the originals' char procs: no char proc is added.
+    const after = type3Inventory(bytes);
+    expect(after.procs.size).toBe(before.procs.size);
+    expect(after.fonts).toBe(before.fonts + 2);
+    withDoc(bytes, (doc) => {
+      const fonts = doc.findPage(0).get('Resources', 'Font');
+      const later = doc.findPage(1).get('Resources', 'Font');
+      const names: string[] = [];
+      fonts.forEach((_v, k) => names.push(String(k)));
+      const copies = names.filter((n) => n.startsWith('LeafletE'));
+      expect(copies.sort()).toEqual(['LeafletE0', 'LeafletE1']);
+      expect(names).not.toContain('Leaflet0');
+      for (const name of copies) {
+        const font = fonts.get(name).resolve();
+        expect(font.get('Subtype').asName()).toBe('Type3');
+        expect(font.get('CharProcs').isDictionary()).toBe(true);
+        const cmap = new TextDecoder().decode(font.get('ToUnicode').readStream().asUint8Array());
+        expect(cmap).toContain('<00> <FF>');
+        // Its own /ToUnicode, not the original's.
+        const original = ['R1', 'R2'].map((n) => later.get(n).resolve().get('ToUnicode').asIndirect());
+        expect(original).not.toContain(font.get('ToUnicode').asIndirect());
+      }
+      // The originals are as the fixture had them: their own one byte /ToUnicode, mapping code 1 to H and e.
+      const r1 = new TextDecoder().decode(later.get('R1').resolve().get('ToUnicode').readStream().asUint8Array());
+      const r2 = new TextDecoder().decode(later.get('R2').resolve().get('ToUnicode').readStream().asUint8Array());
+      expect(r1).toContain('<01> <0048>');
+      expect(r2).toContain('<01> <0065>');
+      expect(r1).toContain('5 beginbfchar');
+      // The copies' char procs are the originals' own objects.
+      const originalProcs = ['R1', 'R2'].flatMap((n) => {
+        const nums: number[] = [];
+        later.get(n).resolve().get('CharProcs').forEach((v) => nums.push(v.asIndirect()));
+        return nums;
+      });
+      for (const name of copies) {
+        fonts.get(name).resolve().get('CharProcs').forEach((v) => expect(originalProcs).toContain(v.asIndirect()));
+      }
+    });
+    // Each segment is placed from its own Tm, where the layout puts it.
+    expectPlaced(bytes, 0, objects[0] as TextObject, 100, 0.05);
+  });
+
+  it('a borrowed letter is drawn in the stand-in, only that letter', () => {
+    const { bytes, objects } = viaDispatcher('type3.pdf', (runs) => [edit(runs, 0, 'Hello world', 'Held Zero')]);
+    const obj = objects[0] as TextObject;
+    const layout = textLayout(obj);
+    expect(layout.embedded!.glyphs.filter((g) => g.font === -1).map((g) => g.ch)).toEqual(['Z']);
+    expect(textOf(bytes)).toContain('Held Zero');
+    expect(textOf(bytes)).not.toContain('Hello world');
+    withDoc(bytes, (doc) => {
+      const fonts = doc.findPage(0).get('Resources', 'Font');
+      const bundled: string[] = [];
+      fonts.forEach((v, k) => {
+        if (String(k).startsWith('Leaflet') && !String(k).startsWith('LeafletE')) bundled.push(v.resolve().get('BaseFont').asName());
+      });
+      expect(bundled).toHaveLength(1);
+      expect(bundled[0]).toMatch(/^[A-Z]{6}\+Inter-Regular$/);
+      const copies: string[] = [];
+      fonts.forEach((v, k) => {
+        if (String(k).startsWith('LeafletE')) copies.push(v.resolve().get('Subtype').asName());
+      });
+      expect(copies).toEqual(['Type3', 'Type3']);
+    });
+    // Every glyph is where the layout puts it, and the font changes exactly where the layout's does.
+    const row = expectPlaced(bytes, 0, obj, 100, 0.05);
+    const laid = layout.embedded!.glyphs;
+    for (let i = 1; i < laid.length; i++) expect(row[i].font !== row[i - 1].font, `font switch at ${i}`).toBe(laid[i].font !== laid[i - 1].font);
+  });
+
+  it('a forged or stale part id fails the save with missing-font', () => {
+    const failure = (): unknown => {
+      try {
+        viaDispatcher('type3.pdf', (runs) => [withForged(edit(runs, 0, 'Hello world', 'Hold world'))]);
+      } catch (e) {
+        return e instanceof Error ? e.message : e;
+      }
+      return null;
+    };
+    expect(failure()).toContain(`missing-font:${forged}`);
+
+    // A part whose char proc changed in the copy: its id no longer matches, wherever the number points.
+    const changed = (() => {
+      const d = new PDFDocument(fixture('type3.pdf'));
+      try {
+        d.newIndirect(numbers[0])
+          .resolve()
+          .get('CharProcs')
+          .forEach((v, k) => {
+            if (String(k) === 'g1') v.writeStream('1100 0 0 -1400 1000 0 d1 0 0 100 100 re f');
+          });
+        return savePdf(d);
+      } finally {
+        d.destroy();
+      }
+    })();
+    // The changed part has another id; the other part is as it was.
+    withDoc(changed, (d) => {
+      expect(readType3Part(d.newIndirect(numbers[0]).resolve(), numbers[0])?.id).not.toBe(ids[0]);
+      expect(readType3Part(d.newIndirect(numbers[1]).resolve(), numbers[1])?.id).toBe(ids[1]);
+    });
+    // Names the numbers the open document has: the changed part's id is read again and no longer matches.
+    const embedded = new Map<string, OwnFont>(ids.map((id, i) => [id, { type3: numbers[i] }]));
+    expect(() => saveWithObjects(changed, [hold], fontMap([hold]), [], new Map(), {}, embedded)).toThrow(`missing-font:${ids[0]}`);
+  });
+
+  it('fails a direct save with a forged part id, whatever number it names', () => {
+    const obj = withForged(hold);
+    // Once with the number of a real part (so the object is there but its id is not the forged one), once with a number that names nothing.
+    for (const number of [numbers[0], 99999]) {
+      const embedded = new Map<string, OwnFont>([
+        [forged, { type3: number }],
+        [ids[1], { type3: numbers[1] }],
+      ]);
+      expect(() => saveWithObjects(fixture('type3.pdf'), [obj], fontMap([obj]), [], new Map(), {}, embedded), `number ${number}`).toThrow(`missing-font:${forged}`);
+    }
+  });
+
+  it('finds a part by its id in the save`s copy when the numbering differs', () => {
+    // Numbers that name nothing, or another part, as an unlocked copy written with new numbers would.
+    const embedded = new Map<string, OwnFont>([
+      [ids[0], { type3: 99999 }],
+      [ids[1], { type3: numbers[0] }],
+    ]);
+    const bytes = saveWithObjects(fixture('type3.pdf'), [hold], fontMap([hold]), [], new Map(), {}, embedded);
+    expect(textOf(bytes)).toContain('Hold world');
+  });
+
+  it('the saved file offers the line again as one run in the same face, and saving again adds no char procs', () => {
+    const before = type3Inventory(input);
+    const first = savedHold().bytes;
+    const reopened = new PDFDocument(first);
+    const fonts = new TextFonts(reopened);
+    let runs: PageRuns;
+    try {
+      runs = pageRuns(reopened, 0, fonts);
+    } finally {
+      fonts.destroy();
+      reopened.destroy();
+    }
+    const again = runOf(runs, 'Hold world');
+    expect(again.fonts.length).toBeGreaterThan(0);
+    expect(runs.fonts[again.fonts[0]]).toMatchObject({ kind: 'type3', name: 'ABCDEF+.SFNS-Regular' });
+    const second = viaDispatcher(first, (r) => [edit(r, 0, 'Hold world', 'Hole world')]).bytes;
+    expect(textOf(second)).toContain('Hole world');
+    expect(textOf(second)).not.toContain('Hold world');
+    expect(type3Inventory(second).procs.size).toBe(before.procs.size);
   });
 });
 
