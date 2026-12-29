@@ -189,6 +189,44 @@ export class EditModel {
     this.#sync();
   }
 
+  /**
+   * Makes the objects and form values equal to the given lists (each entry read as `load` reads it, a
+   * damaged one left out), as one step to undo: every current entry removed, highest index first, then
+   * every wanted one added at its index, so undo puts back all of the old ones in their order. Sealed
+   * before and after, so typing in progress never merges into it. False, with no step, when they
+   * already are what the model holds.
+   */
+  replaceAll(objects: readonly PageObject[], fields: readonly FormValue[]): boolean {
+    const current = new Map(this.objects.map((o) => [o.id, o]));
+    // An object the model already holds as it is stays the very same one, so only what differs is new.
+    const wantedObjects = objects.flatMap((o) => {
+      try {
+        const cleaned = clean(o);
+        if (!cleaned) return [];
+        const held = current.get(cleaned.id);
+        return held && same(held, cleaned) ? [held] : [cleaned];
+      } catch {
+        return [];
+      }
+    });
+    const wantedFields = fields.flatMap((f) => parseFormValue(f) ?? []);
+    const sameObjects = wantedObjects.length === this.objects.length && wantedObjects.every((o, i) => o === this.objects[i]);
+    const sameFields = JSON.stringify(wantedFields) === JSON.stringify(this.fields);
+    if (sameObjects && sameFields) return false;
+    const changes: Change[] = [];
+    const swap = (list: readonly (PageObject | FormValue)[], wanted: readonly (PageObject | FormValue)[]) => {
+      for (let i = list.length - 1; i >= 0; i--) changes.push({ kind: 'remove', before: list[i], after: null, index: i });
+      wanted.forEach((entry, i) => changes.push({ kind: 'add', before: null, after: entry, index: i }));
+    };
+    // A list is only swapped when it differs, so one that doesn't keeps its identity (consumers re-render on it).
+    if (!sameObjects) swap(this.objects, wantedObjects);
+    if (!sameFields) swap(this.fields, wantedFields);
+    this.#history.seal();
+    this.#record(changes);
+    this.#history.seal();
+    return true;
+  }
+
   #record(changes: Change[], mergeKey?: string): void {
     this.#history.push(changes, mergeKey);
     this.#apply(changes);

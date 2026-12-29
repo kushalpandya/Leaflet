@@ -1067,6 +1067,17 @@ export function redo(): void {
   forgetMissing();
 }
 
+/**
+ * Reset to original: ends typing (the text typed so far is taken in first), clears the selection and puts the
+ * document back as it was last saved, all as one step to undo. Nothing happens when there is nothing to reset.
+ */
+export function resetToOriginal(): void {
+  endEditing();
+  editor.selected = null;
+  session.resetToSaved();
+  forgetMissing();
+}
+
 /** Drops a selection whose object no longer exists (undone, or removed). */
 export function forgetMissing(): void {
   if (editor.selected !== null && !objectById(editor.selected)) {

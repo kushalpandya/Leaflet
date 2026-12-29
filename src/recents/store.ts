@@ -66,16 +66,27 @@ export type StoredEdits = {
   /** The values typed into the document's form fields. Absent: none (older versions never wrote it). */
   fields?: FormValue[];
   /**
-   * The lowest edits level (EDITS_LEVEL) that can edit these without losing anything. Absent: 1. This version never
-   * writes it; a newer one that stores something this version would drop on write does.
+   * The document as of its last save (what Reset to original goes back to), written only while `dirty` and when
+   * known. Absent: the session works it out from the saved file (see "Edits" in AGENTS.md). A row carrying it also
+   * carries `needs: 2`.
+   */
+  saved?: ResetTarget;
+  /**
+   * The lowest edits level (EDITS_LEVEL) that can edit these without losing anything. Absent: 1. Written (as 2)
+   * exactly when `saved` is; a newer version that stores something this version would drop on write does too.
    */
   needs?: number;
 };
 
+/** What Reset to original puts back: the objects and form values of a document as last saved. */
+export type ResetTarget = { objects: readonly PageObject[]; fields: readonly FormValue[] };
+
 /** The edits level this version reads and writes in full. */
-export const EDITS_LEVEL = 1;
+export const EDITS_LEVEL = 2;
+/** The `needs` of a row that carries `saved`: a version before it drops `saved` on write. */
+const SAVED_LEVEL = 2;
 /** Every key of StoredEdits any version of this code has written, and `needs`. */
-const EDITS_KEYS = new Set(['v', 'objects', 'dirty', 'at', 'restored', 'fields', 'needs']);
+const EDITS_KEYS = new Set(['v', 'objects', 'dirty', 'at', 'restored', 'fields', 'needs', 'saved']);
 /** Every object type this version reads and writes in full. */
 const KNOWN_TYPES = new Set(['text', 'image', 'ink', 'shape', 'line', 'pen', 'markup', 'comment', 'redact']);
 
@@ -90,11 +101,19 @@ export function fromNewer(edits: StoredEdits): boolean {
   if (typeof edits.needs === 'number' && edits.needs > EDITS_LEVEL) return true;
   if (edits.needs !== undefined && typeof edits.needs !== 'number') return true;
   if (Object.keys(edits).some((key) => !EDITS_KEYS.has(key))) return true;
-  return edits.objects.some((o) => typeof o !== 'object' || o === null || !KNOWN_TYPES.has((o as { type?: unknown }).type as string));
+  const unknown = (o: unknown) => typeof o !== 'object' || o === null || !KNOWN_TYPES.has((o as { type?: unknown }).type as string);
+  // The target holds objects and values and nothing else: another key is something a newer version added.
+  if (edits.saved && typeof edits.saved === 'object' && Object.keys(edits.saved).some((key) => key !== 'objects' && key !== 'fields')) return true;
+  return edits.objects.some(unknown) || (Array.isArray(edits.saved?.objects) && edits.saved.objects.some(unknown));
 }
 
 /** What a write of edits carries, besides the write order stamp. */
-export type EditsBody = { objects: PageObject[]; dirty: boolean; restored: number[]; fields: FormValue[] };
+export type EditsBody = { objects: PageObject[]; dirty: boolean; restored: number[]; fields: FormValue[]; saved?: ResetTarget };
+
+/** A row for `body`: with `saved` it also carries `needs`, since a version before it drops `saved` on write. */
+function rowOf(body: EditsBody, at: number): StoredEdits {
+  return { v: 2, ...body, at, ...(body.saved ? { needs: SAVED_LEVEL } : {}) };
+}
 
 /** An entry of any version as the current version. Only a version 1 row is upgraded (when it is next written); a newer one is left as it is. */
 function toCurrent(meta: RecentMeta): RecentMetaV2 {
@@ -544,7 +563,7 @@ export function editsStamp(): number {
  * Leaflet (`fromNewer`): they are never written over.
  */
 export async function putEdits(id: string, body: EditsBody, at = editsStamp()): Promise<boolean> {
-  return storeEdits(id, { v: 2, ...body, at });
+  return storeEdits(id, rowOf(body, at));
 }
 
 /**
@@ -595,8 +614,15 @@ const STASH_PREFIX = 'leaflet.edits.';
  */
 export function stashEdits(id: string, body: EditsBody, at: number): boolean {
   try {
-    const stash: StoredEdits = { v: 2, ...body, at };
-    localStorage.setItem(STASH_PREFIX + id, JSON.stringify(stash));
+    try {
+      localStorage.setItem(STASH_PREFIX + id, JSON.stringify(rowOf(body, at)));
+      return true;
+    } catch (error) {
+      if (!body.saved) throw error;
+    }
+    // Full, perhaps because of `saved`: once more without it (the reset target is then worked out from the saved file).
+    const { saved: _saved, ...rest } = body;
+    localStorage.setItem(STASH_PREFIX + id, JSON.stringify(rowOf(rest, at)));
     return true;
   } catch {
     // Blocked or full: the IndexedDB write may still land.
@@ -636,7 +662,8 @@ function stashedIds(): string[] {
 /**
  * The stored edits `value` holds, or null if it isn't one. A `restored` that isn't a list of page
  * numbers counts as absent, and so does a `fields` that isn't an array (its entries are checked when
- * the model loads them).
+ * the model loads them) and a `saved` that isn't an object with a list of objects (its `fields`, when
+ * missing, read as none; its entries are checked when the model replaces them).
  */
 export function asEdits(value: unknown): StoredEdits | null {
   if (typeof value !== 'object' || value === null) return null;
@@ -651,7 +678,31 @@ export function asEdits(value: unknown): StoredEdits | null {
     const { fields: _, ...rest } = edits;
     edits = rest;
   }
+  if (edits.saved !== undefined) {
+    const saved = edits.saved as unknown;
+    if (typeof saved !== 'object' || saved === null || !Array.isArray((saved as ResetTarget).objects)) {
+      const { saved: _, ...rest } = edits;
+      edits = rest;
+    } else {
+      const { objects, fields } = saved as { objects: PageObject[]; fields?: unknown };
+      if (fields === undefined) edits = { ...edits, saved: { ...(saved as ResetTarget), fields: [] } };
+      else if (!Array.isArray(fields)) {
+        const { saved: _, ...rest } = edits;
+        edits = rest;
+      }
+    }
+  }
   return edits;
+}
+
+/** A remembered document's metadata alone (no bytes, no edits). Null when it isn't stored or storage fails. */
+export async function getRecentMeta(id: string): Promise<RecentMetaV2 | null> {
+  try {
+    const row = await getRow(id);
+    return row ? withoutHandle(row) : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Whether a document is remembered. False when storage fails too. */
@@ -1022,6 +1073,8 @@ async function imagesReferenced(): Promise<Set<string> | null> {
     if (!edits) return;
     if (fromNewer(edits)) opaque = true;
     objects.push(edits.objects);
+    // The pictures only the reset target names (placed, saved, then deleted) are still needed by Reset.
+    if (edits.saved) objects.push([...edits.saved.objects]);
   };
   await eachRow(EDITS, (_key, value) => take(asEdits(value)));
   for (const id of stashedIds()) take(readStash(id));

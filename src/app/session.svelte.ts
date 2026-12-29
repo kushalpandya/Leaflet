@@ -33,6 +33,7 @@ import {
   fromNewer,
   getEdits,
   getRecent,
+  getRecentMeta,
   hasRecent,
   onStorageStale,
   putEdits,
@@ -47,6 +48,7 @@ import {
   updateRecent,
   type RecentMetaV2,
   type EditsBody,
+  type ResetTarget,
   type StoredEdits,
 } from '../recents/store';
 import { encodeThumbnail, makeThumbnail, THUMBNAIL_SIZE } from '../recents/thumbnail';
@@ -112,10 +114,20 @@ type Pending = {
   restore: { pages: number[]; objects: PageObject[] | null };
   /** The pictures of the restored pages, read by the engine when it took the drawing out. */
   pictures: RestoredImage[];
+  /** The entry keeps the original bytes plus a last save (`savedSha256` is set): the record doesn't describe that save. */
+  keepsSaved?: boolean;
 };
 
 /** What a restart keeps in memory for the document `recentId`: its objects, values, unsaved flag and the pictures they name. */
-type Carried = { recentId: string; objects: readonly PageObject[]; fields: readonly FormValue[]; dirty: boolean; pictures: Map<string, Blob> };
+type Carried = {
+  recentId: string;
+  objects: readonly PageObject[];
+  fields: readonly FormValue[];
+  dirty: boolean;
+  /** The reset target when the snapshot was taken (see `#savedTarget`); null when none was known. */
+  saved: ResetTarget | null;
+  pictures: Map<string, Blob>;
+};
 
 /** Why a restart stops the old engine (never shown: its requests are dropped). */
 const STOPPED = 'The PDF engine was restarted';
@@ -201,6 +213,20 @@ class Session {
   #edits = $state.raw<EditModel>(new EditModel());
   /** The edits' revision when last saved (or opened); `dirty` compares against it. */
   #savedRevision = $state(0);
+  /**
+   * Further revisions that count as saved: the ones a Reset to original produced. A set, since undoing past a
+   * Reset goes back to revisions that are dirty again, and to the saved one, which is clean. Replaced, never
+   * mutated (`dirty` reads it). Cleared by every clean point (`#markClean`).
+   */
+  #cleanRevisions = $state.raw<ReadonlySet<number>>(new Set());
+  /**
+   * The document as last saved: what Reset to original puts back. Set at every clean point (`#markClean`), and
+   * where a document opens with unsaved stored edits, from what they stored or, failing that, from the saved
+   * file (`#fallbackTarget`). Null until a document is ready, and while it can't be known (an entry that keeps
+   * the original plus a last save, opened with unsaved edits that stored no target): Reset waits for the next
+   * clean point.
+   */
+  #savedTarget: ResetTarget | null = null;
   /** Where the open document's edits are stored, or null when they can't be (locked, not remembered). */
   #editsTarget = $state.raw<{ id: string; docId: number } | null>(null);
   /** The last edits write failed, so a reload would lose them. */
@@ -274,7 +300,67 @@ class Session {
 
   /** True when the open document has edits since it was last saved (or opened). */
   get dirty(): boolean {
-    return this.#state.kind === 'ready' && this.#edits.revision !== this.#savedRevision;
+    const revision = this.#edits.revision;
+    return this.#state.kind === 'ready' && revision !== this.#savedRevision && !this.#cleanRevisions.has(revision);
+  }
+
+  /** True when Reset to original has something to do: the document is open for editing and has unsaved changes. */
+  get canReset(): boolean {
+    return this.#state.kind === 'ready' && !this.#readOnly && this.dirty && this.#savedTarget !== null;
+  }
+
+  /**
+   * Replaces the objects and form values with the document as last saved, as one step to undo (the caller has
+   * ended typing and cleared the selection), and counts the new revision as saved. The pictures the target names
+   * are read back from storage if they aren't in memory. False, changing nothing, when there is nothing to reset.
+   */
+  resetToSaved(): boolean {
+    const target = this.#savedTarget;
+    if (!this.canReset || !target) return false;
+    const model = this.#edits;
+    const changed = model.replaceAll(target.objects, target.fields);
+    // Either way the model now holds the target, so this revision is saved (when nothing changed, the document was
+    // dirty only by its revision, and Reset must not stay enabled doing nothing).
+    this.#cleanRevisions = new Set([...this.#cleanRevisions, model.revision]);
+    // `replaceAll` notified the model's listener before the revision counted as clean, so a write it started (or one
+    // still waiting for the throttle) holds the dirty flag and `saved`: write again now, so the stored row is clean
+    // with no `saved`. Its stamp is later than any earlier write's, so it wins.
+    void this.#writeEditsNow();
+    this.#loadImages();
+    return changed;
+  }
+
+  /**
+   * A clean point: `revision` is the document as saved, and `target` (its objects and values) is what Reset goes
+   * back to; null when that can't be known (see `#fallbackTarget`), which leaves Reset disabled.
+   */
+  #markClean(revision: number, target: ResetTarget | null): void {
+    this.#savedRevision = revision;
+    this.#savedTarget = target;
+    this.#cleanRevisions = new Set();
+  }
+
+  /** `#markClean` for the model as it is now. */
+  #markCurrentClean(): void {
+    this.#markClean(this.#edits.revision, { objects: this.#edits.objects, fields: this.#edits.fields });
+  }
+
+  /**
+   * The document as its file shows it, for when no clean point was seen (stored unsaved edits from a version
+   * that kept no target, or a stash that left it out): the boxes of the pages whose saved boxes were brought
+   * back as boxes (`#restored`), in page order, and no values. Pages not restored already draw their boxes in
+   * their content, so their objects must not be added again. Only right while the stored bytes are the last
+   * save: when the entry keeps the original plus a last save (`keepsSaved`), the record describes the original
+   * and not that save, so the target is unknown (null) and Reset must wait for the next clean point, never
+   * dropping saved work.
+   */
+  #fallbackTarget(info: DocInfo, keepsSaved: boolean): ResetTarget | null {
+    if (keepsSaved) return null;
+    const objects = info.restorable
+      .filter((r) => this.#restored.includes(r.page))
+      .sort((a, b) => a.page - b.page)
+      .flatMap((r) => r.objects);
+    return { objects, fields: [] };
   }
 
   /** How many Redact and Whiteout boxes the edits hold, and how many added items they cut when saved. */
@@ -488,6 +574,7 @@ class Session {
       readOnly: !locked && unreadable ? true : undefined,
       restore: { pages: [], objects: null },
       pictures: [],
+      keepsSaved: (existing?.savedSha256 ?? null) !== null,
     };
     await this.#show(pending, opened);
   }
@@ -561,6 +648,7 @@ class Session {
       readOnly: !meta.locked && edits === 'unreadable' ? true : undefined,
       restore: { pages: [], objects: null },
       pictures: [],
+      keepsSaved: meta.savedSha256 !== null,
     };
     await this.#show(pending, outcome);
   }
@@ -739,7 +827,7 @@ class Session {
       const written = strategy === 'overwrite' ? handle : null;
       // The file on disk now holds exactly what was saved.
       if (written && this.#handleCheck) this.#handleCheck = [{ size: bytes.byteLength, sha256: hash }];
-      if (this.#edits === model) this.#savedRevision = revision;
+      if (this.#edits === model) this.#markClean(revision, { objects, fields });
       // Only while the document is still the one being edited: otherwise its edits weren't written now.
       const editsWritten = this.#editsTarget === target ? this.#writeEditsNow() : Promise.resolve(false);
       if (recentId) {
@@ -1281,7 +1369,8 @@ class Session {
     this.#editsTarget = null;
     this.#editsFailed = false;
     this.#edits = this.#newEdits();
-    this.#savedRevision = this.#edits.revision;
+    this.#markCurrentClean();
+    this.#savedTarget = null;
     this.#readOnly = false;
     this.#newer = false;
     this.#unreadable = false;
@@ -1342,7 +1431,10 @@ class Session {
 
   /** What a write of the open document's edits holds. */
   #editsBody(): EditsBody {
-    return { objects: this.#edits.objects, fields: this.#edits.fields, dirty: this.dirty, restored: this.#restored };
+    const dirty = this.dirty;
+    // While unsaved, the stored edits also carry the document as last saved, so Reset still works after a reload.
+    const saved = dirty && this.#savedTarget ? { saved: this.#savedTarget } : {};
+    return { objects: this.#edits.objects, fields: this.#edits.fields, dirty, restored: this.#restored, ...saved };
   }
 
   /** Writes the edits if a write is pending. Resolves whether it landed (false when nothing was written). */
@@ -1474,7 +1566,11 @@ class Session {
     if (shown) this.#edits.load(shown, pending.restore.objects ? [] : (pending.edits?.fields ?? []));
     this.#namedImages = new Set(imagesFor([...this.#edits.objects]));
     // Edits stored before a reload were unsaved if they were then; boxes brought back from the file are saved.
-    this.#savedRevision = pending.restore.objects === null && pending.edits?.dirty ? UNSAVED : this.#edits.revision;
+    if (pending.restore.objects === null && pending.edits?.dirty) {
+      this.#markClean(UNSAVED, pending.edits.saved ?? this.#fallbackTarget(info, pending.keepsSaved === true));
+    } else {
+      this.#markCurrentClean();
+    }
     // Never for a document that needed a password: its edits are its content.
     const storable = recentId !== null && pending.storeEdits && !info.wasEncrypted && this.#notRemembered !== docId;
     // A read-only tab stores nothing: the tab editing the document does.
@@ -1484,12 +1580,12 @@ class Session {
     if (this.#readOnly) {
       this.#handedOver.add(docId);
       // The editing tab owns the edits and whether they are saved: a read-only tab is never dirty.
-      this.#savedRevision = this.#edits.revision;
+      this.#markCurrentClean();
     }
     this.#editsTarget = storable && !this.#readOnly ? { id: recentId, docId } : null;
     this.#position = recentId ? { id: recentId, page: initialPage + 1, zoom: initialZoom, dirty: false } : null;
     this.#restoreImages(pending);
-    const carried = this.#applyCarried(recentId);
+    const carried = this.#applyCarried(recentId, info, pending.keepsSaved === true);
     this.#state = { kind: 'ready', name, info, docId, recentId, initialPage, initialZoom };
     carried?.();
     // Not for a document that needed a password: its first page is content of a protected file.
@@ -1582,7 +1678,7 @@ class Session {
    * Returns what to do once the state is ready (store the pictures and the edits where the document stores them).
    * Otherwise the snapshot stays, for a later open of the same document in this tab.
    */
-  #applyCarried(recentId: string | null): (() => void) | null {
+  #applyCarried(recentId: string | null, info: DocInfo, keepsSaved: boolean): (() => void) | null {
     const carried = this.#carried;
     if (!carried || carried.recentId !== recentId || this.#readOnly) return null;
     this.#carried = null;
@@ -1591,7 +1687,8 @@ class Session {
     this.#namedImages = new Set(imagesFor([...this.#edits.objects]));
     // The restore read the stored objects' pictures; the carried ones may name others.
     this.#loadImages();
-    this.#savedRevision = carried.dirty ? UNSAVED : this.#edits.revision;
+    if (carried.dirty) this.#markClean(UNSAVED, carried.saved ?? this.#fallbackTarget(info, keepsSaved));
+    else this.#markCurrentClean();
     return () => {
       if (this.#editsTarget === null) return;
       // The document stores its edits: the carried pictures first, then the edits that name them.
@@ -1613,11 +1710,12 @@ class Session {
     const stored = this.#editsTarget !== null && !this.#editsFailed && !this.#editsPending && !this.#stale && this.#failedImages.size === 0;
     if (stored || !(this.dirty || model.objects.length > 0 || model.fields.length > 0)) return null;
     const pictures = new Map<string, Blob>();
-    for (const hash of imagesFor([...model.objects])) {
+    // The target's pictures too: a Reset after the restart shows them, and storage may not hold them either.
+    for (const hash of imagesFor([...model.objects, ...(this.#savedTarget?.objects ?? [])])) {
       const blob = images.blob(hash);
       if (blob) pictures.set(hash, blob);
     }
-    return { recentId, objects: model.objects, fields: model.fields, dirty: this.dirty, pictures };
+    return { recentId, objects: model.objects, fields: model.fields, dirty: this.dirty, saved: this.#savedTarget, pictures };
   }
 
   /** Test hook: marks the current engine stalled, since a test can't hang a real worker. */
@@ -1692,10 +1790,19 @@ class Session {
         location.reload();
         return;
       }
+      // Whether the entry keeps the original plus a last save is read now (another tab may have saved since this
+      // one opened); a read that fails counts as yes, so no target is guessed.
+      let keepsSaved = false;
+      if (stored?.dirty && !stored.saved) {
+        const meta = await getRecentMeta(id);
+        if (!isCurrent()) return;
+        keepsSaved = meta === null || meta.savedSha256 !== null;
+      }
       editor.reset();
       this.#edits.load(stored?.objects ?? chosen.objects ?? [], stored?.fields ?? []);
       this.#namedImages = new Set(imagesFor([...this.#edits.objects]));
-      this.#savedRevision = stored?.dirty ? UNSAVED : this.#edits.revision;
+      if (stored?.dirty) this.#markClean(UNSAVED, stored.saved ?? this.#fallbackTarget(state.info, keepsSaved));
+      else this.#markCurrentClean();
       this.#editsFailed = false;
       this.#editsTouched = false;
       this.#editsPending = false;
@@ -1864,7 +1971,7 @@ class Session {
     this.#editsTimer = null;
     this.#editsPending = false;
     this.#editsTarget = null;
-    this.#savedRevision = this.#edits.revision;
+    this.#markCurrentClean();
     this.#readOnly = true;
     this.#handedOver.add(this.#docCounter);
   }

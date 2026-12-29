@@ -24,6 +24,8 @@ export type LeafletTestHooks = {
   /** Starts editing run `runIndex` of page `page` (0-based) as a click with Edit text would, reading the page's runs first. Returns the line's id, or '' for no such run. */
   editRun(page: number, runIndex: number, caretX?: number): Promise<string>;
   dirty(): boolean;
+  /** Whether Reset to original has anything to do (see `session.canReset`). */
+  canReset(): boolean;
   unsafeToLeave(): boolean;
   storageStale(): boolean;
   editsUnreadable(): boolean;
@@ -84,6 +86,7 @@ export function installTestHooks(): void {
       return run ? editRun(page, run, fonts, caretX) : '';
     },
     dirty: () => session.dirty,
+    canReset: () => session.canReset,
     unsafeToLeave: () => session.unsafeToLeave,
     storageStale: () => session.storageStale,
     editsUnreadable: () => session.editsUnreadable,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it, test } from 'vitest';
 import { EditModel, inputText, newTextObject } from '../../src/edit/model.svelte';
-import type { InkObject, TextObject, TextSource } from '../../src/engine/types';
+import type { InkObject, PageObject, TextObject, TextSource } from '../../src/engine/types';
 import { commentObject, lineObject, markupObject, penObject, redactObject, shapeObject } from './helpers';
 
 test('a new text box has the default style', () => {
@@ -493,5 +493,118 @@ describe('moving an ink or pen object', () => {
       model.undo();
       expect(model.objects[0]).toMatchObject({ x: o.x });
     }
+  });
+});
+
+describe('replaceAll', () => {
+  const textBox = (id: string, text = id) => ({ ...newTextObject(0, 10, 10), id, text });
+
+  it('makes everything the given lists in one step, and undo and redo bring it all back in order', () => {
+    const model = new EditModel();
+    const [a, b] = [textBox('a'), textBox('b')];
+    model.add(a);
+    model.add(b);
+    model.setField('name', 'Ada');
+    model.setField('city', 'Rome');
+    const [fieldName, fieldCity] = model.fields;
+    expect(model.replaceAll([a], [])).toBe(true);
+    expect(model.objects).toEqual([a]);
+    expect(model.fields).toEqual([]);
+    model.undo();
+    expect(model.objects).toEqual([a, b]);
+    expect(model.fields).toEqual([fieldName, fieldCity]);
+    model.redo();
+    expect(model.objects).toEqual([a]);
+    expect(model.fields).toEqual([]);
+  });
+
+  it('can add what the model does not hold, in the target order, and undo takes it away again', () => {
+    const model = new EditModel();
+    const [a, b, c] = [textBox('a'), textBox('b'), textBox('c')];
+    model.add(b);
+    model.replaceAll([a, b, c], [{ id: 'field:x', type: 'field', name: 'x', value: '1' }]);
+    expect(model.objects.map((o) => o.id)).toEqual(['a', 'b', 'c']);
+    expect(model.fieldValue('x')).toBe('1');
+    model.undo();
+    expect(model.objects.map((o) => o.id)).toEqual(['b']);
+    expect(model.fields).toEqual([]);
+  });
+
+  it('is a new revision that can be undone', () => {
+    const model = new EditModel();
+    model.add(textBox('a'));
+    const before = model.revision;
+    model.replaceAll([], []);
+    expect(model.revision).not.toBe(before);
+    expect(model.canUndo).toBe(true);
+    model.undo();
+    expect(model.revision).toBe(before);
+  });
+
+  it('is never merged with typing before or after it', () => {
+    const model = new EditModel();
+    model.setField('f', 'a', 'k');
+    model.replaceAll([], []);
+    model.setField('f', 'b', 'k');
+    model.undo();
+    expect(model.fieldValue('f')).toBeUndefined();
+    model.undo();
+    expect(model.fieldValue('f')).toBe('a');
+    model.undo();
+    expect(model.fieldValue('f')).toBeUndefined();
+  });
+
+  it('does nothing, and says so, when the model already holds the lists', () => {
+    let changes = 0;
+    const model = new EditModel(() => changes++);
+    const a = textBox('a');
+    model.add(a);
+    model.setField('f', 'v');
+    const revision = model.revision;
+    changes = 0;
+    expect(model.replaceAll([a], [{ id: 'field:f', type: 'field', name: 'f', value: 'v' }])).toBe(false);
+    expect(model.revision).toBe(revision);
+    expect(changes).toBe(0);
+  });
+
+  it('leaves the objects array itself alone when only the values differ, and the values when only the objects do', () => {
+    const model = new EditModel();
+    const a = textBox('a');
+    model.add(a);
+    model.setField('f', 'v');
+    const objects = model.objects;
+    expect(model.replaceAll([a], [])).toBe(true);
+    expect(model.objects).toBe(objects);
+    expect(model.fields).toEqual([]);
+    model.setField('g', 'w');
+    const fields = model.fields;
+    expect(model.replaceAll([], fields)).toBe(true);
+    expect(model.fields).toBe(fields);
+    expect(model.objects).toEqual([]);
+    model.undo();
+    expect(model.objects).toEqual([a]);
+  });
+
+  it('keeps an object the model holds as it is the very same one when another changes', () => {
+    const model = new EditModel();
+    const [a, b] = [textBox('a'), textBox('b')];
+    model.add(a);
+    model.add(b);
+    const [heldA] = model.objects;
+    expect(model.replaceAll([{ ...a }, { ...b, text: 'changed' }], [])).toBe(true);
+    expect(model.objects[0]).toBe(heldA);
+    expect(model.objects[1].id).toBe('b');
+    expect((model.objects[1] as { text: string }).text).toBe('changed');
+    model.undo();
+    expect(model.objects[0]).toBe(heldA);
+    expect(model.objects.map((o) => (o as { text: string }).text)).toEqual(['a', 'b']);
+  });
+
+  it('leaves out an invalid target object', () => {
+    const model = new EditModel();
+    const a = textBox('a');
+    const bad = { id: 'p', type: 'image', page: 0, x: 0, y: 0, width: 0, height: 20, rotation: 0, image: 'a'.repeat(64), signature: false } as PageObject;
+    expect(model.replaceAll([a, bad], [])).toBe(true);
+    expect(model.objects).toEqual([a]);
   });
 });
